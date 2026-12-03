@@ -5,8 +5,11 @@ const journal = require('./file-journal'), apply = require('./apply'), pe = requ
 const configFile = require('./encore-config'), routes = require('../shared/install-routes');
 const catalog = require('./runtime-catalog.json');
 const engines = require('./engine-packages');
+const runtimes = require('../shared/encore-runtimes');
 const VERSION = engines.recommended('encore').version, CONFIG = 'rtx-encore.jsonc';
 const FG_FILES = ['nvngx_dlssg.dll','sl.interposer.dll','sl.common.dll','sl.dlss_g.dll','sl.reflex.dll','sl.pcl.dll'];
+const FG_NOTICES = ['NeuralFrame-Streamline-NOTICES.md','NeuralFrame-NVIDIA-LICENSE.txt','NeuralFrame-Reflex-LICENSE.txt'];
+const optionalNames = new Set([...FG_FILES,...FG_NOTICES,'nvngx_dlss.dll','nvngx_dlssnr.dll']);
 const PROXIES = ['version.dll','dinput8.dll','winmm.dll','dxgi.dll'];
 const fail = message => Object.assign(new Error(message), {code:'errEncore'});
 function assertModelVersion(version) {
@@ -36,6 +39,13 @@ function readConfig(file) {
   if (fs.statSync(file).size > 2 * 1024 * 1024) throw fail('Encore 配置超过读取上限。');
   return fs.readFileSync(file,'utf8');
 }
+function existingSr(gameDir, exePath) {
+  const dest = journal.safePath(gameDir,path.join(path.dirname(path.relative(gameDir,exePath)),'nvngx_dlss.dll'));
+  const expected = catalog.packs.find(pack=>pack.id==='sr-modern').files.find(file=>file.path.endsWith('/nvngx_dlss.dll'));
+  if (fs.existsSync(dest) && fs.statSync(dest).size === expected.size && digest(dest) === expected.sha256)
+    return {source:dest,sha256:expected.sha256};
+  return null;
+}
 function sourceFile(payloadDir, packId, suffix) {
   const file = catalog.packs.find(p => p.id === packId)?.files.find(f => f.path.endsWith('/'+suffix));
   if (!file) throw fail('Encore 配套清单缺少文件：'+suffix);
@@ -57,8 +67,8 @@ function assertTarget(gameDir, scan, selected, gpuName) {
   if (require('./wuthering-waves').gameRoot(gameDir,chosen?.path)) throw fail('鸣潮继续使用独立加载路线，不切换 Encore。');
   const reason = targetIssue(gameDir,chosen);
   if (reason) throw fail(reason);
-  if (!/\bRTX\s*(?:20|30|40|50)\d{2}(?:\b|(?=Ti\b|Super\b|D\b))/i.test(gpuName || ''))
-    throw fail('Encore 首批适配需要识别到 NVIDIA RTX 20 / 30 / 40 / 50 显卡。');
+  const gpuIssue = routes.routeGpuReason('encore', {name:gpuName});
+  if (gpuIssue) throw fail(gpuIssue);
   return chosen;
 }
 function installedEngine(gameDir, manifest) {
@@ -94,7 +104,7 @@ function inspect(gameDir, scan, manifest) {
   }
   out.version = out.engine.version;
   out.capabilities = out.engine.verified ? out.engine.capabilities : {};
-  const files = Object.entries(manifest.encore?.files || {});
+  const files = Object.entries({...manifest.encore?.reusedFiles,...manifest.encore?.files});
   out.filesPresent = !!out.engine.verified && files.length > 0 && files.every(([rel,sha256]) => {
     const file = journal.safePath(gameDir,rel);
     if (installed && key(file) === key(installed.filePath)) return true;
@@ -104,6 +114,7 @@ function inspect(gameDir, scan, manifest) {
   try {
     const file = journal.safePath(gameDir,path.relative(gameDir,path.join(path.dirname(chosen.path),CONFIG)));
     out.settings = {...configFile.read(readConfig(file)),
+      ...(manifest.encore.runtimeFiles && {runtimeFiles:manifest.encore.runtimeFiles}),
       neuralModelId:manifest.neuralRendering?.modelId || configFile.DEFAULTS.neuralModelId};
     if (out.settings.neuralMode !== 'off' && manifest.neuralRendering?.mode === 'legacy') out.settings.neuralMode = 'legacy';
   } catch (error) { out.error = error.message; }
@@ -125,6 +136,9 @@ function assertOwnedFiles(gameDir, manifest) {
 async function install(options, log = () => {}) {
   const {gameDir, exePath, api, payloadDir, encoreSettings:settings, model, gpuName} = options;
   if (!settings) configFile.validate(settings);
+  const runtimeIssue = runtimes.issue(settings);
+  if (runtimeIssue) throw fail(runtimeIssue);
+  const selectedFiles = runtimes.selected(settings);
   const scan = options.scan || await require('./scan').scanGame(gameDir);
   const selected = scan.exeCandidates.find(e => key(e.path) === key(exePath));
   if (!selected) throw fail('Encore 目标程序已不在扫描列表中。');
@@ -155,8 +169,14 @@ async function install(options, log = () => {}) {
   };
   const ownProxy = previous?.route === 'encore' && previous.encore?.proxy;
   if (ownProxy && !PROXIES.includes(ownProxy)) throw fail('Encore 加载器记录无效。');
-  const proxy = ownProxy || PROXIES.find(name => !fs.existsSync(full(name)));
-  if (!proxy) throw fail('Encore 可用加载文件均被占用，请保留现有插件。');
+  const reservations = [];
+  const proxy = ownProxy || PROXIES.find(name => {
+    const reason = require('./reserved-proxies').reservation(full(name));
+    if (reason) reservations.push(reason);
+    return !reason && !fs.existsSync(full(name));
+  });
+  if (!proxy) throw fail(['Encore 可用加载文件均被占用，请保留现有插件。', ...reservations].join(' '));
+  for (const reason of reservations) previewActive()?.notices.add(reason);
   // Refuse a second unknown Encore/FG engine instead of loading two hooks.
   for (const folder of [bin,path.join(bin,'plugins'),path.join(bin,'scripts')]) {
     if (!fs.existsSync(folder)) continue;
@@ -171,7 +191,7 @@ async function install(options, log = () => {}) {
         throw fail('发现其他工具的渲染或补帧加载器，请先在原工具中还原：'+path.relative(bin,file));
     }
   }
-  const items = require('../shared/encore-spatial').spatialOnly(settings) ? [] : [
+  const items = !selectedFiles.includes('fg') ? [] : [
     ...FG_FILES.map(name => ({...sourceFile(payloadDir,name.startsWith('nvngx')?'fg-modern':'sl-modern',name),name})),
     {...sourceFile(payloadDir,'sl-modern','THIRD_PARTY_NOTICES.md'),name:'NeuralFrame-Streamline-NOTICES.md'},
     {...sourceFile(payloadDir,'sl-modern','nvngx_dlss.license.txt'),name:'NeuralFrame-NVIDIA-LICENSE.txt'},
@@ -183,20 +203,26 @@ async function install(options, log = () => {}) {
   else if (!engine.retained || !ownedFile(notice) || !fs.existsSync(notice)) {
     try {
       const historical = engines.identify('encore',engine.sha256);
-      if (historical.verified && !historical.recommended) {
+      if (historical.verified && !historical.notice) {
         const source = await engines.legacyEncoreNotice();
         items.push({source,sha256:digest(source),name:'RTX-Encore-NOTICES.md'});
       } else items.push({...sourceFile(payloadDir,'encore','THIRD-PARTY-NOTICES.md'),name:'RTX-Encore-NOTICES.md'});
     }
     catch { throw Object.assign(fail('请先准备 Encore 配套组件以补齐原版许可说明。'),{code:'errRuntimeComponents',dependencies:['runtime:encore']}); }
   }
-  if (settings.upscaling === 'dlss') items.push({...sourceFile(payloadDir,'sr-modern','nvngx_dlss.dll'),name:'nvngx_dlss.dll'});
-  if (settings.neuralMode !== 'off') {
+  if (selectedFiles.includes('sr')) items.push({...(existingSr(gameDir,exePath) || sourceFile(payloadDir,'sr-modern','nvngx_dlss.dll')),name:'nvngx_dlss.dll'});
+  if (selectedFiles.includes('nr')) {
     if (!model?.filePath || !model.sha256 || digest(model.filePath) !== model.sha256) throw fail('Encore 神经模型未就绪或文件已变化，请重新预览。');
     assertModelVersion(model.version);
     items.push({source:model.filePath,sha256:model.sha256,name:'nvngx_dlssnr.dll'});
   }
-  for (const item of items) check(full(item.name));
+  const reusedFiles = {};
+  for (const item of items) {
+    const dest = full(item.name), rel = path.relative(gameDir,dest);
+    if (optionalNames.has(item.name) && !ownedFile(dest) && fs.existsSync(dest) && digest(dest) === item.sha256)
+      reusedFiles[rel] = item.sha256;
+    else check(dest);
+  }
   const file = full(CONFIG); check(file);
   const profileText = options.profile?.[path.relative(gameDir,file)];
   const text = fs.existsSync(file) ? readConfig(file) : profileText || '{\n  // RTX Encore settings managed by NeuralFrame. Other fields are preserved.\n}\n';
@@ -213,15 +239,37 @@ async function install(options, log = () => {}) {
   const manifest = apply.beginManifest(gameDir,exePath,api);
   manifest.route = 'encore';
   const files = {...owned};
+  if (settings.runtimeFiles !== undefined) {
+    const keep = new Set(items.map(item=>key(full(item.name))));
+    for (const name of optionalNames) {
+      const dest = full(name), record = ownedFile(dest);
+      if (!record || keep.has(key(dest))) continue;
+      const [rel,expected] = record;
+      if (!manifest.added.includes(rel) || (fs.existsSync(dest) && digest(dest)!==expected))
+        throw fail('Encore 配套文件已变化，请重新检查：'+rel);
+      if (fs.existsSync(dest)) {
+        require('./preview-fs').filePurpose(dest,'optional');
+        await journal.capture(gameDir,dest);
+        await fs.promises.unlink(dest);
+      }
+      manifest.added = manifest.added.filter(file=>file!==rel);
+      delete files[rel];
+    }
+  }
   for (const item of items) {
     const dest = full(item.name);
+    const reused = Object.hasOwn(reusedFiles,path.relative(gameDir,dest));
+    require('./preview-fs').filePurpose(dest,reused ? 'reuse' : optionalNames.has(item.name) ? 'optional' : 'required');
+    if (reused || item.source === dest) continue;
     await apply.copyTracked(manifest,gameDir,item.source,dest,{kind:item.name===proxy?'proxy':'runtime',newVersion:item.name===proxy?engine.version:undefined});
     if (digest(dest) !== item.sha256) throw fail('Encore 配套文件与预览不一致：'+item.name);
     files[path.relative(gameDir,dest)] = item.sha256;
   }
+  require('./preview-fs').filePurpose(file,'required');
   await apply.writeTracked(manifest,gameDir,file,configured,{kind:'config'});
   files[path.relative(gameDir,file)] = digest(file);
-  manifest.encore = {version:engine.version,packageId:engine.packageId ?? null,
+  manifest.encore = {version:engine.version,packageId:engine.packageId ?? null,reusedFiles,
+    ...(settings.runtimeFiles !== undefined && {runtimeFiles:selectedFiles}),
     recommended:!!engine.recommended,capabilities:engine.capabilities,proxy,files,updatedAt:new Date().toISOString()};
   manifest.neuralRendering = {...manifest.neuralRendering,mode:settings.neuralMode,
     ...(model ? {modelId:model.modelId || model.id,sha256:model.sha256,modelVersion:model.version} : {})};
@@ -241,4 +289,4 @@ function checkPreview(gameDir, rows, kind) {
       throw fail('Encore 配套组件由安装路线统一管理，请通过画质与补帧页修改：'+row.rel);
   }
 }
-module.exports = {VERSION,CONFIG,FG_FILES,PROXIES,sourceFile,assertTarget,assertModelVersion,assertOwnedFiles,installedEngine,inspect,install,checkPreview};
+module.exports = {VERSION,CONFIG,FG_FILES,PROXIES,existingSr,sourceFile,assertTarget,assertModelVersion,assertOwnedFiles,installedEngine,inspect,install,checkPreview};

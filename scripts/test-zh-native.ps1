@@ -1,11 +1,9 @@
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$zig = Join-Path $root 'tools/zig-x86_64-windows-0.14.1/zig.exe'
+$zig = & (Join-Path $PSScriptRoot 'overlay-zig.ps1')
 $sdk = Join-Path $root 'tools/reshade-6.8.0'
 $out = Join-Path $root 'tools/zh-tests'
 New-Item -ItemType Directory -Path $out -Force | Out-Null
-$env:ZIG_GLOBAL_CACHE_DIR = Join-Path $root 'tools/zig-cache'
-$env:ZIG_LOCAL_CACHE_DIR = Join-Path $root 'tools/zig-local-cache'
 foreach ($arch in @('x86_64', 'x86')) {
   $abi = Join-Path $out "$arch-abi.obj"
   $fixture = Join-Path $out "$arch-fixture.obj"

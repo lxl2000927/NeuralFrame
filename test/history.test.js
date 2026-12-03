@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const crypto = require('node:crypto');
 const { HistoryStore, knownFolders, fromManifests } = require('../src/core/history');
 
 function fixture(t) {
@@ -19,6 +20,24 @@ function backup(dir, name, data) {
   fs.mkdirSync(path.join(dir, '_DLSS5_Backup'), { recursive: true });
   fs.writeFileSync(path.join(dir, '_DLSS5_Backup', name), typeof data === 'string' ? data : JSON.stringify(data));
 }
+
+test('a legacy imported history row cannot mask another case-sensitive directory with the same manifest date', t => {
+  const { root, store } = fixture(t);
+  const original = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', {...original, value:'linux'});
+  t.after(() => Object.defineProperty(process, 'platform', original));
+  const dirs = [path.join(root, 'Game'), path.join(root, 'game')];
+  const data = manifest();
+  for (const dir of dirs) backup(dir, 'manifest.json', data);
+  const [legacy] = fromManifests([{dir:dirs[0]}]);
+  legacy.id = 'backup:' + crypto.createHash('sha256')
+    .update(`${dirs[0].toLowerCase()}|${data.date}|install`).digest('hex');
+  store.append([legacy]);
+  const rows = store.list(dirs.map(dir => ({dir})));
+  assert.deepEqual(rows.map(row => row.dir).sort(), dirs.toSorted());
+  assert.equal(new Set(rows.map(row => row.id)).size, 2);
+  assert.equal(store.saved().length, 2);
+});
 
 test('history imports discovered/recent/nested games and a selected game root without a drive scan', t => {
   const { root, store, file } = fixture(t);

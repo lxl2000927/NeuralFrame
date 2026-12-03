@@ -73,6 +73,8 @@ test('background inspection shares pending reads but refresh sees changed files'
   assert.equal(early.newDlss, newDlss);
   assert.equal(early.status, undefined);
   assert.equal(newDlss, '310.9.1.0');
+  assert.equal(await service.run('bundled-dlss-version', null, {payloadDir}), newDlss);
+  assert.equal(await service.run('bundled-dlss-version', null, {payloadDir:path.join(dir,'missing-payload')}), null);
   assert.equal(afterRefresh.hardwareProfile, 'rtx50_desktop');
   assert.equal(afterRefresh.diagnostics.coExecution.vramBudget.vramTotalMB, 32768);
 

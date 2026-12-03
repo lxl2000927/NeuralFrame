@@ -3,12 +3,26 @@ const { expect } = require('@playwright/test');
 const assert=require('node:assert/strict');
 (async()=>{
  const failures=[];
- for(const scenario of ['pending executable','pending route','resolved target','no native DLSS','installed OptiScaler','missing installed executable']){
+ for(const scenario of ['pending executable','pending route','resolved target','no native DLSS','installed OptiScaler','installed DX11 proxy','DX11 proxy to DX12','install recommended route','missing installed executable','reselect installed route','new executable recommendation','Proton prefix absent','installed DX9 to DX11']){
   const { app, close } = await launchFixture();
   try{
    const p=await app.firstWindow();p.setDefaultTimeout(10000);
    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].show());
+   if(scenario==='Proton prefix absent') await p.evaluate(()=>window.qa.setGraphicsEvidence('D:\\QA\\New',{protonRequired:true}));
+   if(scenario==='installed DX9 to DX11') await p.evaluate(async()=>{
+    const dir='D:\\QA\\Game';
+    window.qa.setGraphicsEvidence(dir,{api:'d3d9',apiLabel:'DirectX 9'});
+    window.qa.setReceiptExe('game.exe');
+    await window.lab.install(dir,dir+'\\game.exe','feeder','auto','route-plan');
+   });
    if(scenario==='no native DLSS') await p.evaluate(()=>window.qa.setGraphicsEvidence('D:\\QA\\Game',{hasNativeDlss:false,hasNativeDlssFg:false,hasNativeFg:false}));
+   if(scenario==='installed DX11 proxy' || scenario==='DX11 proxy to DX12') await p.evaluate(async(scenario)=>{
+    const dir='D:\\QA\\Game';
+    window.qa.setGraphicsEvidence(dir,{api:'dxgi',apiLabel:'DirectX 11'});
+    window.qa.setReceiptExe('game.exe');
+    if(scenario==='DX11 proxy to DX12') await window.lab.setReshadeProxy(dir,dir+'\\game.exe','d3d11');
+    await window.lab.install(dir,dir+'\\game.exe','renodx','auto','route-plan');
+   },scenario);
    if(scenario==='installed OptiScaler') await p.evaluate(async()=>{
     await window.lab.componentPrepare();
     await window.lab.install('D:\\QA\\Game','D:\\QA\\Game\\game.exe','optiscaler','auto','route-plan');
@@ -17,25 +31,158 @@ const assert=require('node:assert/strict');
     window.qa.setReceiptExe('Retired/Game.exe');
     await window.lab.install('D:\\QA\\Game','D:\\QA\\Game\\Retired\\Game.exe','encore','auto','route-plan');
    });
+   if(scenario==='reselect installed route' || scenario==='new executable recommendation') await p.evaluate(async(scenario)=>{
+    await window.lab.componentPrepare();
+    await window.lab.install('D:\\QA\\New','D:\\QA\\New\\game.exe',scenario==='new executable recommendation'?'renodx':'feeder','auto','route-plan');
+    window.qa.setReceiptExe('game.exe');
+   },scenario);
    await p.getByRole('navigation').getByRole('button',{name:'游戏',exact:true}).click();
    const setup=p.getByRole('region',{name:'安装与运行环境',exact:true});
    await setup.waitFor();
+   if(scenario==='installed DX9 to DX11'){
+    const field=setup.getByRole('combobox',{name:'渲染 API',exact:true}),bar=p.locator('.apply-bar');
+    const install=bar.getByRole('button',{name:'预览并应用安装方式',exact:true});
+    const change=async()=>{await field.click();await p.getByRole('option',{name:'DirectX 11',exact:true}).click();await expect(install).toBeEnabled();};
+    await field.click();await p.getByRole('option',{name:'Vulkan',exact:true}).click();
+    await expect(setup.getByRole('alert')).toContainText('恢复原始文件');
+    await expect(p.locator('.apply-target')).toContainText('Vulkan');
+    await expect(install).toBeDisabled();await expect(setup.locator('.route-cards .recommended')).toHaveCount(0);
+    await bar.getByRole('button',{name:'撤销',exact:true}).click();
+    await expect(field).toHaveAttribute('data-value','auto');
+    await expect(p.locator('.apply-target')).toContainText('DirectX 9');
+    await expect(install).toHaveCount(0);await change();
+    await bar.getByRole('button',{name:'撤销',exact:true}).click();
+    await expect(field).toHaveAttribute('data-value','auto');await expect(install).toHaveCount(0);
+    await change();await install.click();await p.getByRole('button',{name:'确认应用',exact:true}).click();
+    await expect(install).toHaveCount(0);
+    const request=await p.evaluate(()=>window.qa.audit().installRequests.at(-1));
+    assert.equal(request.api,'d3d11');assert.equal(request.route,'feeder');assert.equal(request.exe,'D:\\QA\\Game\\game.exe');
+    console.log('PASS:',scenario);continue;
+   }
+   if(scenario==='Proton prefix absent'){
+    await p.locator('.game-list').getByRole('button',{name:/Unconfigured game/}).click();
+    await expect(setup.getByRole('alert')).toContainText('用 Proton 启动一次');
+    await expect(setup.locator('.route-cards button:enabled')).toHaveCount(0);
+    await expect(setup.locator('[data-route="feeder"]')).toHaveAccessibleDescription(/用 Proton 启动一次/);
+    await expect(setup.locator('.route-cards .recommended')).toHaveCount(0);
+    await expect(p.locator('.apply-bar .primary')).toBeDisabled();
+    assert.equal(await p.evaluate(()=>window.qa.audit().installRequests?.length||0),0);
+    console.log('PASS:',scenario);continue;
+   }
+   if(scenario==='new executable recommendation'){
+    await p.locator('.game-list').getByRole('button',{name:/Unconfigured game/}).click();
+    const cards=setup.locator('.route-cards'),target=setup.getByRole('combobox',{name:'可执行文件',exact:true});
+    await expect(cards).toHaveAttribute('data-value','renodx');
+    await target.click();await p.getByRole('option',{name:/^Alt\\game.exe/}).click();
+    await expect(cards.locator('[data-route="feeder"]')).toBeChecked();
+    await expect(cards.locator('[data-route="feeder"] .route-card-note')).toBeVisible();
+    await expect(p.locator('.apply-target bdi')).toHaveText('Alt\\game.exe');
+    await expect(p.locator('.apply-target')).toContainText('DirectX 11');
+    await p.locator('.apply-bar').getByRole('button',{name:'预览并应用安装方式'}).click();
+    await p.getByRole('dialog',{name:'应用前变更预览'}).waitFor();
+    const request=await p.evaluate(()=>window.qa.audit().installRequests.at(-1));
+    assert.equal(request.exe,'D:\\QA\\New\\Alt\\game.exe');assert.equal(request.route,'feeder');
+    await p.getByRole('button',{name:'取消',exact:true}).click();
+    await cards.locator('[data-route="renodx"]').click();
+    await target.click();await p.getByRole('option',{name:/^game\.exe /}).click();
+    await cards.locator('[data-route="native"]').click();
+    await p.locator('.apply-bar').getByRole('button',{name:'预览并应用安装方式'}).click();
+    await p.getByRole('button',{name:'确认应用',exact:true}).click();
+    await expect(cards.locator('[data-route="native"]')).toContainText('已安装');
+    await target.click();await p.getByRole('option',{name:/^Alt\\game.exe/}).click();
+    await expect(cards.locator('[data-route="renodx"]')).toBeChecked();
+    console.log('PASS:',scenario);continue;
+   }
+   if(scenario==='install recommended route'){
+    await p.locator('.game-list').getByRole('button',{name:/Unconfigured game/}).click();
+    const scheme=setup.locator('.route-cards'),rec=scheme.locator('[data-route="native"]');
+    const install=p.locator('.apply-bar').getByRole('button',{name:'预览并应用安装方式',exact:true});
+    await expect(rec).toBeChecked();await expect(install).toHaveCount(0);
+    await rec.click();await expect(install).toBeEnabled();
+    await scheme.locator('[data-route="feeder"]').click();
+    await setup.getByRole('button',{name:'恢复推荐方案'}).click();
+    await expect(rec).toBeChecked();await install.click();
+    await p.getByRole('button',{name:'确认应用',exact:true}).click();
+    await expect(rec).toContainText('已安装');
+    const requests=(await p.evaluate(()=>window.qa.audit())).installRequests;
+    assert.equal(requests.at(-1).route,'native');assert.equal(requests.at(-1).exe,'D:\\QA\\New\\game.exe');
+    console.log('PASS:',scenario);continue;
+   }
+   if(scenario==='DX11 proxy to DX12'){
+    const field=setup.getByRole('combobox',{name:'渲染 API',exact:true}),proxy=setup.getByRole('combobox',{name:'ReShade 加载文件'});
+    const install=p.locator('.apply-bar').getByRole('button',{name:'预览并应用安装方式',exact:true});
+    const selectDx12=async()=>{await field.click();await p.getByRole('option',{name:'DirectX 12',exact:true}).click();await expect(install).toBeEnabled();};
+    await expect(proxy).toHaveAttribute('data-value','d3d11');
+    await selectDx12();await expect(proxy).toHaveCount(0);
+    await p.locator('.apply-bar').getByRole('button',{name:'撤销',exact:true}).click();
+    await expect(proxy).toHaveAttribute('data-value','d3d11');await expect(install).toHaveCount(0);
+    await selectDx12();await install.click();await p.getByRole('button',{name:'确认应用',exact:true}).click();
+    await expect(install).toHaveCount(0);
+    assert.equal((await p.evaluate(()=>window.lab.details('D:\\QA\\Game'))).installedReShadeProxy,'dxgi');
+    console.log('PASS:',scenario);continue;
+   }
+   if(scenario==='installed DX11 proxy'){
+    const field=setup.getByRole('combobox',{name:'ReShade 加载文件'});
+    const bar=p.locator('.apply-bar');
+    const install=bar.getByRole('button',{name:'预览并应用安装方式',exact:true});
+    const change=async()=>{await field.click();await p.getByRole('option',{name:'d3d11.dll',exact:true}).click();};
+    await change();
+    await expect(install).toBeEnabled();
+    await bar.getByRole('button',{name:'撤销',exact:true}).click();
+    await expect(field).toHaveAttribute('data-value','dxgi');
+    await expect(install).toHaveCount(0);
+    await change();await install.click();
+    const dialog=p.getByRole('dialog',{name:'应用前变更预览'});
+    await dialog.getByRole('button',{name:'取消',exact:true}).click();
+    await expect(install).toBeEnabled();
+    assert.equal((await p.evaluate(()=>window.qa.audit())).installRequests.filter(r=>r.token).length,1);
+    await install.click();await dialog.getByRole('button',{name:'确认应用',exact:true}).click();
+    await expect(install).toHaveCount(0);
+    await expect(field).toHaveAttribute('data-value','d3d11');
+    console.log('PASS:',scenario);continue;
+   }
+   if(scenario==='reselect installed route'){
+    await p.locator('.game-list').getByRole('button',{name:/Unconfigured game/}).click();
+    const scheme=setup.getByRole('radiogroup',{name:'实现方案',exact:true});
+    const exe=setup.getByRole('combobox',{name:'可执行文件',exact:true});
+    const bar=p.locator('.apply-bar');
+    const install=bar.getByRole('button',{name:'预览并应用安装方式',exact:true});
+    await expect(scheme).toHaveAttribute('data-value','feeder');
+    await scheme.getByRole('radio',{name:/RenoDX DLSS Tool/}).click();
+    await expect(install).toBeEnabled();
+    await scheme.getByRole('radio',{name:/Feeder \+ ReShade/}).click();
+    await expect(bar).toContainText('配置已读取');
+    await expect(install).toHaveCount(0);
+    await expect(p.locator('.game-row.selected .game-row-dirty')).toHaveCount(0);
+    await exe.click();await p.getByRole('option',{name:/^Alt\\game\.exe/}).click();
+    await expect(scheme).toHaveAttribute('data-value','feeder');
+    await expect(install).toBeEnabled();
+    await exe.click();await p.getByRole('option',{name:/^game\.exe /}).click();
+    await expect(install).toHaveCount(0);
+    await p.getByRole('button',{name:'仅应用补帧设置',exact:true}).click();
+    await expect(p.getByRole('dialog',{name:'应用前变更预览'})).toBeVisible();
+    const audit=await p.evaluate(()=>window.qa.audit());
+    assert.equal(audit.installRequests.length,1,'Reselecting the deployed target must not request another install');
+    assert.equal(audit.requests.at(-1).patch.exePath,'D:\\QA\\New\\game.exe');
+    console.log('PASS:',scenario);continue;
+   }
    if(scenario==='no native DLSS'){
     const neural=p.getByRole('region',{name:'神经渲染配置',exact:true}),mfg=p.getByRole('region',{name:'多帧生成配置',exact:true});
     for(const width of [1560,960]){
      await p.setViewportSize({width,height:900});
-     await expect(neural.getByRole('heading',{name:'Neural Rendering Manager'})).toBeVisible();
-     await expect(mfg.getByRole('heading',{name:'Multi Frame Generation Manager'})).toBeVisible();
-     await expect(neural.getByText('当前模型 (Current Model)',{exact:true})).toBeVisible();
-     await expect(mfg.getByText('当前显卡 (Current GPU)',{exact:true})).toBeVisible();
-     await expect(p.locator('.graphics-module details')).toHaveCount(0);
+     await expect(neural.getByRole('heading',{name:'神经渲染',exact:true})).toBeVisible();
+     await expect(mfg.getByRole('heading',{name:'多帧生成',exact:true})).toBeVisible();
+     await expect(neural.getByText('当前模型',{exact:true})).toBeVisible();
+     await expect(mfg.getByText('当前显卡',{exact:true})).toBeVisible();
+     await expect(p.locator('.graphics-module .module-facts details')).toHaveCount(0);
+     await expect(neural.locator('section.module-compat')).toHaveCount(1);
      const left=await neural.boundingBox(),right=await mfg.boundingBox();
      assert.ok(width===1560 ? Math.abs(left.y-right.y)<2 : right.y>=left.y+left.height-1);
     }
     console.log('PASS:',scenario);continue;
    }
    if(scenario==='missing installed executable'){
-    await expect(setup.getByRole('combobox',{name:'渲染后端',exact:true})).toHaveAttribute('data-value','reshade');
+    await expect(setup.getByRole('radiogroup',{name:'实现方案',exact:true})).toHaveAttribute('data-value','native');
     await expect(setup.getByText('已安装的后端',{exact:true}).locator('+ dd')).toHaveText('无');
     console.log('PASS:',scenario);continue;
    }
@@ -47,26 +194,35 @@ const assert=require('node:assert/strict');
     await p.locator('.game-list').getByRole('button',{name:/Unconfigured game/}).click();
     await setup.getByRole('combobox',{name:'可执行文件',exact:true}).click();
     await p.getByRole('option',{name:/^Alt\\game.exe/}).click();
-    assert.equal(await setup.getByRole('combobox',{name:'安装方式',exact:true}).getAttribute('data-value'),'feeder');
+    const scheme=setup.getByRole('radiogroup',{name:'实现方案',exact:true});
+    assert.equal(await scheme.getAttribute('data-value'),'feeder');
     assert.equal(await setup.getByText('未检测到原生超分',{exact:true}).count(),1,'Target detection must not show the main executable DLSS runtime');
     assert.equal(await p.getByRole('radiogroup',{name:'补帧倍率'}).getByRole('radio').count(),0,'An inactive unsupported target has no multiplier controls');
     assert.equal(await p.locator('.multiplier-reading').count(),0,'Runtime evidence belongs to the inspected executable');
     const api=setup.getByRole('combobox',{name:'渲染 API',exact:true});
     await api.click();await p.getByRole('option',{name:'DirectX 12',exact:true}).click();
     await p.waitForFunction(()=>document.querySelector('[aria-label="渲染 API"][data-value="d3d12"]'));
-    assert.equal(await setup.getByRole('combobox',{name:'安装方式',exact:true}).getAttribute('data-value'),'feeder','DX12 executable without SR keeps its own Feeder recommendation');
-    const backend=setup.getByRole('combobox',{name:'渲染后端',exact:true});
-    await backend.click();await p.getByRole('option',{name:'RTX Encore',exact:true}).click();
-    await backend.click();await p.getByRole('option',{name:'ReShade（默认）',exact:true}).click();
-    assert.equal(await setup.getByRole('combobox',{name:'安装方式',exact:true}).getAttribute('data-value'),'feeder','Returning to ReShade uses the selected executable recommendation');
+    assert.equal(await scheme.getAttribute('data-value'),'feeder','DX12 executable without SR keeps its own Feeder recommendation');
+    await scheme.getByRole('radio',{name:/RTX Encore/}).click();
+    await scheme.getByRole('radio',{name:/Feeder \+ ReShade/}).click();
+    assert.equal(await scheme.getAttribute('data-value'),'feeder','Returning to ReShade uses the selected executable recommendation');
     await expect(p.getByRole('radiogroup',{name:'补帧倍率'}).getByRole('radio')).toHaveCount(0);
     await expect(p.getByText('当前程序未检测到可供 NVIDIA 补帧使用的 DLSS-G 输入。',{exact:true}).first()).toBeVisible();
    }else if(scenario==='pending route'){
-    await setup.getByRole('combobox',{name:'安装方式',exact:true}).click();
-    await p.getByRole('option',{name:'Feeder + ReShade',exact:true}).click();
+    await setup.getByRole('radiogroup',{name:'实现方案',exact:true}).getByRole('radio',{name:/Feeder \+ ReShade/}).click();
    }
    if(scenario==='installed OptiScaler'){
-    await p.getByRole('radiogroup',{name:'补帧倍率'}).getByRole('radio',{name:/^x3/}).click();
+    const build=setup.getByRole('combobox',{name:'OptiScaler 构建版本',exact:true});
+    const bar=p.locator('.apply-bar'),install=bar.getByRole('button',{name:'预览并应用安装方式',exact:true});
+    const changeBuild=async()=>{await build.click();await p.getByRole('option',{name:/^0\.9\.97/}).click();};
+    await changeBuild();await expect(install).toBeEnabled();
+    await bar.getByRole('button',{name:'撤销',exact:true}).click();
+    await expect(build).toHaveAttribute('data-value','0.2.0-patch1');
+    await expect(install).toHaveCount(0);
+    await changeBuild();await install.click();
+    await p.getByRole('button',{name:'确认应用',exact:true}).click();
+    await expect(install).toHaveCount(0);await expect(build).toHaveAttribute('data-value','0.9.97');
+    await p.getByRole('radiogroup',{name:'补帧倍率'}).getByRole('radio',{name:/^(?:x3|3×)/}).click();
     await p.getByRole('button',{name:'仅应用补帧设置',exact:true}).click();
     await p.getByRole('heading',{name:'应用前变更预览'}).waitFor();
     const patch=await p.evaluate(()=>window.qa.audit().requests.at(-1).patch);
@@ -92,15 +248,18 @@ const assert=require('node:assert/strict');
     assert.equal((await p.evaluate(()=>window.qa.audit())).installRequests?.length||0,0);
     assert.equal(await p.locator('.apply-bar').getByRole('button',{name:'预览并应用安装方式',exact:true}).isEnabled(),true,'The reviewed installation action remains available');
     if(scenario==='pending route'){
-     await setup.getByRole('combobox',{name:'渲染后端',exact:true}).click();
-     await p.getByRole('option',{name:'OptiScaler',exact:true}).click();
-     assert.equal(await p.getByRole('combobox',{name:'运行时栈版本 (Streamline / DLSS / Feeder)',exact:true}).isDisabled(),true);
+     const stack=p.getByRole('combobox',{name:'底层 DLSS 运行库',exact:true});
+     const scheme=setup.getByRole('radiogroup',{name:'实现方案',exact:true});
+     await stack.click();
+     await p.getByRole('option',{name:/SR 310\.9\.16/}).click();
+     await scheme.getByRole('radio',{name:/OptiScaler DLSS-NR/}).click();
+     await expect(stack).toBeDisabled();
      assert.equal(await p.getByRole('combobox',{name:/QualityGuard/}).count(),0);
      assert.equal(await p.getByText('神经渲染调校',{exact:true}).count(),0,'OptiScaler owns its runtime and tuning');
-     await setup.getByRole('combobox',{name:'渲染后端',exact:true}).click();
-     await p.getByRole('option',{name:'ReShade（默认）',exact:true}).click();
-     await setup.getByRole('combobox',{name:'安装方式',exact:true}).click();
-     await p.getByRole('option',{name:'RenoDX DLSS Tool',exact:true}).click();
+     await p.getByRole('radiogroup',{name:'补帧倍率'}).getByRole('radio',{name:/^(?:x3|3×)/}).click();
+     await scheme.getByRole('radio',{name:/^原生 DLSS（RenoDX）/}).click();
+     await expect(stack).toHaveAttribute('data-value','oct2026-310.9.16');
+     await scheme.getByRole('radio',{name:/RenoDX DLSS Tool/}).click();
      assert.equal(await p.getByText('神经渲染调校',{exact:true}).count(),0,'Multipass does not own single-pass tuning');
     }
    }

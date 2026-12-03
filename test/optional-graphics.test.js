@@ -533,3 +533,40 @@ test('ANR can add neural rendering after installation, preserve an occupied DXGI
   assert.equal(fs.readFileSync(proxy, 'utf8'), 'existing game proxy');
   assert.ok(!fs.existsSync(model));
 });
+
+test('ANR previews and installs the selected library model at each SR site without requesting the default model', async t => {
+  const f = fixture(t), profile = f.options.userDataDir;
+  writePe(path.join(f.gameDir,'Engine','nvngx_dlss.dll'),{version:[3,7,0,0]});
+  writePe(path.join(f.gameDir,'sl.dlss_g.dll'));
+  const guards = require('../src/core/install-guards');
+  t.mock.method(guards,'queryNvidiaSmi',async () => 'NVIDIA GeForce RTX 4070,555.0,12000,100,11900,100,150');
+  const combined = require('../src/core/combined-manager');
+  await combined.detectHardwareEnvironment(true);
+  t.after(() => { t.mock.restoreAll(); return combined.detectHardwareEnvironment(true); });
+  const lib = new (require('../src/core/component-library').ComponentLibrary)(profile);
+  const source = writeNr(path.join(f.root,'custom','nvngx_dlssnr.dll'));
+  const pkg = await lib.importPackage({component:'dlss-nr',files:{'nvngx_dlssnr.dll':source}});
+  const selected = {'dlss-nr':pkg.id,'dlss-sr':'unrelated-override'};
+  const resolve = neural => require('../src/core/component-deploy').resolveManagedSelection(lib,selected,
+    {kind:'enhanced',config:{exePath:f.exePath,route:'anr',graphics:{neural}}});
+  assert.deepEqual(resolve(false).selection,{});
+  assert.equal(resolve(false).request.config.neuralModelSha256,undefined);
+  const {request,selection} = resolve(true);
+  assert.deepEqual(selection,{});
+  const sha = pkg.files[0].sha256;
+  assert.equal(request.config.neuralModelSha256,sha);
+  const run = token => f.reviews.run(f.gameDir,request,() => combined.applyCombinedConfiguration(f.gameDir,{
+    ...request.config,payloadDir:payload.root,userDataDir:profile,requirePayload:async opts=>{
+      const packs = require('../src/core/runtime-payload').requiredPacks(opts);
+      assert.ok(packs.includes('anr') && !packs.includes('nr-3108'));
+    }
+  }),token);
+  const {preview} = await run();
+  const copies = preview.rows.filter(row=>path.basename(row.rel)==='nvngx_dlssnr.dll');
+  assert.equal(copies.length,2);
+  for (const row of copies) assert.equal(row.after.sha256,sha);
+  assert.ok(!fs.existsSync(path.join(f.gameDir,'nvngx_dlssnr.dll')));
+  assert.equal((await run(preview.token)).ok,true);
+  for (const row of copies) assert.deepEqual(fs.readFileSync(path.join(f.gameDir,row.rel)),fs.readFileSync(source));
+  assert.equal(backends.readManifest(f.gameDir).neuralRendering.sha256,sha);
+});

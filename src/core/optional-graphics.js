@@ -16,8 +16,8 @@ const provider = anrProvider.provider;
 // Known localization builds may be upgraded in place even when the game
 // acquired them before the standalone monitor had its own install record.
 const previousLocalization = {
-  32:['5b15891ad240093e1e798540854824ac52f248a96703690132246ca172bf3faa','d6fec692366bd9c2e79731c2bd913264f30f3b5c28ad8d50355768769a5e2d8c','8df3d030160d9cc60b785320a8abe55b614a546743b0fd8bd498e9cc1543da3a'],
-  64:['41f5e109dfcb24d56e656da8dee31dc4f013a552173aed9602c68adef9d0d4d5','67c0f5728901a08e4ecb1584b1c0f0a04f8e970af6a4688fc7758e9393da5226','d7af14c6e37c58a7b6e193ceb97106deb918c84a7c554a75026f5660fd72e960'],
+  32:['0fc240e292a582b8e9c54045e66cbe51a5f0926920ca25bcd9749424f9ed9195','5b15891ad240093e1e798540854824ac52f248a96703690132246ca172bf3faa','d6fec692366bd9c2e79731c2bd913264f30f3b5c28ad8d50355768769a5e2d8c','8df3d030160d9cc60b785320a8abe55b614a546743b0fd8bd498e9cc1543da3a'],
+  64:['3005054c50b53af2443be40188f6954a0731e50195d9066fc69e278e8ce37c3e','41f5e109dfcb24d56e656da8dee31dc4f013a552173aed9602c68adef9d0d4d5','67c0f5728901a08e4ecb1584b1c0f0a04f8e970af6a4688fc7758e9393da5226','d7af14c6e37c58a7b6e193ceb97106deb918c84a7c554a75026f5660fd72e960'],
 };
 const isRoute = (route) => routes.componentRoutes.includes(route);
 const proxyNames = ['dxgi.dll', 'winmm.dll', 'version.dll', 'dinput8.dll', 'dbghelp.dll', 'd3d12.dll'];
@@ -91,17 +91,13 @@ function validateTarget(options) {
   }
   if (route === 'hud' ? !routes.supportsPerformanceMonitor(current) : !routes.componentRoutesFor(current).includes(route))
     throw fail('所选路线与当前程序、图形 API 或帧生成输入不匹配。');
-  if (route.startsWith('sm86') && !/\bRTX\s*(?:20|30|40|50)\d\d/i.test(gpuName || ''))
-    throw fail('Dlssg_for_sm86 需要 NVIDIA GeForce RTX 20–50 系列显卡。');
+  const gpuIssue = routes.routeGpuReason(route, {name:gpuName});
+  if (gpuIssue) throw fail(gpuIssue);
   if (options.graphics?.nativeRuntimes !== undefined) {
     if (!route.startsWith('sm86')) throw fail('原生运行库选项仅适用于 sm86。');
     const selected=require('./sm86-native').validate(options.graphics.nativeRuntimes);
     if (target?.sm86NativeKinds && selected.some(kind=>!target.sm86NativeKinds.includes(kind)))
       throw fail('所选游戏程序缺少对应的原生运行库，请重新选择。');
-  }
-  if (route.startsWith('anr')) {
-    const reason = routes.anrGpuReason(gpuName);
-    if (reason) throw fail(reason);
   }
   const neural = options.graphics?.neural;
   if (neural !== undefined && (route !== 'anr' || typeof neural !== 'boolean'))
@@ -618,6 +614,8 @@ async function install(options) {
   if (updateNeural) {
     await require('./neural-models').applyNeuralModelSelection(gameDir, {
       mode: graphics.neural ? 'latest_compatible' : 'off',
+      modelId: options.neuralModelId,
+      expectedSha256: options.neuralModelSha256,
       exePath,
       apiOverride: options.apiOverride,
       payloadDir,

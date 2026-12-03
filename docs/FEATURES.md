@@ -4,13 +4,13 @@
 
 ## 下载安装
 
-| 0.1.4 发布文件 | 什么时候选 |
+| 0.1.5 发布文件 | 什么时候选 |
 | --- | --- |
-| [Windows x64 安装版](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.4/NeuralFrame-0.1.4-Setup-x64.exe) | 需要选择安装目录、创建快捷方式、从系统卸载。 |
-| [Windows x64 便携版](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.4/NeuralFrame-0.1.4-Portable-x64.exe) | 直接运行单个 EXE。用户设置和组件缓存仍使用应用数据目录。 |
-| [带原生组件的源码包](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.4/NeuralFrame-0.1.4-Source.zip) | 从源码运行或重新打包时，需要中文面板、预加载器和 F8 桥接。[构建步骤](BUILDING.md) |
+| [Windows x64 安装版](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.5/NeuralFrame-0.1.5-Setup-x64.exe) | 需要选择安装目录、创建快捷方式、从系统卸载。 |
+| [Windows x64 便携版](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.5/NeuralFrame-0.1.5-Portable-x64.exe) | 直接运行单个 EXE。用户设置和组件缓存仍使用应用数据目录。 |
+| [带原生组件的源码包](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.5/NeuralFrame-0.1.5-Source.zip) | 从源码运行或重新打包时，需要中文面板、预加载器和 F8 桥接。[构建步骤](BUILDING.md) |
 
-需要核对文件时，在 PowerShell 运行 `Get-FileHash .\NeuralFrame-0.1.4-Setup-x64.exe -Algorithm SHA256`，按文件名对照发行清单。便携版和源码包用相同方法。[SHA-256 清单](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.4/SHA256SUMS.txt)
+需要核对文件时，在 PowerShell 运行 `Get-FileHash .\NeuralFrame-0.1.5-Setup-x64.exe -Algorithm SHA256`，按文件名对照发行清单。便携版和源码包用相同方法。[SHA-256 清单](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.5/SHA256SUMS.txt)
 
 ## 找游戏与检查兼容性
 
@@ -23,7 +23,7 @@
 
 | 游戏页入口 | 用途 | 操作后看哪里 |
 | --- | --- | --- |
-| 安装与运行环境 | 核对 EXE、位数、API、渲染后端、安装方式和已检测文件。没有 DLSS 时，页面会按游戏实际输入列出其他路线。 | 选择路线后先点「预览并应用安装方式」，核对目标目录和文件。 |
+| 安装与运行环境 | 核对 EXE、位数、API、自动推荐的「实现方案」和已检测文件。没有 DLSS 时，页面会按游戏实际输入以能力标签列出候选方案。 | 选择方案后先点「预览并应用安装方式」，核对目标目录和文件。 |
 | 硬件档位、神经渲染 | 按 GPU 与显存选择工作分辨率和工作集，选择模型、运行库，或只应用 NR 设置。 | 查看模型的架构匹配、安装状态与运行诊断。[硬件与模型参数](PARAMETERS.md#硬件档位与神经渲染) |
 | 多帧生成 | 选择当前游戏允许的引擎，以及由这个引擎管理的倍率或输入策略。 | 按界面提示重启，到游戏内启用对应输入，再查看本次会话的插件读数。[补帧参数](PARAMETERS.md#帧生成) |
 | 配置预设 | 命名并保存当前路线的配置，供本游戏重用、导入或导出。预设记录可由桌面管理的参数和组件选择。 | 载入后先生成草稿，可撤销；核对预览后才写入游戏。 |
@@ -38,7 +38,7 @@
 | 组件 → 检查更新 | 从配置的发布源读取版本。展开「历史版本」查看同一组件的其他构建，点一行比较版本说明、适配状态和文件指纹。若遇到 GitHub 限流，可根据页面给出的时间再次检查。 |
 | 下载入库 / 导入 | 为本机组件库准备发布包、单个 DLL 或插件。导入时先选组件类型，再选文件。进入对应游戏的「组件与版本」选择要应用的版本。 |
 | 下载源设置 | 无镜像时直连 GitHub。填写自定义镜像前缀后选择「GitHub 优先」或「镜像优先」，首选源失败时回退。文件身份仍依官方元数据和本版固定清单核对。 |
-| 标题栏 → 下载队列 | 查看正在下载的文件、进度、等待项和失败原因。下载阶段暂停会保留可续传的数据，「取消并清理」会删除该任务的临时分段。 |
+| 组件 → 版本行 | 查看当前下载进度。点击「排队中 · 取消」可移出等待项。下载阶段暂停会保留可续传的数据，「取消并清理」会删除该任务的临时分段。 |
 | 组件 → 缓存管理 | 查看占用并清理未引用、可重新下载的版本和临时文件。手动导入的文件、内置组件、游戏选中版本和恢复备份受到保护。 |
 | 附加组件 | 添加自己的 `.addon` 或 `.addon64`，填写名称、标签与说明。同名文件一次可启用一个；下次通过 64 位「原生 DLSS + ReShade」安装时附带。移除条目会保留原文件。 |
 

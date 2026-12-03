@@ -1,5 +1,5 @@
 import { t } from "./i18n";
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Gamepad2, X, LoaderCircle } from "lucide-react";
 import type { Game } from "./types";
 import { useArtwork } from "./useArtwork";
@@ -27,12 +27,18 @@ export function Artwork({
   onImageReady?: (image: HTMLImageElement | null) => void;
 }) {
   const [backdropSource, setBackdropSource] = useState<string>();
+  const [loadedSource, setLoadedSource] = useState<string>();
   const {ref, url, tile, hero, custom, failed} = useArtwork(game, layout);
   const candidates = layout === "thumbnail"
     ? [url, hero, tile]
     : custom ? [url, tile, hero] : [tile, hero, url];
   const source = candidates.find(Boolean);
+  const heroCover = layout === "cover" && !!hero && !tile && !(custom && url);
   const imageRef = useRef<HTMLImageElement>(null);
+  useLayoutEffect(() => {
+    const image = imageRef.current;
+    if (source && image?.complete && image.naturalWidth > 0) setLoadedSource(source);
+  }, [source]);
   useEffect(() => {
     if (!onImageReady) return;
     const image = imageRef.current;
@@ -47,6 +53,7 @@ export function Artwork({
     <span
       ref={ref}
       className={`artwork ${large ? "large" : ""}`}
+      data-ready={!source || loadedSource === source || undefined}
     >
       {source ? (
         <>
@@ -58,15 +65,19 @@ export function Artwork({
             />
           )}
           <img
-            ref={onImageReady ? imageRef : undefined}
+            ref={imageRef}
             src={source}
+            data-hero={heroCover || undefined}
             alt=""
             loading="lazy"
             decoding="async"
-            onLoad={layout === "cover" ? (event) => {
-              const { naturalWidth, naturalHeight } = event.currentTarget;
-              setBackdropSource(Math.abs(naturalWidth / naturalHeight - 16 / 9) > 0.035 ? source : undefined);
-            } : undefined}
+            onLoad={(event) => {
+              setLoadedSource(source);
+              if (layout === "cover") {
+                const { naturalWidth, naturalHeight } = event.currentTarget;
+                setBackdropSource(naturalWidth / naturalHeight < 16 / 9 - 0.035 ? source : undefined);
+              }
+            }}
             onError={() => failed(source)}
           />
         </>
@@ -93,6 +104,29 @@ export function Row({
       </div>
       <div className="setting-control">{children}</div>
     </div>
+  );
+}
+export function Switch({
+  checked,
+  disabled = false,
+  onChange,
+  "aria-label": ariaLabel,
+}: {
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (checked: boolean) => void;
+  "aria-label"?: string;
+}) {
+  return (
+    <input
+      type="checkbox"
+      role="switch"
+      className="toggle-switch"
+      aria-label={ariaLabel}
+      checked={checked}
+      disabled={disabled}
+      onChange={(e) => onChange(e.target.checked)}
+    />
   );
 }
 export function Empty({ children }: { children: ReactNode }) {
@@ -148,6 +182,7 @@ export function Modal({
   children,
   footer,
   onClose,
+  onCancel = onClose,
   className = "",
   dismissOnBackdrop = false,
 }: {
@@ -155,6 +190,7 @@ export function Modal({
   children: ReactNode;
   footer?: ReactNode;
   onClose: () => void;
+  onCancel?: () => void;
   className?: string;
   dismissOnBackdrop?: boolean;
 }) {
@@ -188,7 +224,8 @@ export function Modal({
       }}
       onCancel={(e) => {
         e.preventDefault();
-        onClose();
+        e.stopPropagation();
+        onCancel();
       }}
     >
       <header>

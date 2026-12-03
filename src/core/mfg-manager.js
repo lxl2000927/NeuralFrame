@@ -15,6 +15,8 @@ const replaceFile = require('./replace-file');
 const apply = require('./apply');
 const feederConfig = require('./feeder-config');
 const optiMfgConfig = require('./optiscaler-shared-config');
+const mfgFiles = require('./mfg-files');
+const componentDeploy = require('./component-deploy');
 const { scanGame } = require('./scan');
 const { detectGpuArchitecture } = require('./neural-models');
 const classicGpuReason = '当前经典补帧路线使用 NVIDIA DLSS-G，需要 NVIDIA 显卡。';
@@ -36,6 +38,7 @@ const MFG_UNLOCKERS = Object.freeze({
     relPath: 'enhanced/mfg/renodx-mfgunlock.addon64',
     size: 4556800,
     sha256: 'e1529d0d20a5ec57c17beb740b14966e5d3ade24e229623d75029b900fd5943e',
+    previousSha256: '5a193d86c6f60a7f0f275799d66eef7f14bd0946cdbefd48a3237506c747d5cd', // v1.4.4
     supportedDlssg: ['310.9.0.0', '310.9.1.0', '310.9.16.0'],
     supportedStreamline: ['2.13.0.0', '2.14.1.0', '2.14.16.0']
   }),
@@ -52,6 +55,7 @@ const MFG_UNLOCKERS = Object.freeze({
     relPath: 'enhanced/mfg-optiscaler-170/MFGUnlocker.dll',
     size: 14445568,
     sha256: 'e6b6e6b70a6ed3af839c9647a32fc22660ae6b2d655062c5c072246c91fc10c7',
+    previousSha256: '4ac118f5cbb13a556c84979c2a2d2210a756dce172a9425ff62d870694747a2e', // v1.5.0 hotfix 1
     supportedDlssg: ['310.9.0.0', '310.9.1.0', '310.9.16.0']
   })
 });
@@ -673,6 +677,8 @@ async function applyMfgConfiguration(gameDir, options = {}, onLog = () => {}) {
     runtimeStack = null, // 'baseline-310.9.1' | 'oct2026-310.9.16'
     hdrCompatibility = false, // 是否开启 Automatic Guard + UI Composition (HDR 修复)
     hardwareProfile = 'rtx40_laptop', // 'rtx40_laptop' | 'rtx40_desktop' | 'rtx50_desktop'
+    resourcePreset = null, // 'auto' | 'saving' | 'full'
+    resourceTier = null, // 'saving' | 'full'
     payloadDir
   } = options;
 
@@ -704,22 +710,22 @@ async function applyMfgConfiguration(gameDir, options = {}, onLog = () => {}) {
 
   return journal.transaction(gameDir, async () => {
     const manifest = apply.beginManifest(gameDir, exePath, scan.chosen.api || 'dxgi', {requireSameExe:true});
+    componentDeploy.claimClassicMfgFiles(gameDir);
     const addonDest = path.join(exeDir, 'renodx-mfgunlock.addon64');
     const asiDest = path.join(exeDir, 'OptiScaler', 'plugins', 'MFGUnlocker.asi');
     const reshadeIniPath = path.join(exeDir, 'ReShade.ini');
     const optiIniPath = path.join(exeDir, 'OptiScaler.ini');
+    const addonRel = path.relative(gameDir, addonDest), asiRel = path.relative(gameDir, asiDest);
+    const files = {...(manifest.mfg?.files ?? mfgFiles.legacyFiles(gameDir, manifest))};
+    const previousBackend = manifest.mfg?.backend;
 
     // 当选择 Off 时，移除已安装的 MFG 解锁插件并清理配置项
     if (mode === 'off') {
-      for (const target of [addonDest, asiDest]) {
-        if (fs.existsSync(target)) {
-          await apply.trackBeforeWrite(manifest, gameDir, target, { kind: 'disabled-component' });
-          await replaceFile.makeWritable(target).catch(() => {});
-          await fs.promises.unlink(target);
-          onLog({ code: 'mfgComponentRemoved', params: { file: path.basename(target) } });
-        }
+      for (const rel of [addonRel, asiRel]) await mfgFiles.release(gameDir, manifest, files, rel);
+      for (const rel of Object.keys(files)) {
+        if (/^nvngx_dlssg\.dll$/i.test(path.basename(rel))) await mfgFiles.release(gameDir, manifest, files, rel);
       }
-      if (fs.existsSync(reshadeIniPath)) {
+      if (previousBackend === 'renodx-mfgunlock' && fs.existsSync(reshadeIniPath)) {
         let iniText = feederConfig.readText(reshadeIniPath);
         iniText = feederConfig.setEarlyAddon(iniText, 'renodx-mfgunlock.addon64', false);
         iniText = feederConfig.setIni(iniText, 'RenoDX.MFGUnlock', 'Enabled', '0');
@@ -727,7 +733,16 @@ async function applyMfgConfiguration(gameDir, options = {}, onLog = () => {}) {
       }
       await optiMfgConfig.configureAsi(gameDir, manifest, optiIniPath, null);
       manifest.hardwareProfile = hardwareProfile;
-      manifest.mfg = { mode: 'off', multiplier: 1, backend: null, hardwareProfile, updatedAt: new Date().toISOString() };
+      if (resourcePreset) manifest.resourcePreset = resourcePreset;
+      manifest.mfg = {
+        mode: 'off',
+        multiplier: 1,
+        backend: null,
+        hardwareProfile,
+        ...(resourcePreset ? { resourcePreset } : {}),
+        ...(resourceTier ? { resourceTier } : {}),
+        updatedAt: new Date().toISOString()
+      };
       await apply.saveActiveManifest(gameDir, manifest);
       return { ok: true, mode: 'off', multiplier: 1, backend: null, hardwareProfile };
     }
@@ -759,20 +774,15 @@ async function applyMfgConfiguration(gameDir, options = {}, onLog = () => {}) {
       manifest.replaced = manifest.replaced.filter(entry => entry !== receipt);
     }
 
-    // 1. 确保游戏具备支持 x2/x3/x4 的正版 nvngx_dlssg.dll (310.9.16.0)
+    // Use the selected provider stack while preserving the game's Streamline ABI.
     const effectivePayloadDir = resolvePayloadDir(payloadDir);
 
-    // 50 系桌面卡默认优先使用 2026-10 最新 310.9.16 + Streamline 2.14.16 运行时栈
     const effectiveStack = runtimeStack || (hardwareProfile === 'rtx50_desktop' ? 'oct2026-310.9.16' : 'baseline-310.9.1');
+    const fullResource = resourceTier ? resourceTier === 'full' : hardwareProfile === 'rtx40_desktop';
 
     if (upgradeDlssg && effectivePayloadDir) {
-      // MFGAdaUnlock-RenoDx v1.4.4 专为 DLSS-G 310.9.16.0 构建；
-      // 仅升级 NGX C ABI 兼容的 nvngx_dlssg.dll (310.9.16.0)，严禁覆盖游戏自带的 sl.dlss_g.dll / sl.reflex.dll / sl.pcl.dll，
-      // 否则当游戏自带旧版 sl.common.dll (如 HITMAN 3 的 Streamline 2.2.0.0) 时会因 C++ 插件结构体 ABI 不匹配在 sl.common.dll+0x47932 崩溃！
-      const dlssgEnh = path.join(effectivePayloadDir, 'enhanced', 'streamline-2.14.16', 'nvngx_dlssg.dll');
-      const srcDlssg = fs.existsSync(dlssgEnh)
-        ? dlssgEnh
-        : path.join(effectivePayloadDir, 'streamline', 'nvngx_dlssg.dll');
+      const srcDlssg = path.join(effectivePayloadDir,
+        effectiveStack === 'oct2026-310.9.16' ? 'enhanced/streamline-2.14.16' : 'streamline', 'nvngx_dlssg.dll');
 
       if (fs.existsSync(srcDlssg)) {
         const dlssgTargets = scan.dlssFiles
@@ -781,14 +791,23 @@ async function applyMfgConfiguration(gameDir, options = {}, onLog = () => {}) {
         if (!dlssgTargets.length) dlssgTargets.push(path.join(exeDir, 'nvngx_dlssg.dll'));
 
         for (const dest of dlssgTargets) {
-          await apply.copyTracked(manifest, gameDir, srcDlssg, dest, {
+          const source = componentDeploy.resolveSource(gameDir, srcDlssg, dest);
+          const version = pe.getFileVersion(source), current = pe.getFileVersion(dest);
+          const rel = path.relative(gameDir, dest);
+          if (current && pe.getBitness(dest,{dllOnly:true}) === 64 && pe.matchesNvidiaFeature(dest,'fg') &&
+              (!version || (apply.compareVersions(current, version) > 0 &&
+                !mfgFiles.canLowerProvider(gameDir, manifest, files, rel, version)))) {
+            onLog({code:'skipNewerVersion', params:{rel, version:current, ours:version}});
+            continue;
+          }
+          await mfgFiles.install(gameDir, manifest, files, srcDlssg, dest, {
             kind: 'runtime',
             runtimeBitness: 64,
-            newVersion: pe.getFileVersion(srcDlssg)
+            newVersion: version
           });
           onLog({
             code: 'mfgDlssgPrepared',
-            params: { rel: path.relative(gameDir, dest), version: pe.getFileVersion(srcDlssg) }
+            params: { rel, version }
           });
         }
       }
@@ -812,19 +831,16 @@ async function applyMfgConfiguration(gameDir, options = {}, onLog = () => {}) {
       }
 
       // 若之前存在 ASI 版，先清理避免双钩子冲突
+      await mfgFiles.release(gameDir, manifest, files, asiRel);
+      if (fs.existsSync(asiDest)) throw Error('已有外部补帧插件，请先在原工具中关闭：' + asiRel);
       await optiMfgConfig.configureAsi(gameDir, manifest, optiIniPath, null);
-      if (fs.existsSync(asiDest)) {
-        await apply.trackBeforeWrite(manifest, gameDir, asiDest, { kind: 'disabled-component' });
-        await replaceFile.makeWritable(asiDest);
-        await fs.promises.unlink(asiDest);
-      }
 
       await require('./optional-graphics').prepareReShadeHost({
         gameDir,exe:scan.chosen,manifest,payloadDir:effectivePayloadDir,
         userDataDir:options.userDataDir || path.join(os.homedir(),'AppData','Roaming','dlss5-swapper-enhanced'),
         reshadeProxy:options.reshadeProxy,registryRunner:options.registryRunner
       },onLog);
-      await apply.copyTracked(manifest, gameDir, srcAddon, addonDest, {
+      await mfgFiles.install(gameDir, manifest, files, srcAddon, addonDest, {
         kind: 'addon',
         newVersion: MFG_UNLOCKERS.renodxAddon.version
       });
@@ -866,7 +882,7 @@ async function applyMfgConfiguration(gameDir, options = {}, onLog = () => {}) {
           ['RenoDX.MFGUnlock', 'QualityGuardMode', hdrCompatibility ? '2' : '0'],
           ['RenoDX.MFGUnlock', 'RuntimeSelectionMode', '1']
         ];
-      } else if (hardwareProfile === 'rtx40_desktop') {
+      } else if (fullResource) {
         // 档位 ②：RTX 40 系桌面卡满血高锐度低延迟补帧模式
         // 启用 Early DllMain 抢先注入、Dynamic MFG 动态多帧生成、Luminance+Directional V3 高锐度配置与 Reflex 低延迟保护
         settingsPairs = [
@@ -933,16 +949,13 @@ async function applyMfgConfiguration(gameDir, options = {}, onLog = () => {}) {
         throw Object.assign(new Error('MFGUnlocker.dll SHA-256 校验不匹配'), { code: 'errMfgHashMismatch' });
       }
 
-      if (fs.existsSync(addonDest)) {
-        await apply.trackBeforeWrite(manifest, gameDir, addonDest, { kind: 'disabled-component' });
-        await replaceFile.makeWritable(addonDest);
-        await fs.promises.unlink(addonDest);
-      }
+      await mfgFiles.release(gameDir, manifest, files, addonRel);
+      if (fs.existsSync(addonDest)) throw Error('已有外部补帧插件，请先在原工具中关闭：' + addonRel);
       const previousIni = feederConfig.readText(reshadeIniPath);
       const nextIni = feederConfig.setEarlyAddon(previousIni, 'renodx-mfgunlock.addon64', false);
-      if (previousIni !== nextIni) await apply.writeTracked(manifest, gameDir, reshadeIniPath, nextIni, { kind: 'config' });
+      if (previousBackend === 'renodx-mfgunlock' && previousIni !== nextIni) await apply.writeTracked(manifest, gameDir, reshadeIniPath, nextIni, { kind: 'config' });
 
-      await apply.copyTracked(manifest, gameDir, srcAsi, asiDest, {
+      await mfgFiles.install(gameDir, manifest, files, srcAsi, asiDest, {
         kind: 'optiscaler-plugin',
         newVersion: MFG_UNLOCKERS.asiPlugin.version
       });
@@ -956,12 +969,16 @@ async function applyMfgConfiguration(gameDir, options = {}, onLog = () => {}) {
     }
 
     manifest.hardwareProfile = hardwareProfile;
+    if (resourcePreset) manifest.resourcePreset = resourcePreset;
     manifest.mfg = {
       mode,
+      files,
       multiplier,
       backend: selectedBackend,
       runtimeStack: effectiveStack,
       hardwareProfile,
+      ...(resourcePreset ? { resourcePreset } : {}),
+      ...(resourceTier ? { resourceTier } : {}),
       hdrCompatibility: selectedBackend === 'renodx-mfgunlock' && Boolean(hdrCompatibility),
       updatedAt: new Date().toISOString()
     };

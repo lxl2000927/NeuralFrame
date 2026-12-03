@@ -18,6 +18,11 @@ test('every pinned build carries a URL and a digest, exactly as the single one d
     assert.match(release.sha256, /^[0-9a-f]{64}$/, release.version);
     // Its licence is either fetched beside the archive under a pinned digest,
     // or carried inside the archive the digest above already covers.
+    if (release.layout.files) {
+      assert.ok(release.layout.files.some(file=>file.path.endsWith('/THIRD-PARTY-NOTICES.txt') && file.sha256.length===64));
+      assert.equal(release.layout.streamline.files.filter(file=>file.path.endsWith('.dll')).length,6);
+      continue;
+    }
     if (release.licenseUrl) assert.match(release.licenseHash, /^[0-9a-f]{64}$/, release.version);
     else assert.ok(release.layout.gpl, release.version + ' must carry a licence of its own');
     // Every build says how its own package is laid out, because they are not

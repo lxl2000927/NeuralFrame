@@ -1,79 +1,131 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { t } from "../i18n";
 import { getBridge } from "../bridge";
-import { Select } from "../components";
-import { errorText, gameRouteLabels as routes, neuralGpuReason, sameExecutable, size, usesFramePanel } from "../domain";
-import type { Details, Status } from "../types";
+import { navigateRadioGroup, Select } from "../components";
+import { errorText, gameRouteLabels as routes, getRouteCardMeta, isNvidiaOnlyRoute, neuralGpuReason, sameExecutable, size, usesFramePanel } from "../domain";
+import type { Details, ForeignInstallInfo, MessageFn, Status } from "../types";
 import * as installRoutes from "../../../src/shared/install-routes.js";
 import * as renderingApi from "../../../src/shared/rendering-api.js";
 
-export type SetupSelection = { exePath: string; route: string };
-export function resolveSetup(details: Details, selection: SetupSelection | null) {
+export function formatForeignInstall(item: ForeignInstallInfo) {
+  if (item.id === "dlss5-master") {
+    return item.route
+      ? t("检测到 DLSS 5 Master 安装记录（路线：{0}，涉及 {1} 个文件）。", [item.route, item.filesCount ?? 0])
+      : t("检测到 DLSS 5 Master 安装记录（涉及 {0} 个文件）。", [item.filesCount ?? 0]);
+  }
+  if (item.id === "dlss5-manager") {
+    return t("检测到 DLSS5Manager 安装记录（当前目录存在 {0} 个关联文件）。", [item.filesCount ?? 0]);
+  }
+  if (item.id === "rhi") {
+    return t("检测到 RHI 部署记录（{0}）。", [item.route || "Mod"]);
+  }
+  if (item.id === "unrecorded-reshade") {
+    return t("检测到非本软件记录的 ReShade（{0}），应用配置前建议核对备份预览。", [item.route || "ReShade"]);
+  }
+  if (item.id === "unrecorded-optiscaler") {
+    return t("检测到非本软件记录的 OptiScaler 配置文件（OptiScaler.ini）。");
+  }
+  return item.summary;
+}
+
+export type SetupSelection = { exePath: string; route: string; explicitRoute?: boolean; previousApi?: string };
+export function resolveSetup(details: Details, selection: SetupSelection | null, hardware?: Status["hardware"]) {
   const exes = details.exes || [];
   const exe = selection ? exes.find(item => sameExecutable(item.path, selection.exePath)) :
-    exes.find(item => sameExecutable(item.rel, details.installedExe)) ||
+    exes.find(item => sameExecutable(item.rel, details.installedExe, item.path)) ||
     exes.find(item => sameExecutable(item.path, details.exePath)) || exes[0];
   const protectedGame = exe?.launcherProtected ?? details.launcherProtected;
   const target = exe ? renderingApi.effective({...exe, launcherProtected:protectedGame,
     antiCheatWarning:exe.antiCheatWarning || details.antiCheatWarning}, exe.apiOverride || "auto") : null;
   const available: string[] = target ? [...installRoutes.routesFor(target),
     ...installRoutes.componentRoutesFor(target)] : [];
-  const recommended = exe?.recommendedRoute === undefined ? details.recommendedRoute : exe.recommendedRoute;
-  const ownsInstall = details.installedExe ? sameExecutable(exe?.rel, details.installedExe)
+  const detectedRecommendation = exe?.recommendedRoute === undefined ? details.recommendedRoute : exe.recommendedRoute;
+  const deploymentIssue = details.protonRequired ? "请在 Steam 中用 Proton 启动一次并确认兼容环境。" :
+    installRoutes.vulkanSwitchIssue(details.installedApi,target);
+  const routeIssues = new Map<string, string>();
+  for (const id of available) {
+    const platformAllowed = installRoutes.platformAllowsRoute(details.linux ?? /^Linux\b/i.test(hardware?.os || ""), target!.api, id);
+    const issue = exe?.installIssue || deploymentIssue ||
+      (!platformAllowed && "此方案不支持 Proton 下的 Vulkan。可以选择游戏支持的 DirectX 模式。") ||
+      installRoutes.routeGpuReason(id, hardware?.gpu);
+    if (issue) routeIssues.set(id, issue);
+  }
+  const selectable = available.filter(id => !routeIssues.has(id));
+  const {route:recommended,reason:recommendationReason} = installRoutes.availableRecommendation(selectable,detectedRecommendation,exe?.recommendationReason);
+  const ownsInstall = details.installedExe ? sameExecutable(exe?.rel, details.installedExe, exe?.path)
     : !selection || sameExecutable(exe?.path, details.exePath);
   const installed = ownsInstall ? details.installedRoute : undefined;
   const wanted = selection?.route || installed || recommended || "";
   const wantedOptional = installRoutes.componentRoutes.includes(wanted) && wanted;
-  const graphicsIssue = wantedOptional && !available.includes(wantedOptional)
-    ? (usesFramePanel(wantedOptional) && installRoutes.graphicsRouteReasons[wantedOptional](target)) || "当前程序或渲染 API 不支持所选路线。" : null;
-  if (wantedOptional && graphicsIssue && !protectedGame) available.push(wantedOptional);
+  if (wantedOptional && !available.includes(wantedOptional) && !protectedGame) {
+    routeIssues.set(wantedOptional, (usesFramePanel(wantedOptional) && installRoutes.graphicsRouteReasons[wantedOptional](target)) || "当前程序或渲染 API 不支持所选路线。");
+    available.push(wantedOptional);
+  }
+  const encoreIssue = target ? installRoutes.encoreReason(target) || routeIssues.get("encore") : "所选游戏程序已不在扫描列表中，请重新选择。";
   // Keep an installed backend visible even if a game update changes eligibility.
-  if (target && (selection?.route === 'encore' || (!selection && installed === 'encore')) && !available.includes('encore')) available.push('encore');
-  const route = selection?.route === 'encore' ? 'encore' : available.includes(wanted) ? wanted : recommended && available.includes(recommended)
-    ? recommended : available[0] || "";
-  const encoreIssue = target ? installRoutes.encoreReason(target)
-    : "所选游戏程序已不在扫描列表中，请重新选择。";
+  if (wanted === "encore" && !available.includes("encore")) {
+    available.push("encore");
+    if (encoreIssue) routeIssues.set("encore", encoreIssue);
+  }
+  const route = available.includes(wanted) ? wanted : recommended;
+  const graphicsIssue = routeIssues.get(route);
+  const afmf = !selectable.length && available.includes("feeder") && !exe?.installIssue && !deploymentIssue && installRoutes.afmfDriverMode(target,hardware);
   const frameNotice = target ? installRoutes.graphicsRouteReasons[target.optiFgHost ? "optifg" : target.xeMfgOptiHost ? "xemfg-optiscaler" : "xemfg"](target) : null;
-  return { exe, target, available, route, encoreIssue, graphicsIssue, frameNotice, protectedGame, recommended, installed, ownsInstall };
+  return { exe, target, available, selectable, routeIssues, route, encoreIssue, graphicsIssue, afmf, frameNotice, protectedGame, recommended, recommendationReason, installed, ownsInstall, deploymentIssue };
 }
 
-export function GameSetup({ dir, details, status, busy, selection, onChange, onViewFrameRoute, message, onUpdated }: {
+export function GameSetup({ dir, details, status, busy, selection, onChange, onSelectExe, onViewFrameRoute, message, onUpdated }: {
   dir: string; details: Details; status?: Status; busy: boolean;
-  selection: SetupSelection | null; onChange: (selection: SetupSelection) => void; onViewFrameRoute: (selection: SetupSelection) => void;
-  message: (s: string) => void; onUpdated: () => void;
+  selection: SetupSelection | null; onChange: (selection: SetupSelection | null) => void; onSelectExe: (exePath:string) => void; onViewFrameRoute: (selection: SetupSelection) => void;
+  message: MessageFn; onUpdated: () => void;
 }) {
-  const { exe, target, available, route, protectedGame, recommended, installed, ownsInstall, frameNotice } = resolveSetup(details, selection);
+  const { exe, target, available, selectable, routeIssues, route, protectedGame, recommended, recommendationReason, installed, ownsInstall, frameNotice, afmf, deploymentIssue } = resolveSetup(details, selection, status?.hardware);
+  const routeGroupId = useId();
+  const commonIssue = exe?.installIssue || deploymentIssue;
   const [saving, setSaving] = useState(false);
+  const [prefSaved, setPrefSaved] = useState(false);
   const [builds, setBuilds] = useState<{ builds: { version: string; label: string }[]; current: string } | null>(null);
   const lock = useRef(false);
+  useEffect(() => { setPrefSaved(false); }, [dir, exe?.path]);
   useEffect(() => {
     if (route !== "optiscaler" || protectedGame) return;
     let alive = true;
     getBridge().optiscalerBuilds(dir).then(result => { if (alive) setBuilds(result); })
-      .catch(e => { if (alive) message(errorText(e)); });
+      .catch(e => { if (alive) message(errorText(e), "error"); });
     return () => { alive = false; };
-  }, [dir, route, protectedGame]);
+  }, [dir, route, protectedGame, details.preferredOptiVersion, message]);
   const save = async (fn: () => Promise<void>) => {
     if (lock.current || busy) return;
     lock.current = true; setSaving(true);
-    try { await fn(); onUpdated(); } catch (e) { message(errorText(e)); }
+    try {
+      await fn();
+      setPrefSaved(true);
+      message(t("偏好已保存，游戏文件将在应用时更新。"), "ok");
+      onUpdated();
+    } catch (e) { message(errorText(e), "error"); }
     finally { lock.current = false; setSaving(false); }
   };
-  const chooseRoute = (value: string) => { if (exe) onChange({ exePath: exe.path, route: value }); };
-  const chooseExe = (exePath:string) => {
-    let route = selection?.route || installed || "";
-    if (usesFramePanel(route) && !resolveSetup(details,{exePath,route:""}).available.includes(route)) route = "";
-    onChange({exePath,route});
+  const chooseRoute = (value: string) => {
+    if (exe && selectable.includes(value)) onChange({ ...selection, exePath: exe.path, route: value, explicitRoute:true });
   };
   const separate = ["optiscaler","encore",...installRoutes.componentRoutes];
-  const reshadeRoutes = available.filter(id => !separate.includes(id));
   const backend = protectedGame ? "native" : separate.includes(route) ? route : "reshade";
   const gpu = status?.hardware?.gpu;
   const classicGpuIssue = gpu?.nvidiaPresent === false && !protectedGame && ["native","feeder","renodx","optiscaler"].includes(route);
-  const frameRoute = classicGpuIssue && ["xemfg-optiscaler","optifg","xemfg","anr"].find(id=>available.includes(id) &&
-    (id !== "anr" || !installRoutes.anrGpuReason(gpu?.name)));
-  const afmf = classicGpuIssue && !frameRoute && installRoutes.afmfDriverMode(target,status?.hardware);
+  const frameRoute = classicGpuIssue && recommended;
+  const preferredRecommended = protectedGame ? undefined : recommended;
+  const routeOrder = ["native", "feeder", "optiscaler", "renodx", "anr", "anr-addon", "sm86", "sm86-delta", "xemfg", "xemfg-optiscaler", "optifg", "encore"];
+  const orderedRoutes = protectedGame ? ["wuwa-proxy"] : [...new Set(available)].sort((a, b) => {
+    const aRec = a === preferredRecommended ? 0 : a === installed ? 1 : 2;
+    const bRec = b === preferredRecommended ? 0 : b === installed ? 1 : 2;
+    if (aRec !== bRec) return aRec - bRec;
+    const ai = routeOrder.indexOf(a), bi = routeOrder.indexOf(b);
+    return (ai < 0 ? 99 : ai) - (bi < 0 ? 99 : bi);
+  });
+  const activeRoute = protectedGame ? "wuwa-proxy" : route;
+  const focusRoute = selectable.includes(activeRoute) ? activeRoute : orderedRoutes.find(id => selectable.includes(id));
+  const activeMeta = getRouteCardMeta(activeRoute, target);
   const currentVersion = protectedGame ? status?.nativeRuntimeStack?.sr?.version || details.currentDlss?.version : details.currentDlss?.version;
   const inspectedTarget = sameExecutable(exe?.path, details.exePath);
   const hasNeuralConsumer = status?.neural?.dependencies?.hasConsumer;
@@ -84,13 +136,60 @@ export function GameSetup({ dir, details, status, busy, selection, onChange, onV
     : ownsInstall && details.optiscaler?.installed ? "OptiScaler"
     : details.reshade?.installed ? "ReShade" : t("无");
   const files = details.files || [];
+  const foreignInstalls = details.foreignInstalls || [];
+  const unavailableRoutes: [string, string][] = [];
+  if (!protectedGame && target) {
+    if (!available.includes("native")) {
+      const why = target.bitness !== 64 || target.emulator
+        ? "需要 64 位原生 PC 游戏程序。"
+        : target.apiLabel !== "DirectX 12"
+          ? "需要 DirectX 12 渲染程序。"
+          : "未检测到游戏原生 DLSS 超分运行库（nvngx_dlss.dll）。";
+      unavailableRoutes.push([routes.native || "原生 DLSS + ReShade", why]);
+    }
+    if (!available.includes("optiscaler")) {
+      const code = installRoutes.optiReason(target);
+      unavailableRoutes.push([
+        "OptiScaler",
+        code === "optiNeedsDlss"
+          ? "需要游戏包含原生 DLSS、FSR 2/3 或 XeSS 超分运行库。"
+          : "仅支持 64 位 DirectX 11、DirectX 12 和 Vulkan 游戏。",
+      ]);
+    }
+    if (!available.includes("renodx")) {
+      unavailableRoutes.push([
+        routes.renodx || "RenoDX DLSS Tool",
+        target.bitness !== 64
+          ? "RenoDX 多通道插件仅支持 64 位游戏。"
+          : "仅支持 DirectX 9、DirectX 11 和 DirectX 12 渲染程序。",
+      ]);
+    }
+    for (const id of ["xemfg", "xemfg-optiscaler", "optifg"] as const) {
+      if (!available.includes(id)) {
+        const why = installRoutes.graphicsRouteReasons[id]?.(target);
+        if (why) unavailableRoutes.push([routes[id] || id, why]);
+      }
+    }
+    if (!available.includes("sm86")) {
+      unavailableRoutes.push([
+        routes.sm86 || "Dlssg_for_sm86",
+        "需要包含原生 DLSS 帧生成（nvngx_dlssg.dll）的 64 位 DirectX 12 游戏。",
+      ]);
+    }
+    if (!available.includes("anr")) {
+      unavailableRoutes.push([
+        routes.anr || "ANR FG",
+        "需要包含原生 DLSS 帧生成（nvngx_dlssg.dll）的 64 位 DirectX 12 或 Vulkan 游戏。",
+      ]);
+    }
+  }
   return <section className="settings-section game-setup" aria-label={t("安装与运行环境")}>
     <h2>{t("安装与运行环境")}</h2>
     <fieldset disabled={busy || saving}>
       <div className="setup-fields">
         <label className="setup-field setup-wide"><span>{t("可执行文件")}</span>
           <Select label={t("可执行文件")} value={exe?.path || selection?.exePath || ""} disabled={!details.exes?.length || details.launcherProtected}
-            onChange={chooseExe}
+            onChange={onSelectExe}
             options={(details.exes || []).map(item => [item.path,
               `${item.rel} — ${item.apiLabel} — ${item.bitness}-bit — ${size(item.size)}`])} />
         </label>
@@ -101,27 +200,65 @@ export function GameSetup({ dir, details, status, busy, selection, onChange, onV
               if (!exe) return;
               const result = await getBridge().setApiOverride(dir, exe.path, value);
               if (!result.ok) throw Error(result.message || result.code || t("保存失败"));
+              if (installed && details.installedApi && !protectedGame)
+                onChange({...selection,exePath:exe.path,route:selection?.route || "",previousApi:selection?.previousApi || exe.apiOverride || "auto"});
             })} />
         </label>
-        <label className="setup-field"><span>{t("渲染后端")}</span>
-          <Select label={t("渲染后端")} value={backend} disabled={!available.length || protectedGame}
-            options={protectedGame ? [["native", t("游戏原生运行库")]] : [
-              ...(reshadeRoutes.length ? [["reshade", t("ReShade（默认）")]] : []),
-              ...(available.includes("optiscaler") ? [["optiscaler", "OptiScaler"]] : []),
-              ...(available.includes("encore") ? [["encore", "RTX Encore"]] : []),
-              ...available.filter(id => installRoutes.componentRoutes.includes(id)).map(id => [id,t(routes[id])]),
-            ]}
-            onChange={value => chooseRoute(value === "reshade"
-              ? (recommended && reshadeRoutes.includes(recommended) ? recommended : reshadeRoutes[0])
-              : value)} />
-        </label>
-        <label className="setup-field"><span>{t("安装方式")}</span>
-          <Select label={t("安装方式")} value={protectedGame ? "wuwa-proxy" : route}
-            disabled={!available.length || protectedGame}
-            options={protectedGame ? [["wuwa-proxy", t("鸣潮兼容路线（version.dll）")]]
-              : (backend === "reshade" ? reshadeRoutes : [backend]).map(id => [id, t(routes[id])])}
-            onChange={chooseRoute} />
-        </label>
+        <div className="setup-field setup-wide route-picker">
+          <div className="mode-caption">
+            <span>{t("实现方案")}</span>
+            <small id={routeGroupId + "-scope"}>{t(protectedGame ? "由启动器保护路线固定" : "自动推荐 · 可直接切换对比")}</small>
+            {!protectedGame && preferredRecommended && route !== preferredRecommended && available.includes(preferredRecommended) && (
+              <button type="button" className="component-text-button route-reset-btn" onClick={() => chooseRoute(preferredRecommended)}>
+                {t("恢复推荐方案")}
+              </button>
+            )}
+          </div>
+          <div className="route-cards" role="radiogroup" aria-label={t("实现方案")} data-value={activeRoute} onKeyDown={navigateRadioGroup}>
+            {orderedRoutes.map(id => {
+              const meta = getRouteCardMeta(id, target);
+              const isRecommended = !protectedGame && id === preferredRecommended;
+              const isInstalled = !protectedGame && id === installed;
+              const needsNvidiaTag = gpu?.nvidiaPresent === false && isNvidiaOnlyRoute(id);
+              const issue = routeIssues.get(id);
+              const cardId = routeGroupId + "-" + id;
+              const note = isRecommended ? recommendationReason : issue && issue !== commonIssue ? issue : null;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="radio"
+                  className="route-card"
+                  data-route={id}
+                  aria-checked={activeRoute === id}
+                  aria-labelledby={cardId + "-head " + cardId + "-tags"}
+                  aria-describedby={note ? cardId + "-note" : commonIssue ? routeGroupId + "-issue" : protectedGame ? routeGroupId + "-scope" : undefined}
+                  tabIndex={id === focusRoute ? 0 : -1}
+                  disabled={protectedGame || !selectable.includes(id)}
+                  title={issue ? t(issue) : undefined}
+                  onClick={() => chooseRoute(id)}
+                >
+                  <span id={cardId + "-head"} className="route-card-head">
+                    <strong>{t(meta.title)}</strong>
+                    {isInstalled && <span className="route-pill installed">{t("已安装")}</span>}
+                    {isRecommended && <span className="route-pill recommended">{t("推荐")}</span>}
+                  </span>
+                  <span id={cardId + "-tags"} className="route-card-tags">
+                    {needsNvidiaTag && <span className="route-tag warn">{t("需 N 卡")}</span>}
+                    {!needsNvidiaTag && issue && <span className="route-tag warn">{t("不可用")}</span>}
+                    {meta.tags.map(tag => <span key={tag} className="route-tag">{t(tag)}</span>)}
+                  </span>
+                  {note && <span id={cardId + "-note"} className="route-card-note">{t(note)}</span>}
+                </button>
+              );
+            })}
+          </div>
+          {commonIssue && <p id={routeGroupId + "-issue"} className="error" role="alert">{t(commonIssue)}</p>}
+          {exe?.installIssue && deploymentIssue && deploymentIssue !== commonIssue &&
+            <p className="error" role="alert">{t(deploymentIssue)}</p>}
+          {activeMeta.summary && <p className="route-summary">{t(activeMeta.summary)}</p>}
+        </div>
+        {protectedGame && <p className="footnote setup-wide">{t("官方启动器会校验游戏文件。主程序与实现方案固定；模型、加载器版本和补帧倍率可在下方调整。")}</p>}
         {!protectedGame && backend === "reshade" && target && ["dxgi", "d3d8", "d3d9", "ddraw"].includes(target.api) && target.apiLabel !== "DirectX 12" &&
           <label className="setup-field setup-wide"><span>{t("ReShade 加载文件")}</span>
             <Select label={t("ReShade 加载文件")} value={exe?.reshadeProxy || "dxgi"} options={[["dxgi", "dxgi.dll"], ["d3d11", "d3d11.dll"]]}
@@ -134,7 +271,7 @@ export function GameSetup({ dir, details, status, busy, selection, onChange, onV
         {!protectedGame && route === "optiscaler" &&
           <label className="setup-field setup-wide"><span>{t("OptiScaler 构建版本")}</span>
             <Select label={t("OptiScaler 构建版本")} value={builds?.current || ""} disabled={!builds}
-              options={(builds?.builds || []).map(item => [item.version, item.label])}
+              options={(builds?.builds || []).map(item => [item.version, t(item.label)])}
               onChange={value => void save(async () => {
                 const current = await getBridge().setOptiscalerBuild(dir, value);
                 if (!current) throw Error(t("保存失败"));
@@ -143,13 +280,17 @@ export function GameSetup({ dir, details, status, busy, selection, onChange, onV
           </label>}
       </div>
     </fieldset>
-    {route === "feeder" && <p className="footnote">{t("Feeder 向渲染插件提供游戏画面和运动数据。DLSS 神经渲染仍需要兼容的 NVIDIA RTX 显卡。")}</p>}
+    <p className="setup-pref-note" data-saved={prefSaved || undefined} role={prefSaved ? "status" : undefined}>
+      {t(prefSaved ? "偏好已保存，游戏文件将在应用时更新。" : "渲染 API 与加载项偏好会立即保存到管理器，游戏文件将在应用时更新。")}
+    </p>
     {classicGpuIssue && <p className="error">{t(neuralGpuReason)}</p>}
-    {frameRoute && exe && <button disabled={busy || saving} onClick={()=>onViewFrameRoute({exePath:exe.path,route:frameRoute})}>{t("查看 {0} 设置", [t(routes[frameRoute])])}</button>}
+    {!protectedGame && !selectable.length && available.length > 0 && !exe?.installIssue && !deploymentIssue &&
+      <p className="error">{t("当前程序、图形 API 与显卡没有匹配的安装路线。")}</p>}
+    {frameRoute && exe && <button disabled={busy || saving} onClick={()=>onViewFrameRoute({exePath:exe.path,route:frameRoute,explicitRoute:true})}>{t("查看 {0} 设置", [t(routes[frameRoute])])}</button>}
     {afmf && <div className="footnote">
       <p>{t("此显卡可在 AMD Software: Adrenalin Edition 中设置 AFMF 驱动补帧。")}
         {afmf === "afmf-fullscreen" && " " + t("RX 6000 系列需要独占全屏。")}</p>
-      <button onClick={()=>void getBridge().openProject("amd-afmf").then(ok=>{if (!ok) message(t("无法打开项目链接"));}).catch(e=>message(errorText(e)))}>{t("查看 AMD 官方 AFMF 说明")}</button>
+      <button onClick={()=>void getBridge().openProject("amd-afmf").then(ok=>{if (!ok) message(t("无法打开项目链接"), "error");}).catch(e=>message(errorText(e), "error"))}>{t("查看 AMD 官方 AFMF 说明")}</button>
     </div>}
     <dl className="setup-status">
       <div><dt>{t("架构")}</dt><dd>{exe?.bitness ? `${exe.bitness}-bit` : t("未知")}</dd></div>
@@ -165,6 +306,33 @@ export function GameSetup({ dir, details, status, busy, selection, onChange, onV
     </dl>
     {!protectedGame && target && installRoutes.encoreReason(target) && <p className="footnote">RTX Encore：{t(installRoutes.encoreReason(target)!)}</p>}
     {!protectedGame && frameNotice && !usesFramePanel(route) && <p className="footnote">{t(frameNotice)}</p>}
+    {!protectedGame && unavailableRoutes.length > 0 && (
+      <details className="setup-unavailable-routes">
+        <summary>
+          <span>{t("其他路线不可用原因")}</span>
+          <span>{t("{0} 项", [unavailableRoutes.length])}</span>
+          <ChevronDown size={15} />
+        </summary>
+        <ul className="setup-unavailable-list">
+          {unavailableRoutes.map(([label, reason]) => (
+            <li key={label}>
+              <strong>{t(label)}</strong>
+              <span>{t(reason)}</span>
+            </li>
+          ))}
+        </ul>
+      </details>
+    )}
+    {inspectedTarget && foreignInstalls.length > 0 && (
+      <div className="warning-banner foreign-install-banner" role="status">
+        <div>
+          <strong>{t("外部工具记录提示")}</strong>
+          {foreignInstalls.map((item) => (
+            <p key={`${item.id}-${item.route || ""}`}>{formatForeignInstall(item)}</p>
+          ))}
+        </div>
+      </div>
+    )}
     {inspectedTarget && <details className="setup-files" open>
       <summary><span>{t("检测到的组件文件")}</span><span>{t("{0} 个", [files.length])}</span><ChevronDown size={15} /></summary>
       <div className="setup-file-list">
@@ -175,6 +343,5 @@ export function GameSetup({ dir, details, status, busy, selection, onChange, onV
     </details>}
     {!exe && selection ? <p className="error">{t("所选游戏程序已不在扫描列表中，请重新选择。")}</p>
       : !protectedGame && !available.length && <p className="error">{t("当前 API 或程序位数没有可用路线，可核对程序或手动指定 API。")}</p>}
-    {exe?.installIssue && <p className="error">{t(exe.installIssue)}</p>}
   </section>;
 }

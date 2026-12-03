@@ -18,6 +18,35 @@ function tempFile(t, name = 'component.zip') {
   return path.join(dir, name);
 }
 
+test('a paused bridge archive resumes missing mirror ranges and only publishes the verified file', async t => {
+  const root = path.dirname(tempFile(t)), file = path.join(root, 'components', 'fixture.zip');
+  const mib = 1024 * 1024, data = Buffer.alloc(9 * mib, 17);
+  const asset = {url:components.DGVOODOO.url, size:data.length, sha256:crypto.createHash('sha256').update(data).digest('hex')};
+  const mirror = 'https://mirror.example/', progress = [], offsets = [];
+  const pause = new AbortController();
+  const fetcher = async (url, {headers}) => {
+    assert.equal(url, mirror + asset.url);
+    const [,start,end] = /^bytes=(\d+)-(\d+)$/.exec(headers.Range).map(Number);
+    offsets.push(start);
+    if (start > 0 && !pause.signal.aborted) pause.abort();
+    return new Response(data.subarray(start, end + 1), {status:206, headers:{'Content-Range':`bytes ${start}-${end}/${data.length}`}});
+  };
+  const options = {mirror, fetcher, purgeOnAbort:() => false, onProgress:p => progress.push(p)};
+  await assert.rejects(components.downloadRuntimeFile(asset, file, root, pause.signal, options), {name:'AbortError'});
+  assert.equal(fs.existsSync(file), false);
+  const partial = path.join(root, 'component-library-v1', 'partial-downloads', asset.sha256);
+  assert.equal(fs.statSync(path.join(partial, `0-${mib-1}.part`)).size, mib);
+  offsets.length = 0;
+  progress.length = 0;
+  await components.downloadRuntimeFile(asset, file, root, new AbortController().signal, options);
+  assert.ok(offsets.length > 1 && offsets.every(start => start >= mib));
+  assert.ok(progress.some(p => p.loaded >= mib && p.loaded < data.length && p.source === 'mirror.example'));
+  assert.ok(progress.some(p => p.connections > 0 && p.total === data.length));
+  assert.equal(progress.at(-1).stage, 'verify');
+  assert.equal(components.cached(file, asset.sha256), true);
+  assert.equal(fs.existsSync(partial), false);
+});
+
 test('a verified component is written and reported as cached afterwards', async (t) => {
   const file = tempFile(t);
   await components.fetchVerified('https://example.invalid/x.zip', sha, file,

@@ -1,11 +1,12 @@
 import { locale, t } from "./i18n";
 import { useRef, useState, useSyncExternalStore } from "react";
 import type { ReactNode } from "react";
+import { ShieldAlert } from "lucide-react";
 import { Modal } from "./components";
-import { DownloadContext, type DownloadKind, type QueueItem, type QueueFailure } from "./features/DownloadAction";
+import { DownloadContext, type DownloadKind, type QueueItem } from "./features/DownloadAction";
 import { getBridge } from "./bridge";
 import { errorText, size } from "./domain";
-import type { Preview, Result } from "./types";
+import type { DownloadCancelOptions, NoticeTone, Preview, Result } from "./types";
 function FileChanges({ rows }: { rows: Preview["rows"] }) {
   const actions: Record<string, string> = {
     add: "新增",
@@ -30,6 +31,7 @@ function FileChanges({ rows }: { rows: Preview["rows"] }) {
             <tr key={row.rel}>
               <td className="path">
                 {row.rel}
+                {row.purpose && <small> · {t({reuse:"复用游戏原件",optional:"选装运行库",required:"方案必需"}[row.purpose])}</small>}
                 {(row.source || row.backup) && (
                   <details>
                     <summary>{t("路径与来源")}</summary>
@@ -49,19 +51,28 @@ function FileChanges({ rows }: { rows: Preview["rows"] }) {
                   </details>
                 )}
               </td>
-              <td>{t(actions[row.action] || row.action)}</td>
               <td>
-                <span title={row.before?.sha256}>{version(row.before)}</span> →{" "}
-                <span title={row.after?.sha256}>{version(row.after)}</span>
+                <span className="file-action-badge" data-action={row.action}>
+                  {t(actions[row.action] || row.action)}
+                </span>
               </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+            <td>
+              <span title={row.before?.sha256}>{version(row.before)}</span> →{" "}
+              <span title={row.after?.sha256}>{version(row.after)}</span>
+              {(row.after?.size || row.before?.size) ? (
+                <small className="preview-row-size"> · {size(row.after?.size || row.before?.size || 0)}</small>
+              ) : null}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
   );
 }
 type Transfer = {
+  sessionId: number;
+  discardToken?: string;
   kind: "prepare" | DownloadKind;
   id?: string;
   name: string;
@@ -78,7 +89,7 @@ type Transfer = {
   speed: number;
   note?: string;
 };
-// Only the queue controls and preparation dialog subscribe to byte-level updates.
+// Download controls and the preparation dialog subscribe to byte-level updates.
 function createTransferProgress() {
   let current: Transfer | null = null;
   const listeners = new Set<() => void>();
@@ -96,9 +107,11 @@ function createTransferProgress() {
 }
 
 type Prompt = {
+  id: number;
   title: string;
   body: ReactNode;
   confirm: string;
+  alternative?: { label: string; select: () => void };
   blocked?: boolean;
   resolve: (v: boolean) => void;
 };
@@ -113,31 +126,26 @@ function remainingText(seconds: number) {
   return t("剩余约 {0} 分 {1} 秒", [minutes, rest]);
 }
 export function useOperation(
-  onMessage: (s: string, tone?: "ok" | "error") => void,
+  onMessage: (s: string, tone?: NoticeTone) => void,
   onCompleted?: () => void,
 ) {
   const running = useRef(false);
+  const transferSession = useRef(0);
   const transferTail = useRef<Promise<boolean>>(Promise.resolve(true));
   const queued = useRef(new Map<string, QueueItem>());
   const [queueItems,setQueueItems] = useState<QueueItem[]>([]);
-  const [completed,setCompleted] = useState(0);
-  const [recentFailures,setRecentFailures] = useState<QueueFailure[]>([]);
-  const failureAttempt = useRef(0);
+  const nextPromptId = useRef(0);
   const cancelMode = useRef<"pause"|"discard"|"cancel">("cancel");
-  const recordFailure = (kind:DownloadKind,id:string,name:string,detail:string) => {
-    const reason=detail.split(/\r?\n/)[0].slice(0,180)||t("下载失败");
-    setRecentFailures(current=>[{attempt:++failureAttempt.current,key:`${kind}:${id}`,kind,id,name,reason,detail,at:Date.now()},...current].slice(0,6));
-  };
   const rate = useRef({ key: "", at: 0, bytes: 0, speed: 0 });
   const lastPaint = useRef(0);
   const [busy, setBusy] = useState(false),
-    [prompt, setPrompt] = useState<Prompt | null>(null),
+    [prompts, setPrompts] = useState<Prompt[]>([]),
     [cancelling, setCancelling] = useState(false);
   const [transferProgress] = useState(createTransferProgress);
   // A single monotonic sample per asset keeps the speed honest when ranges
   // arrive in parallel and the reported byte count jumps.
   const absorb = (next: Omit<Transfer, "speed">) => {
-    const key = `${next.name}|${next.stage}|${next.index ?? 0}|${next.total > 0}|${(next.overallTotal ?? 0) > 0}`;
+    const key = `${next.discardToken ?? ""}|${next.name}|${next.stage}|${next.index ?? 0}|${next.total > 0}|${(next.overallTotal ?? 0) > 0}`;
     const now = Date.now();
     const seen = rate.current;
     if (seen.key !== key) rate.current = { key, at: now, bytes: next.loaded, speed: 0 };
@@ -154,43 +162,31 @@ export function useOperation(
     body: ReactNode,
     confirm = t("继续"),
     blocked = false,
-  ) =>
-    new Promise<boolean>((resolve) =>
-      setPrompt({ title, body, confirm, blocked, resolve }),
-    );
+    alternative?: Prompt["alternative"],
+  ) => new Promise<boolean>(resolve => {
+    const next = { id: ++nextPromptId.current, title, body, confirm, blocked, alternative, resolve };
+    setPrompts(queue => [...queue, next]);
+  });
+  const prompt = prompts[0];
   const finish = (ok: boolean) => {
-    prompt?.resolve(ok);
-    setPrompt(null);
+    if (!prompt) return;
+    setPrompts(queue => queue.filter(item => item !== prompt));
+    prompt.resolve(ok);
   };
   async function run(operation: (token?: string) => Promise<Result>) {
     if (running.current) return false;
     running.current = true;
     setBusy(true);
     try {
-      let result = await operation();
-      for (let i = 0; result.dependencies?.length && i < 3; i++) {
-        if (
-          !(await ask(
-            t("准备配套组件"),
-            <>
-              <p>{t("先将所需组件下载到本地缓存，再生成游戏文件变更预览。")}</p>
-              <ul>
-                {result.downloads?.map((p) => (
-                  <li key={p.name}>
-                    {t(p.name)} · {size(p.size)}
-                  </li>
-                ))}
-              </ul>
-            </>,
-            t("下载组件"),
-          ))
-        )
-          return false;
+      const prepare = async (dependencies: string[]) => {
+        const sessionId = ++transferSession.current;
         rate.current = { key: "", at: 0, bytes: 0, speed: 0 };
         setCancelling(false);
-        absorb({ kind: "prepare", name: t("组件"), stage: "queued", loaded: 0, total: 0, note: t("检查本地缓存…") });
+        absorb({ sessionId, kind: "prepare", name: t("组件"), stage: "queued", loaded: 0, total: 0, note: t("检查本地缓存…") });
         const dispose = getBridge().onComponentProgress((p) =>
           absorb({
+            sessionId,
+            discardToken: p.discardToken,
             kind: "prepare",
             name: p.name || t("组件"),
             stage: p.stage || "prepare",
@@ -207,34 +203,97 @@ export function useOperation(
         );
         try {
           const prepared = await getBridge().componentPrepare(
-            result.dependencies,
+            dependencies,
             sourceOptions(),
           );
           if (prepared.cancelled) return false;
           if (!prepared.ok)
             throw Error(prepared.message || t("组件准备未完成"));
+          return true;
         } finally {
           dispose();
           transferProgress.publish(null);
           setCancelling(false);
         }
+      };
+      let result = await operation();
+      for (let i = 0; result.dependencies?.length && i < 3; i++) {
+        if (!(await ask(t("准备配套组件"), <>
+          <p>{result.downloads?.length === 0
+            ? t("将使用本地缓存或内置文件准备组件。")
+            : t("优先复用本地缓存，只下载缺少的配套组件。")}</p>
+          <ul>{result.downloads?.map(p => <li key={p.name}>{t(p.name)} · {size(p.size)}</li>)}</ul>
+        </>, result.downloads?.length ? t("下载组件") : t("准备缓存")))) return false;
+        if (!(await prepare(result.dependencies))) return false;
         result = await operation();
       }
-      if (result.preview) {
+      let attemptedOptional = false;
+      while (result.preview) {
         const plan = result.preview;
+        const offerLumenite = plan.optionalDependencies?.includes("lumenite");
+        let prepareOptional = false;
         const changed = plan.rows.filter((row) => row.action !== "keep");
         const kept = plan.rows.filter((row) => row.action === "keep");
+        const addedCount = changed.filter((row) => row.action === "add").length;
+        const replacedCount = changed.filter((row) => row.action === "replace").length;
+        const removedCount = changed.filter((row) => row.action === "remove").length;
+        const writeBytes = changed
+          .filter((row) => row.action === "add" || row.action === "replace")
+          .reduce((sum, row) => sum + (row.after?.size || 0), 0);
+        const backupBytes = plan.backupBytes ?? changed
+          .filter((row) => row.action === "replace" && row.backup?.create)
+          .reduce((sum, row) => sum + (row.before?.size || 0), 0);
         if (
           !(await ask(
             t("应用前变更预览"),
             <>
               <p className="path">{plan.dir}</p>
-              {plan.antiCheat && <p>
-                <strong>{plan.antiCheat.components.length
-                  ? t("检测到反作弊组件：{0}。", [plan.antiCheat.components.join(locale() === "en-US" ? ", " : "、")])
-                  : t("此游戏有反作弊提示。")}</strong>{" "}
-                {t("安装第三方 DLL 或叠加层前，请确认该游戏允许使用这些组件。")}
-              </p>}
+              {plan.notices?.map(note => <p key={note}>{t(note)}</p>)}
+              {plan.kind === "restore" && plan.lock && <p>{t("恢复原始文件将同时解除此游戏的版本锁定。")}</p>}
+              {!!plan.clearedSelections && <p>{t("恢复后，此游戏的 {0} 项自定义组件版本选择将清除。",[plan.clearedSelections])}</p>}
+              {offerLumenite && <p>{t("此预览使用内置 vort_Motion 光流，可离线应用。")}</p>}
+              {changed.length > 0 && (
+                <div className="preview-summary">
+                  <strong>{t("共 {0} 项文件变更", [changed.length])}</strong>
+                  {addedCount > 0 && (
+                    <span className="file-action-badge" data-action="add">
+                      {t("新增")} {addedCount}
+                    </span>
+                  )}
+                  {replacedCount > 0 && (
+                    <span className="file-action-badge" data-action="replace">
+                      {t("替换")} {replacedCount}
+                    </span>
+                  )}
+                  {removedCount > 0 && (
+                    <span className="file-action-badge" data-action="remove">
+                      {t("删除")} {removedCount}
+                    </span>
+                  )}
+                  {(writeBytes > 0 || backupBytes > 0) && (
+                    <span className="preview-size-meta">
+                      {writeBytes > 0 ? t("预计写入 {0}", [size(writeBytes)]) : ""}
+                      {writeBytes > 0 && backupBytes > 0 ? " · " : ""}
+                      {backupBytes > 0 ? t("新增备份 {0}", [size(backupBytes)]) : ""}
+                    </span>
+                  )}
+                </div>
+              )}
+              {plan.antiCheat && (
+                <div className="warning-banner" role="note">
+                  <ShieldAlert size={16} aria-hidden="true" />
+                  <div>
+                    <strong>
+                      {plan.antiCheat.components.length
+                        ? t("检测到反作弊组件：{0}。", [
+                            plan.antiCheat.components.join(locale() === "en-US" ? ", " : "、"),
+                          ])
+                        : t("此游戏有反作弊提示。")}
+                    </strong>{" "}
+                    {t("安装第三方 DLL 或叠加层前，请确认该游戏允许使用这些组件。")}
+                  </div>
+                </div>
+              )}
               {plan.conflicts.length > 0 && (
                 <div className="error" role="alert">
                   {t("版本锁定或文件冲突阻止了此次操作。")}
@@ -270,10 +329,21 @@ export function useOperation(
             </>,
             t("确认应用"),
             plan.conflicts.length > 0,
+            offerLumenite && !attemptedOptional ? {label:t("准备 LumeniteFX 并重新预览"), select:() => {prepareOptional = true;}} : undefined,
           ))
-        )
-          return false;
+        ) {
+          if (!prepareOptional) return false;
+          attemptedOptional = true;
+          try {
+            if (!(await prepare(["lumenite"]))) return false;
+          } catch (error) {
+            onMessage(errorText(error), "info");
+          }
+          result = await operation();
+          continue;
+        }
         result = await operation(plan.token);
+        break;
       }
       if (result.cancelled) return false;
       if (!result.ok)
@@ -281,7 +351,7 @@ export function useOperation(
       const completion = result.mfgResult?.skipped
         ? t("神经渲染配置已处理，当前游戏的 API 或位数不支持多帧生成。")
         : t("操作完成。");
-      if (result.recordWarning) onMessage(result.recordWarning);
+      if (result.recordWarning) onMessage(result.recordWarning, "info");
       else onMessage(completion, "ok");
       onCompleted?.();
       return true;
@@ -297,16 +367,15 @@ export function useOperation(
     priority:(localStorage.getItem("neuralframe.downloadSourcePriority") === "official" ? "official" : "mirror") as "mirror"|"official"});
   const executeTransfer = (kind: DownloadKind, id: string, cached: boolean) => run(async () => {
     const bridge = getBridge();
-    let displayName=id;
+    const sessionId = ++transferSession.current;
     cancelMode.current="cancel";
     rate.current = { key: "", at: 0, bytes: 0, speed: 0 };
     setCancelling(false);
     const subscribe = kind === "library" ? bridge.onLibraryProgress : bridge.onComponentProgress;
     const dispose = subscribe(p => {
-      displayName=p.name||id;
       absorb({
-        kind, id,
-        name: displayName,
+        sessionId, kind, id, discardToken:p.discardToken,
+        name: p.name || id,
         stage: p.stage || "download",
         loaded: p.loaded || 0,
         total: p.total || 0,
@@ -318,21 +387,14 @@ export function useOperation(
         note: p.stage === "verify" ? t("正在校验下载内容，请稍候。") : undefined,
       });
     });
-    absorb({ kind, id, name: id, stage: cached ? "checking" : "queued", loaded: 0, total: 0 });
+    absorb({ sessionId, kind, id, name: id, stage: cached ? "checking" : "queued", loaded: 0, total: 0 });
     try {
       const result=kind === "library" ? await bridge.libraryDownload(id, sourceOptions()) : await bridge.componentPrepare(["runtime:" + id], sourceOptions());
       if(result.cancelled){
         const mode=cancelMode.current as "pause"|"discard"|"cancel";
-        onMessage(t(mode==="discard"?"已取消下载并清理临时分段。":mode==="pause"?"已暂停下载，已保留可续传数据。":"已取消下载。"));
-      }else if(!result.ok){
-        recordFailure(kind,id,displayName,result.message||result.code||t("下载失败"));
-      }else{
-        setRecentFailures(current=>current.filter(failure=>failure.key!==`${kind}:${id}`));
+        onMessage(t(result.discarded?"已取消下载并清理临时分段。":mode==="pause"?"已暂停下载，已保留可续传数据。":"已取消下载。"), "info");
       }
       return result;
-    } catch(error) {
-      recordFailure(kind,id,displayName,errorText(error));
-      throw error;
     } finally {
       dispose();
       transferProgress.publish(null);
@@ -342,16 +404,14 @@ export function useOperation(
   const runTransfer = (kind: DownloadKind, id: string, cached: boolean) => {
     const key = `${kind}:${id}`;
     if (queued.current.has(key)) return Promise.resolve(true);
-    if (!running.current && !queued.current.size) setCompleted(0);
-    const item = {key, kind, id, cached};
+    const item = {key, id};
     queued.current.set(key, item);
     setQueueItems([...queued.current.values()]);
     const execute = async () => {
       if (queued.current.get(key) !== item) return false;
       queued.current.delete(key);
       setQueueItems([...queued.current.values()]);
-      try { return await executeTransfer(kind, id, cached); }
-      finally { setCompleted(value=>value+1); }
+      return executeTransfer(kind, id, cached);
     };
     const result = transferTail.current.then(execute, execute);
     transferTail.current = result.catch(() => false);
@@ -359,21 +419,40 @@ export function useOperation(
   };
   const downloadVersion = (id: string, cached = false) => runTransfer("library", id, cached);
   const downloadRuntime = (id: string, cached: boolean) => runTransfer("runtime", id, cached);
-  const cancelProgress = (discard = false) => {
+  const cancelProgress = async (discardToken?: string): Promise<Result> => {
     const progress = transferProgress.getSnapshot();
-    if (!progress || cancelling || (progress.stage === "queued" && progress.kind !== "library")) return;
-    cancelMode.current=discard?"discard":progress.stage==="download"?"pause":"cancel";
+    if (!progress || cancelling || (progress.stage === "queued" && progress.kind !== "library") ||
+      (discardToken !== undefined && (progress.stage !== "download" || progress.discardToken !== discardToken))) {
+      return {ok:false, code:"transferChanged"};
+    }
+    const options: DownloadCancelOptions = discardToken !== undefined ? {discard:true, discardToken} : {discard:false};
+    cancelMode.current=options.discard?"discard":progress.stage==="download"?"pause":"cancel";
     setCancelling(true);
-    void (progress.kind === "library" ? getBridge().libraryCancel({discard}) : getBridge().componentCancelPrepare({discard}))
-      .catch(error => { setCancelling(false); onMessage(errorText(error), "error"); });
+    let result: Result;
+    try {
+      const bridge = getBridge();
+      result = await (progress.kind === "library" ? bridge.libraryCancel(options) : bridge.componentCancelPrepare(options));
+    } catch (error) {
+      result = {ok:false, message:errorText(error)};
+    }
+    if (!result.ok) {
+      if (transferProgress.getSnapshot()?.sessionId === progress.sessionId) {
+        cancelMode.current = "cancel";
+        setCancelling(false);
+      }
+      if (!options.discard && result.message) onMessage(result.message, "error");
+    }
+    return result;
   };
   const dialog = prompt && (
     <Modal
+      key={prompt.id}
       title={prompt.title}
       onClose={() => finish(false)}
       footer={
         <>
           <button onClick={() => finish(false)}>{t("取消")}</button>
+          {prompt.alternative && <button onClick={() => { prompt.alternative?.select(); finish(false); }}>{prompt.alternative.label}</button>}
           <button
             className="primary"
             disabled={prompt.blocked}
@@ -392,29 +471,60 @@ export function useOperation(
     if(!item)return;
     queued.current.delete(key);
     setQueueItems([...queued.current.values()]);
-    onMessage(t("已移出队列：{0}",[item.id]));
+    onMessage(t("已移出队列：{0}",[item.id]), "info");
   };
-  const clearFailure = (attempt:number) => setRecentFailures(current=>current.filter(failure=>failure.attempt!==attempt));
   return { run, ask, busy, dialog, downloadVersion, feedback: {
-    transferProgress, cancelling, cancelProgress, downloadRuntime, queueItems, completed, recentFailures, removeQueued, clearFailure,
+    transferProgress, cancelling, cancelProgress, downloadRuntime, queueItems, removeQueued,
   } };
 }
+
+type DiscardConfirmation = {
+  token: string;
+  name: string;
+  feedback?: string;
+};
 
 export function TransferFeedback({feedback, children}: {
   feedback: ReturnType<typeof useOperation>["feedback"]; children: ReactNode;
 }) {
   const {transferProgress, cancelling, cancelProgress, ...downloads} = feedback;
   const progress = useSyncExternalStore(transferProgress.subscribe, transferProgress.getSnapshot);
+  const [discardConfirm, setDiscardConfirm] = useState<DiscardConfirmation | null>(null);
+  const requestDiscard = (target: Transfer) => {
+    if (!target.discardToken) return;
+    const name = target.name && target.name !== t("组件") ? t(target.name) : target.id || t("组件");
+    setDiscardConfirm({ token: target.discardToken, name });
+  };
+  const confirmDiscard = async () => {
+    if (!discardConfirm) return;
+    const result = await cancelProgress(discardConfirm.token);
+    setDiscardConfirm(current => {
+      if (current !== discardConfirm) return current;
+      if (result.ok) return null;
+      return {...current, feedback:result.code === "transferChanged" ? t("当前任务已变化，未执行清理。") : result.message || t("操作未完成")};
+    });
+  };
   const row = progress && progress.kind !== "prepare" && progress.id
-    ? { ...progress, kind: progress.kind, id: progress.id, cancelling, cancel:()=>cancelProgress(false), discard:()=>cancelProgress(true) } : null;
+    ? { ...progress, kind: progress.kind, id: progress.id, cancelling, cancel:()=>void cancelProgress(),
+      discard:progress.discardToken ? ()=>requestDiscard(progress) : undefined } : null;
   return <DownloadContext.Provider value={{...downloads, row}}>
     {children}
-    {progress?.kind === "prepare" && <PreparationDialog progress={progress} cancelling={cancelling} cancelProgress={cancelProgress} />}
+    {progress?.kind === "prepare" && <PreparationDialog progress={progress} cancelling={cancelling} cancelProgress={cancelProgress} onRequestDiscard={()=>requestDiscard(progress)} />}
+    {discardConfirm && <Modal title={t("取消并清理下载")} onClose={()=>setDiscardConfirm(null)} footer={discardConfirm.feedback
+      ? <button key="dismiss" autoFocus onClick={()=>setDiscardConfirm(null)}>{t("关闭")}</button> : <>
+      <button onClick={()=>setDiscardConfirm(null)}>{t("保留下载")}</button>
+      <button className="danger" disabled={cancelling} onClick={()=>void confirmDiscard()}>{t("确认取消并清理")}</button>
+    </>}>
+      {discardConfirm.feedback ? <p role="status">{discardConfirm.feedback}</p> : <>
+      <p>{t("将停止 {0}，删除本次下载的临时分段；已入库组件和其他任务不受影响。",[discardConfirm.name])}</p>
+      <p className="muted">{t("普通暂停会保留可续传数据；只有确认清理才会删除临时分段。")}</p>
+      </>}
+    </Modal>}
   </DownloadContext.Provider>;
 }
 
-function PreparationDialog({progress, cancelling, cancelProgress}: {
-  progress: Transfer; cancelling: boolean; cancelProgress: (discard?: boolean) => void;
+function PreparationDialog({progress, cancelling, cancelProgress, onRequestDiscard}: {
+  progress: Transfer; cancelling: boolean; cancelProgress: () => void; onRequestDiscard: () => void;
 }) {
   const percent = percentOf(progress);
   const downloading = progress.stage === "download";
@@ -427,13 +537,13 @@ function PreparationDialog({progress, cancelling, cancelProgress}: {
   return (
     <Modal
       title={t("准备组件")}
-      onClose={()=>cancelProgress(false)}
+      onClose={()=>cancelProgress()}
       footer={
         <>
-          <button onClick={()=>cancelProgress(false)} disabled={cancelling || progress.stage === "queued"}>
+          <button onClick={()=>cancelProgress()} disabled={cancelling || progress.stage === "queued"}>
             {t(cancelling ? (downloading ? "正在暂停…" : "正在取消…") : (downloading ? "暂停下载" : "取消下载"))}
           </button>
-          {downloading && <button className="danger" onClick={()=>cancelProgress(true)} disabled={cancelling}>{t("取消并清理")}</button>}
+          {downloading && progress.discardToken && <button className="danger" onClick={onRequestDiscard} disabled={cancelling}>{t("取消并清理")}</button>}
         </>
       }
     >

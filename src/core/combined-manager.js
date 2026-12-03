@@ -13,11 +13,17 @@ const apply = require('./apply');
 const backends = require('./backend-manager');
 const feederConfig = require('./feeder-config');
 const { scanGame } = require('./scan');
-const { apiPreferenceKey, withGameApi } = require('./game-api');
+const { readGamePreference, withGameApi } = require('./game-api');
 const neuralModels = require('./neural-models');
 const wuwa = require('./wuthering-waves');
 const mfgManager = require('./mfg-manager');
-const { selectHardwareProfile } = require('./hardware-profile');
+const {
+  selectHardwareProfile,
+  resolveResourcePreset,
+  isValidResourcePreset,
+  legacyProfileToTier,
+  defaultRuntimeStackForGpu,
+} = require('./hardware-profile');
 
 // 硬件环境缓存（避免每次刷新面板重复调用外部进程）
 let cachedHardwareInfo = null;
@@ -113,16 +119,23 @@ function savedProfile(manifest) {
   return isProfile(manifest?.hardwareProfile) ? manifest.hardwareProfile : latest?.hardwareProfile;
 }
 
+function savedResourcePreset(manifest) {
+  const entries = [manifest?.neuralRendering, manifest?.mfg]
+    .filter(entry => isValidResourcePreset(entry?.resourcePreset))
+    .sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0));
+  return entries[0]?.resourcePreset || (isValidResourcePreset(manifest?.resourcePreset) ? manifest.resourcePreset : null);
+}
+
 // 解析当前生效的硬件优化档位（优先使用用户显式选择的档位，其次读取游戏备份清单，最后按显卡型号自动匹配）
 function resolveHardwareProfile(requestedProfile, gpuName = '', manifestProfile = null, defaultProfile = null, vramTotalMB) {
   return selectHardwareProfile({ requestedProfile, manifestProfile, defaultProfile, gpu: { name: gpuName, vramTotalMB } }).id;
 }
 
-// 评估在各硬件档位（笔记本 40 系列 8GB / 40 系桌面卡 / 50 系桌面卡）下同时或单独开启 DLSS 5 与 MFG 的显存预算
+// 评估不同资源开销档位（75% 省显存 / 100% 满血）下同时或单独开启 DLSS 5 与 MFG 的显存预算
 function estimateVramBudget({
-  neuralMode = 'off', mfgMode = 'off', vramTotalMB, hardwareProfile = 'rtx40_laptop'
+  neuralMode = 'off', mfgMode = 'off', vramTotalMB, hardwareProfile = 'rtx40_laptop', resourceTier = null
 } = {}) {
-  const desktop = hardwareProfile === 'rtx40_desktop' || hardwareProfile === 'rtx50_desktop';
+  const desktop = resourceTier ? resourceTier === 'full' : (hardwareProfile === 'rtx40_desktop' || hardwareProfile === 'rtx50_desktop');
   const baseGame1080pMB = desktop ? 6800 : 5400;
   const neuralOverheadMB = neuralMode === 'off' ? 0 : (desktop ? 920 : 680);
   const mfgCosts = desktop ? { x2: 420, x3: 620, x4: 820 } : { x2: 340, x3: 510, x4: 660 };
@@ -154,7 +167,7 @@ function estimateVramBudget({
 
 // 执行 7 项 DLSS 5 + MFG 联合运行深度兼容性检查
 function evaluateCoExecutionChecks(gameDir, scan, neuralStatus, mfgStatus, hardware, hardwareProfile = 'rtx40_laptop',
-  launcherProtected = Boolean(wuwa.gameRoot(gameDir, scan.chosen?.path))) {
+  launcherProtected = Boolean(wuwa.gameRoot(gameDir, scan.chosen?.path)), resourceTier = null) {
   const exeDir = scan.chosen ? path.dirname(scan.chosen.path) : gameDir;
   const exe = scan.chosen;
   const manifest = backends.readManifest(gameDir);
@@ -245,13 +258,14 @@ function evaluateCoExecutionChecks(gameDir, scan, neuralStatus, mfgStatus, hardw
       : '按现有配置检查 HUD 输入策略，无法从磁盘文件确认画面稳定性。'
   };
 
-  // 5. 是否超过目标显卡档位的显存预算限制
+  // 5. 是否超过显存预算限制
   const vramBudget = estimateVramBudget({
     neuralMode: configuredNr ? neuralStatus.mode : 'off',
     neuralModelId: neuralStatus.currentModel?.id || '310.8.SF-v2',
     mfgMode: configuredMfg ? config.mode : 'off',
     vramTotalMB: hardware?.gpu?.vramTotalMB,
-    hardwareProfile
+    hardwareProfile,
+    resourceTier
   });
 
   // 6. Reflex、帧同步和延迟控制是否仍有效
@@ -390,24 +404,43 @@ function evaluateCoExecutionChecks(gameDir, scan, neuralStatus, mfgStatus, hardw
   };
 }
 
+function savedRuntimeStacks(manifest) {
+  const receipts = Object.entries({neural:manifest?.neuralRendering, mfg:manifest?.mfg})
+    .filter(([,entry]) => neuralModels.RUNTIME_STACKS.some(stack => stack.id === entry?.runtimeStack))
+    .sort(([,a], [,b]) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0));
+  const active = receipts.filter(([,entry]) => entry.mode && entry.mode !== 'off');
+  return {
+    configuredRuntimeStack:(active[0] || receipts[0])?.[1].runtimeStack || null,
+    configuredRuntimeStacks:Object.fromEntries(active.map(([module, entry]) => [module, entry.runtimeStack])),
+  };
+}
+
 // 获取游戏的三大核心模块完整状态与诊断报告（供 UI 面板一次性渲染）
-async function inspectCombinedStatus(gameDir, { payloadDir, userDataDir, hardwareProfile, defaultHardwareProfile, detectedHardware, apiOverrides, apiOverride, scanResult, exePath } = {}) {
+async function inspectCombinedStatus(gameDir, { payloadDir, userDataDir, hardwareProfile, resourcePreset, defaultHardwareProfile, detectedHardware, apiOverrides, apiOverride, scanResult, exePath } = {}) {
   const [hardware, detected] = await Promise.all([
     detectedHardware || detectHardwareEnvironment(),
     scanResult || scanGame(gameDir, exePath)
   ]);
-  const savedApi = detected.chosen && apiOverrides?.[apiPreferenceKey(gameDir, detected.chosen.path)];
+  const savedApi = detected.chosen && readGamePreference(apiOverrides, gameDir, detected.chosen.path);
   const scan = withGameApi(detected, apiOverride || (require('../shared/rendering-api').valid(savedApi) ? savedApi : 'auto'));
   const gpuName = hardware.gpu.name;
   const driverVersion = hardware.gpu.driver;
   const manifest = manifestForTarget(gameDir, scan, backends.readManifest(gameDir));
-  const selection = selectHardwareProfile({ requestedProfile: hardwareProfile, manifestProfile: savedProfile(manifest),
-    defaultProfile: defaultHardwareProfile, gpu: hardware.gpu });
+  const manifestProfile = savedProfile(manifest);
+  const resource = resolveResourcePreset({
+    requestedPreset: resourcePreset,
+    manifestPreset: savedResourcePreset(manifest),
+    manifestProfile,
+    gpu: hardware.gpu
+  });
+  const selection = isValidResourcePreset(resourcePreset)
+    ? { id: resource.profileId, source: 'selected' }
+    : selectHardwareProfile({ requestedProfile: hardwareProfile, manifestProfile,
+      defaultProfile: defaultHardwareProfile, gpu: hardware.gpu });
   const effectiveProfile = selection.id;
-  // Both independent Apply actions share the stack picker. Restore its last valid selection.
-  const configuredStack = [manifest?.neuralRendering, manifest?.mfg]
-    .filter(entry => neuralModels.RUNTIME_STACKS.some(stack => stack.id === entry?.runtimeStack))
-    .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))[0];
+  const effectiveTier = !isValidResourcePreset(resourcePreset) && (hardwareProfile || defaultHardwareProfile)
+    ? (legacyProfileToTier(effectiveProfile) || resource.tier)
+    : resource.tier;
 
   const protectedRoot = wuwa.gameRoot(gameDir, scan.chosen?.path);
   const [neuralStatus, mfgStatus, nativeRuntimeStack] = await Promise.all([
@@ -463,7 +496,7 @@ async function inspectCombinedStatus(gameDir, { payloadDir, userDataDir, hardwar
     mfgStatus.statusBadge = graphicsRoute.error || (graphicsRoute.filesPresent ? '已读取配置，待游戏内验证' : '配套文件尚不完整');
     mfgStatus.effectiveMultiplier = effective;
   }
-  const coExecution = evaluateCoExecutionChecks(gameDir, scan, neuralStatus, mfgStatus, hardware, effectiveProfile, Boolean(protectedRoot));
+  const coExecution = evaluateCoExecutionChecks(gameDir, scan, neuralStatus, mfgStatus, hardware, effectiveProfile, Boolean(protectedRoot), effectiveTier);
   if (protectedRoot && nativeRuntimeStack?.indexMissing)
     coExecution.dlssCompat.summary = '当前渠道未提供官服资源清单，使用独立加载保护：仅管理主程序旁的补丁文件，不替换游戏原有 DLSS / Streamline。';
   if (encore.installed) {
@@ -483,10 +516,19 @@ async function inspectCombinedStatus(gameDir, { payloadDir, userDataDir, hardwar
     coExecution.vramBudget = {hardwareProfile:effectiveProfile,level:'unknown',vramTotalMB:hardware.gpu.vramTotalMB || null,
       summary:'此后端未建立显存预算模型，请在游戏内读取实际占用。'};
   }
-  // 汇总错误日志
+  // 汇总错误日志与外部安装/插件加载诊断
+  const foreignTools = require('./foreign-installs');
+  const foreignInstalls = foreignTools.inspectForeignInstalls(gameDir, {
+    scan,
+    hasOwnManifest: Boolean(manifest || coExecution.backupCheck.hasManifest)
+  });
+  const reshadeEarlyLoad = foreignTools.inspectReShadeEarlyLoad(gameDir, scan, manifest);
   const errorLogs = [
     ...(neuralStatus.logs.errors || []).map((e) => `[Neural Rendering] ${e.code}: ${e.message} (${e.file})`),
     ...(mfgStatus.runtimeVerification.errors || []).map((e) => `[MFG Manager] ${e}`),
+    ...(reshadeEarlyLoad.needed
+      ? [`[ReShade 1114] 插件 ${reshadeEarlyLoad.addons.join(', ')} 启动过晚初始化失败（error 1114），可开启提前加载修复。`]
+      : []),
     ...(coExecution.dllConflicts || []).map((c) => `[Conflict:${c.severity.toUpperCase()}] ${c.message}`)
   ];
 
@@ -516,13 +558,17 @@ async function inspectCombinedStatus(gameDir, { payloadDir, userDataDir, hardwar
     hardwareProfile: effectiveProfile,
     hardwareProfileSource: selection.source,
     hardwareProfileInfo: neuralModels.getHardwareProfileInfo(effectiveProfile),
-    configuredRuntimeStack: configuredStack?.runtimeStack || null,
+    resourcePreset: resource.preset,
+    resourceTier: effectiveTier,
+    autoResourceTier: resource.autoTier,
+    defaultRuntimeStack: defaultRuntimeStackForGpu(hardware.gpu, !hardware.gpu.name ? effectiveProfile : null),
+    ...savedRuntimeStacks(manifest),
     launcherProtected: Boolean(protectedRoot),
     nativeRuntimeStack,
     encore,
     graphicsRoute,
     standaloneProfile: protectedRoot ? {
-      target: require('./wuwa-profile').neuralSettings(effectiveProfile),
+      target: require('./wuwa-profile').neuralSettings(effectiveTier),
       saved: mfgStatus.currentConfig?.backend === 'wuwa-proxy' ? mfgStatus.currentConfig.settings : null,
       adapterVersion: manifest?.neuralRendering?.profileAdapterVersion || null
     } : null,
@@ -543,10 +589,15 @@ async function inspectCombinedStatus(gameDir, { payloadDir, userDataDir, hardwar
       graphicsApi: scan.chosen ? scan.chosen.apiLabel : 'Unknown',
       hardwareProfile: effectiveProfile,
       hardwareProfileLabel: neuralModels.getHardwareProfileInfo(effectiveProfile).label,
+      resourcePreset: resource.preset,
+      resourceTier: effectiveTier,
+      resourceLabel: effectiveTier === 'full' ? '100% 原生满血' : '75% 省显存',
       neuralStatus: neuralStatus.overallBadge,
       mfgStatus: mfgStatus.statusBadge,
       dllConflicts: coExecution.dllConflicts,
       errorLogs,
+      foreignInstalls,
+      reshadeEarlyLoad,
       backupStatus: coExecution.backupCheck.badge,
       coExecution,
       combinedStatus,
@@ -564,10 +615,10 @@ async function applyCombinedStages(gameDir, config, onLog) {
   const {
     neuralMode, // 'off' | 'legacy' | 'latest_compatible'
     mfgMode, // 'off' | 'x2' | 'x3' | 'x4'
-    runtimeStack = 'baseline-310.9.1',
     hdrCompatibility = false,
     ensureStreamline = true,
     hardwareProfile,
+    resourcePreset,
     payloadDir,
     userDataDir
   } = config;
@@ -577,13 +628,52 @@ async function applyCombinedStages(gameDir, config, onLog) {
   const hardware = await detectHardwareEnvironment();
   const gpuName = hardware.gpu.name;
   const existingManifest = backends.readManifest(gameDir);
-  const detected = await scanGame(gameDir, config.exePath);
+  const detected = await (config.scanDeployment || scanGame)(gameDir, config.exePath);
   const targetManifest = manifestForTarget(gameDir, detected, existingManifest);
-  const effectiveProfile = resolveHardwareProfile(hardwareProfile, gpuName, savedProfile(targetManifest), config.defaultHardwareProfile, hardware.gpu.vramTotalMB);
-  // RTX 50 系列桌面卡默认优先启用 oct2026-310.9.16 运行时管线（除非调用方显式指定）
-  const effectiveRuntimeStack = (effectiveProfile === 'rtx50_desktop' && !config.runtimeStack)
-    ? 'oct2026-310.9.16'
-    : runtimeStack;
+  const manifestProfile = savedProfile(targetManifest);
+  const resource = resolveResourcePreset({
+    requestedPreset: resourcePreset,
+    manifestPreset: savedResourcePreset(targetManifest),
+    manifestProfile,
+    gpu: hardware.gpu
+  });
+  const explicitLegacyProfile = !isValidResourcePreset(resourcePreset) && Boolean(hardwareProfile || config.defaultHardwareProfile);
+  const effectiveProfile = explicitLegacyProfile
+    ? resolveHardwareProfile(hardwareProfile, gpuName, manifestProfile, config.defaultHardwareProfile, hardware.gpu.vramTotalMB)
+    : resource.profileId;
+  const effectiveResourcePreset = isValidResourcePreset(resourcePreset)
+    ? resourcePreset
+    : (explicitLegacyProfile ? null : resource.preset);
+  const effectiveTier = explicitLegacyProfile
+    ? (legacyProfileToTier(effectiveProfile) || resource.tier)
+    : resource.tier;
+  // Blackwell 显卡默认优先启用 oct2026-310.9.16 运行时管线（除非调用方显式指定）
+  const savedStacks = !config.route && targetManifest?.route !== 'optiscaler' ? savedRuntimeStacks(targetManifest) : null;
+  const moduleStack = neuralMode === undefined ? savedStacks?.configuredRuntimeStacks.mfg
+    : mfgMode === undefined ? savedStacks?.configuredRuntimeStacks.neural : null;
+  const effectiveRuntimeStack = config.runtimeStack || moduleStack || savedStacks?.configuredRuntimeStack ||
+    defaultRuntimeStackForGpu(hardware.gpu, !gpuName ? effectiveProfile : null);
+  const effectiveUserDataDir = userDataDir || path.join(os.homedir(), 'AppData', 'Roaming', 'dlss5-swapper-enhanced');
+  function selectedSource(models, id) {
+    const cached = neuralModels.findLocalModel(models,id,config.neuralModelSha256);
+    if (cached) return cached;
+    let excludedPaths;
+    if (existingManifest && config.route && (!targetManifest || config.route !== existingManifest.route || targetManifest.game?.api !== scan.chosen.api)) {
+      // A backend switch restores the previous route before deploying its replacement.
+      const tracked = [...(existingManifest.added || []),...(existingManifest.replaced || []).map(row=>row.rel)];
+      excludedPaths = new Set(tracked.map(rel=>path.resolve(gameDir,rel).toLowerCase()));
+    }
+    return neuralModels.findGameModel(gameDir,scan,id,config.neuralModelSha256,excludedPaths);
+  }
+  function modelRequirements(enabled) {
+    if (!enabled || !neuralModelId) return {};
+    const models = neuralModels.listNeuralModels({payloadDir:effectivePayloadDir,userDataDir:effectiveUserDataDir,gpuName,hardwareProfile:effectiveProfile});
+    if (selectedSource(models,neuralModelId)) return {customModel:true};
+    const modelDownload = neuralModels.modelDownloadFor(neuralModelId,config.neuralModelSha256,gpuName);
+    if (!modelDownload && neuralModelId !== '310.8.SF-v2')
+      throw Object.assign(new Error('请先在模型库导入所选神经渲染模型。'),{code:'errModelNotOnDisk'});
+    return {modelDownload};
+  }
 
   if (detected.chosen && config.preferencesForExe)
     config = {...config.preferencesForExe(detected.chosen.path), ...config};
@@ -621,10 +711,11 @@ async function applyCombinedStages(gameDir, config, onLog) {
     const options = {gameDir, exePath, route:config.route, target:scan.chosen, api:scan.chosen.api,
       apiLabel:scan.chosen.apiLabel, bitness:scan.chosen.bitness, gpuName, payloadDir:effectivePayloadDir,
       userDataDir, graphics:config.graphics, reshadeProxy:config.reshadeProxy, apiOverride:config.apiOverride,
-      hardwareProfile:effectiveProfile, runtimeStack:effectiveRuntimeStack,
+      hardwareProfile:effectiveProfile, runtimeStack:effectiveRuntimeStack, neuralModelId, neuralModelSha256:config.neuralModelSha256,
       antiCheatAcknowledged:config.antiCheatAcknowledged};
     optionalGraphics.validateTarget(options);
-    if (config.requirePayload) await config.requirePayload({kind:'enhanced',route:config.route,config:{graphics:config.graphics,runtimeStack:effectiveRuntimeStack}});
+    if (config.requirePayload) await config.requirePayload({kind:'enhanced',route:config.route,config:{graphics:config.graphics,runtimeStack:effectiveRuntimeStack},
+      ...modelRequirements(config.route === 'anr' && config.graphics?.neural)});
     await backends.install(options, onLog);
     return {ok:true, restartRequired:true};
   }
@@ -637,10 +728,12 @@ async function applyCombinedStages(gameDir, config, onLog) {
   if (neuralMode && neuralMode !== 'off') require('./install-guards').assertNeuralGpu(hardware.gpu.nvidiaPresent);
   if (protectedRoot) {
     const result = await wuwa.configure(gameDir, protectedRoot, scan, {
-      ...config, payloadDir:effectivePayloadDir, gpuName, nvidiaPresent:hardware.gpu.nvidiaPresent, hardwareProfile:effectiveProfile,
+      ...config, payloadDir:effectivePayloadDir, gpuName, nvidiaPresent:hardware.gpu.nvidiaPresent,
+      hardwareProfile:effectiveProfile, resourcePreset:effectiveResourcePreset, resourceTier:effectiveTier,
+      autoResourceTier:resource.autoTier,
     }, onLog);
     result.status = await inspectCombinedStatus(gameDir, {exePath, apiOverride:config.apiOverride, payloadDir:effectivePayloadDir,
-      userDataDir, hardwareProfile:effectiveProfile});
+      userDataDir, ...(explicitLegacyProfile ? {hardwareProfile:effectiveProfile} : {resourcePreset:effectiveResourcePreset})});
     return result;
   }
 
@@ -655,10 +748,14 @@ async function applyCombinedStages(gameDir, config, onLog) {
       ...(neuralMode !== undefined ? {neuralMode} : {}), ...(mfgMode !== undefined ? {mfgMode} : {}),
       ...(config.neuralModelId ? {neuralModelId} : {})};
     let model, modelDownload;
-    if (settings.neuralMode !== 'off') {
+    const runtimes = require('../shared/encore-runtimes');
+    const runtimeIssue = runtimes.issue(settings);
+    if (runtimeIssue) throw Error(runtimeIssue);
+    const needsModel = runtimes.selected(settings).includes('nr');
+    if (needsModel) {
       require('./install-guards').assertNeuralGpu(hardware.gpu.nvidiaPresent);
       const available = neuralModels.listNeuralModels({payloadDir:effectivePayloadDir,userDataDir,gpuName,hardwareProfile:effectiveProfile});
-      model = neuralModels.findLocalModel(available,settings.neuralModelId,config.neuralModelSha256);
+      model = selectedSource(available,settings.neuralModelId);
       if (!model && settings.neuralModelId !== '310.8.SF-v2') {
         modelDownload = neuralModels.modelDownloadFor(settings.neuralModelId,config.neuralModelSha256,gpuName);
         if (!modelDownload || !config.requirePayload) throw Object.assign(new Error('请先在模型库下载或导入所选神经渲染模型。'),{code:'errModelNotOnDisk'});
@@ -673,9 +770,10 @@ async function applyCombinedStages(gameDir, config, onLog) {
       }
     }
     if (config.requirePayload) await config.requirePayload({kind:'enhanced',route:'encore',
+      reuseSr:runtimes.selected(settings).includes('sr') && !!encore.existingSr(gameDir,exePath),
       reuseProxy:current.installed && config.encorePackageId === undefined,
       config:{...config,neuralMode:settings.neuralMode,encore:settings},customModel:!!model,modelDownload,target:scan.chosen,scan});
-    if (settings.neuralMode !== 'off' && !model) throw Object.assign(new Error('请先准备所选神经渲染模型。'),{code:'errModelNotOnDisk'});
+    if (needsModel && !model) throw Object.assign(new Error('请先准备所选神经渲染模型。'),{code:'errModelNotOnDisk'});
     await backends.install({gameDir,exePath,api:scan.chosen.api,apiLabel:scan.chosen.apiLabel,bitness:scan.chosen.bitness,
       route:'encore',payloadDir:effectivePayloadDir,encoreSettings:settings,model,gpuName,userDataDir,
       encorePackageId:config.encorePackageId,
@@ -687,6 +785,16 @@ async function applyCombinedStages(gameDir, config, onLog) {
   // native DLSS SR input. Exclude runtimes added by a previous deployment.
   const prevManifest = existingManifest;
   const hasNativeDlss = scan.chosen.hasNativeDlss;
+  const neuralOnly = neuralMode && neuralMode !== 'off' && mfgMode === undefined;
+  const mfgOnly = mfgMode && mfgMode !== 'off' && neuralMode === undefined;
+  const otherModule = neuralOnly ? targetManifest?.mfg : mfgOnly ? targetManifest?.neuralRendering : null;
+  const currentModule = neuralOnly ? targetManifest?.neuralRendering : targetManifest?.mfg;
+  if (config.runtimeStack && otherModule?.mode && otherModule.mode !== 'off' &&
+      neuralModels.RUNTIME_STACKS.some(stack => stack.id === otherModule.runtimeStack) &&
+      otherModule.runtimeStack !== config.runtimeStack && currentModule?.runtimeStack !== config.runtimeStack &&
+      targetManifest?.route !== 'optiscaler') {
+    throw Object.assign(new Error('共享运行库已更改，请在页面底部一起预览并应用。'), {code:'errSharedRuntimeStack'});
+  }
 
   const { scanSource } = require('./scan');
   const { ensureDgVoodoo, ensureLumenite } = require('./runtime-components');
@@ -725,21 +833,12 @@ async function applyCombinedStages(gameDir, config, onLog) {
   if (!canRunMfg && neuralMode === undefined && mfgMode && mfgMode !== 'off') {
     throw Object.assign(new Error('多帧生成需要 64 位 DirectX 12 或 Vulkan 游戏。'), { code: 'errMfgUnsupportedApi' });
   }
-  const effectiveUserDataDir = userDataDir || path.join(os.homedir(), 'AppData', 'Roaming', 'dlss5-swapper-enhanced');
-
   if (config.requirePayload) {
-    const checkLocalModel = neuralModelId && (config.neuralModelSha256 || neuralModelId !== '310.8.SF-v2');
-    const localModels = neuralMode && neuralMode !== 'off' && checkLocalModel
-      ? neuralModels.listNeuralModels({payloadDir:effectivePayloadDir,userDataDir:effectiveUserDataDir,gpuName,hardwareProfile:effectiveProfile}) : [];
-    const customModel = Boolean(neuralModels.findLocalModel(localModels, neuralModelId, config.neuralModelSha256));
-    const modelDownload = !customModel && localModels.length
-      ? neuralModels.modelDownloadFor(neuralModelId,config.neuralModelSha256,gpuName) : null;
-    if (localModels.length && !customModel && !modelDownload && neuralModelId !== '310.8.SF-v2')
-      throw Object.assign(new Error('请先在模型库导入所选神经渲染模型。'),{code:'errModelNotOnDisk'});
     const isOpti = mfgBackend === 'mfg-unlocker-asi' || (!mfgBackend && targetManifest?.route === 'optiscaler');
-    await config.requirePayload({kind:'enhanced',config:{...config,neuralModelId,hardwareProfile:effectiveProfile,runtimeStack:effectiveRuntimeStack},
+    await config.requirePayload({kind:'enhanced',config:{...config,gpuName,neuralModelId,hardwareProfile:effectiveProfile,
+      resourcePreset:effectiveResourcePreset,resourceTier:effectiveTier,runtimeStack:effectiveRuntimeStack},
       route:neuralMode && neuralMode!=='off' ? (retainedConsumer || (needsFullFeeder?'feeder':'native')) : (isOpti?'optiscaler':'native'),
-      mfgRoute:isOpti?'optiscaler':'native',target,scan,customModel,modelDownload});
+      mfgRoute:isOpti?'optiscaler':'native',target,scan,...modelRequirements(neuralMode && neuralMode !== 'off')});
   }
   let neuralResult = null;
   let mfgResult = null;
@@ -757,7 +856,7 @@ async function applyCombinedStages(gameDir, config, onLog) {
     // same tracked installer; the later model selection still checks the GPU.
     if (neuralModelId) {
       const available = neuralModels.listNeuralModels({payloadDir:effectivePayloadDir,userDataDir:effectiveUserDataDir,gpuName,hardwareProfile:effectiveProfile});
-      const model = neuralModels.findLocalModel(available, neuralModelId, config.neuralModelSha256);
+      const model = selectedSource(available,neuralModelId);
       if (model) {
         probe.payload = probe.payload.filter(file => file.name.toLowerCase() !== 'nvngx_dlssnr.dll');
         probe.payload.push({name:'nvngx_dlssnr.dll',path:model.filePath,version:model.version});
@@ -769,22 +868,23 @@ async function applyCombinedStages(gameDir, config, onLog) {
       onLog({ code: 'legacyWrapperReady', params: { api: targetApi, bitness: targetBitness } });
     }
     try {
-      probe.feeder.lumeniteRoot = await ensureLumenite(effectiveUserDataDir);
-      onLog({ code: 'motionProviderReady', params: { provider: 'LumeniteFX Kernel 2.0' } });
+      probe.feeder.lumeniteRoot = await ensureLumenite(effectiveUserDataDir, undefined, {optional:true});
+      onLog({ code: 'motionProviderReady', params: { provider: probe.feeder.lumeniteRoot ? 'LumeniteFX Kernel 2.0' : 'vort_Motion' } });
     } catch (err) {
+      if (err.code === 'errPreviewChanged') throw err;
       probe.feeder.lumeniteRoot = null;
       onLog({ code: 'motionProviderFallback', params: { error: err.message } });
     }
-    const enhDir = path.join(effectivePayloadDir, 'enhanced', 'feeder-1.19.0');
-    const enhAddon32 = path.join(enhDir, 'dlss5-feed.addon32');
-    if (fs.existsSync(enhAddon32)) probe.feeder.addon32 = enhAddon32;
-    const enhAddon64 = path.join(enhDir, 'dlss5-feed.addon64');
-    if (fs.existsSync(enhAddon64)) probe.feeder.addon64 = enhAddon64;
-    const enhHost64 = path.join(enhDir, 'host64', 'dlss5-feed-host64.exe');
-    if (fs.existsSync(enhHost64)) probe.feeder.host64 = enhHost64;
-    const enhFeedFx = path.join(enhDir, 'reshade-shaders', 'Shaders', 'DLSS5_Feed.fx');
-    if (fs.existsSync(enhFeedFx)) probe.feeder.feedShader = enhFeedFx;
-    if (fs.existsSync(enhAddon32) || fs.existsSync(enhAddon64)) probe.feeder.version = '1.19.0';
+    if (effectiveRuntimeStack === 'oct2026-310.9.16') {
+      const enhDir = path.join(effectivePayloadDir, 'enhanced', 'feeder-1.19.0');
+      const enhancedFiles = {addon32:'dlss5-feed.addon32', addon64:'dlss5-feed.addon64',
+        host64:'host64/dlss5-feed-host64.exe', feedShader:'reshade-shaders/Shaders/DLSS5_Feed.fx'};
+      for (const [field, rel] of Object.entries(enhancedFiles)) {
+        const file = path.join(enhDir, rel);
+        if (fs.existsSync(file)) probe.feeder[field] = file;
+      }
+      if (path.dirname(probe.feeder.addon64) === enhDir) probe.feeder.version = '1.19.0';
+    }
 
     const setupName = fs.existsSync(effectivePayloadDir)
       ? fs.readdirSync(effectivePayloadDir).find((f) => /^ReShade_Setup_.*_Addon\.exe$/i.test(f))
@@ -807,22 +907,15 @@ async function applyCombinedStages(gameDir, config, onLog) {
         reshadeSetup,
         setupRunner: config.setupRunner,
         vulkanLayerTarget: path.join(effectiveUserDataDir, 'reshade-vulkan'),
+        userDataDir:effectiveUserDataDir,
         reshadeProxy: safeHook.proxy || 'dxgi',
         installReShade: true,
         addMissingDlss: true,
         addStreamline: false,
         upgradeReShade: false
       }, onLog);
-      if (fs.existsSync(enhFeedFx)) {
-        await apply.copyTracked(
-          mf,
-          gameDir,
-          enhFeedFx,
-          path.join(exeDir, 'reshade-shaders', 'Shaders', 'DLSS5_Feed.fx'),
-          { kind: 'shader' }
-        );
-      }
       mf.hardwareProfile = effectiveProfile;
+      if (effectiveResourcePreset) mf.resourcePreset = effectiveResourcePreset;
       await apply.saveActiveManifest(gameDir, mf);
     });
 
@@ -840,10 +933,14 @@ async function applyCombinedStages(gameDir, config, onLog) {
       apiOverride: config.apiOverride,
       mode: neuralMode,
       modelId: neuralModelId,
+      rememberNeuralModelOnly: config.rememberNeuralModelOnly === true,
       expectedSha256: config.neuralModelSha256,
       resetNeuralTuning: config.resetNeuralTuning === true,
       runtimeStack: effectiveRuntimeStack,
       hardwareProfile: effectiveProfile,
+      resourcePreset: effectiveResourcePreset,
+      resourceTier: effectiveTier,
+      autoResourceTier: resource.autoTier,
       payloadDir: effectivePayloadDir,
       userDataDir: feederDeployed ? effectiveUserDataDir : userDataDir,
       gpuName
@@ -853,6 +950,7 @@ async function applyCombinedStages(gameDir, config, onLog) {
       await journal.transaction(gameDir, async () => {
         const manifest = apply.beginManifest(gameDir, exePath, scan.chosen.api || 'dxgi');
         manifest.hardwareProfile = effectiveProfile;
+        if (effectiveResourcePreset) manifest.resourcePreset = effectiveResourcePreset;
         await apply.retireOldShaderCompiler(manifest, gameDir, exeDir, (code, params) => onLog({ code, params }));
 
         const multipass = retainedConsumer === 'renodx';
@@ -918,6 +1016,8 @@ async function applyCombinedStages(gameDir, config, onLog) {
           hdrCompatibility,
           upgradeDlssg: false,
           hardwareProfile: effectiveProfile,
+          resourcePreset: effectiveResourcePreset,
+          resourceTier: effectiveTier,
           payloadDir: effectivePayloadDir,
           userDataDir
         }, onLog);
@@ -946,6 +1046,8 @@ async function applyCombinedStages(gameDir, config, onLog) {
         hdrCompatibility,
         upgradeDlssg: true,
         hardwareProfile: effectiveProfile,
+        resourcePreset: effectiveResourcePreset,
+        resourceTier: effectiveTier,
         payloadDir: effectivePayloadDir,
         userDataDir
       }, onLog);
@@ -958,10 +1060,12 @@ async function applyCombinedStages(gameDir, config, onLog) {
   // NR settings belong to the selected consumer. A second pass here used to
   // reset in-game tuning and even change the Feeder's hook to Streamline.
   const reshadeIni = path.join(exeDir, 'ReShade.ini');
-  if (fs.existsSync(path.join(exeDir, 'renodx-mfgunlock.addon64')) && fs.existsSync(reshadeIni)) {
+  if ((!neuralResult?.preferenceOnly || mfgMode !== undefined) && mfgMode !== 'off' && fs.existsSync(path.join(exeDir, 'renodx-mfgunlock.addon64')) && fs.existsSync(reshadeIni) &&
+      backends.readManifest(gameDir)?.mfg?.backend === 'renodx-mfgunlock') {
     await journal.transaction(gameDir, async () => {
       const manifest = apply.beginManifest(gameDir, exePath, scan.chosen.api || 'dxgi');
       manifest.hardwareProfile = effectiveProfile;
+      if (effectiveResourcePreset) manifest.resourcePreset = effectiveResourcePreset;
       let iniText = feederConfig.readText(reshadeIni);
       iniText = feederConfig.setIni(iniText, 'ADDON', 'AddonPath', '.\\');
       iniText = feederConfig.setEarlyAddon(iniText, 'renodx-mfgunlock.addon64', true);
@@ -976,11 +1080,13 @@ async function applyCombinedStages(gameDir, config, onLog) {
     apiOverride: config.apiOverride,
     payloadDir: effectivePayloadDir,
     userDataDir,
-    hardwareProfile: effectiveProfile
+    ...(explicitLegacyProfile ? { hardwareProfile: effectiveProfile } : { resourcePreset: effectiveResourcePreset })
   });
   return {
     ok: true,
     hardwareProfile: effectiveProfile,
+    ...(effectiveResourcePreset ? { resourcePreset: effectiveResourcePreset } : {}),
+    resourceTier: effectiveTier,
     feederDeployed,
     feederSummary,
     neuralResult,

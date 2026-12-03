@@ -16,7 +16,7 @@ async function launchFixture({ main = 'neuralframe-flow-main.cjs', env = {} } = 
   try {
     app = await _electron.launch({
       executablePath: require('electron'),
-      args: [path.join(__dirname, main)],
+      args: [path.resolve(__dirname, main)],
       env: environment,
     });
   } catch (error) {

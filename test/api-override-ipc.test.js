@@ -16,13 +16,15 @@ test('real IPC persists per-EXE choices, validates selection, uses effective rou
     api: 'opengl', apiLabel: 'OpenGL', apiChoices: [{ api: 'opengl', label: 'OpenGL' }] }));
   const scan = { chosen: exes[0], exeCandidates: exes, dlssFiles: [], streamlineFiles: [],
     primaryDlss: { rel: 'native/nvngx_dlss.dll' }, reshade: { installed: false } };
-  let old = null, failOpen = false, nvidiaPresent = null;
+  let old = null, failOpen = false, nvidiaPresent = null, protonContext = {prefix:'/test/pfx'};
   const installs = [], opened = [];
   const main = path.resolve(__dirname, '../main.js');
   const realRequire = createRequire(main);
-  function load(platform = process.platform) {
+  function load(platform = 'win32') {
     const handlers = new Map();
     const stubs = {
+      './src/library':{...realRequire('./src/library'),steam:()=>[game,path.join(root,'LinuxVk')].map(dir=>({dir}))},
+      './src/core/proton':{...realRequire('./src/core/proton'),contextForSteamGame:entry=>entry ? protonContext : null},
       './src/core/combined-manager': {...realRequire('./src/core/combined-manager'),
         detectHardwareEnvironment:async () => ({gpu:{nvidiaPresent}})},
       './src/overlay-preferences': { read: () => ({enabled:false}) },
@@ -33,7 +35,14 @@ test('real IPC persists per-EXE choices, validates selection, uses effective rou
         ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
         shell: { openExternal: async url => { if (failOpen) throw new Error('browser unavailable'); opened.push(url); } } },
       './src/core/scan.js': { scanGame: async () => scan },
-      './src/core/game-inspection': { GameInspection: class { async run() { return { scan, status: { ok: true } }; } invalidate() {} } },
+      './src/core/game-inspection': { GameInspection: class {
+        async run(task, dir, options) {
+          if (task === 'scan') return dir === game ? scan : realRequire('./src/core/scan').scanGame(dir, options.preferredExe);
+          assert.equal(task, 'inspect');
+          return { scan, status: { ok: true } };
+        }
+        invalidate() {}
+      } },
       './src/core/compatibility': { assertSafeTarget() {}, antiCheatDetails: () => ({ antiCheatWarning: false, antiCheatComponents: [] }), hasAntiCheat: () => false, targetIssue: () => null },
       './src/core/install-guards': { assertGameClosed: async () => {} },
       './src/core/runtime-components.js': { missingVCRuntime: () => [], ensureLumenite: async () => null, ensureDgVoodoo: async () => 'fixture' },
@@ -47,7 +56,6 @@ test('real IPC persists per-EXE choices, validates selection, uses effective rou
     const context = vm.createContext({ require: name => stubs[name] || realRequire(name), __dirname: path.dirname(main), process: fixtureProcess, Buffer, console });
     vm.runInContext(fs.readFileSync(main, 'utf8'), context, { filename: main });
     vm.runInContext('payload = () => ({ source: { feeder: { ok32: true, ok64: true } } }); companionAddons = () => [];', context);
-    if (platform === 'linux') vm.runInContext('requireProtonContext = () => ({prefix:"/test/pfx"});',context);
     return handlers;
   }
   let handlers = load();
@@ -79,6 +87,7 @@ test('real IPC persists per-EXE choices, validates selection, uses effective rou
   assert.equal((await details()).files.find(f=>f.rel===otherSdk.rel)?.featureMismatch,true);
   scan.upscalerFiles = [];
   assert.equal(d.exes[0].recommendedRoute, 'native');
+  assert.match(d.exes[0].recommendationReason,/原生 DLSS 超分/);
   assert.equal(d.exes[1].recommendedRoute, 'feeder');
   nvidiaPresent = false;
   for (const route of ['native','feeder','renodx','optiscaler'])
@@ -108,6 +117,11 @@ test('real IPC persists per-EXE choices, validates selection, uses effective rou
   scan.primaryDlss = nativeDll;
   assert.equal(installs.length, applied, 'an unavailable explicit route must never reach deployment');
   handlers = load('linux');
+  protonContext = null;
+  assert.equal((await details()).protonRequired,true);
+  assert.equal((await install('d3d11','feeder')).code,'errProtonRequired');
+  protonContext = {prefix:'/test/pfx'};
+  assert.equal((await details()).protonRequired,false);
   assert.equal((await install('vulkan','feeder')).code,'errLinuxVulkanUnsupported');
   const vulkanGame = path.join(root,'LinuxVk');
   const vkExe = require('./fixtures/pe').writePe(path.join(vulkanGame,'Game.exe'),{text:'vkCreateInstance'});

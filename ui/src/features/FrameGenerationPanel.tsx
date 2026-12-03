@@ -1,8 +1,8 @@
-import type { ReactNode } from "react";
 import { Select } from "../components";
 import { frameRouteLabels } from "../domain";
 import { t } from "../i18n";
 import type { GraphicsRouteStatus } from "../types";
+import { frameModeLabel, PendingSetting } from "./PendingSetting";
 
 export function FrameSettingsReadout({ installed }: { installed: GraphicsRouteStatus }) {
   const flag = (value?:boolean|null) => t(value == null ? "未记录" : value ? "开启" : "关闭");
@@ -23,12 +23,14 @@ export function FrameSettingsReadout({ installed }: { installed: GraphicsRouteSt
 
 const inputNames:Record<string,string> = {dlss:"DLSS",xess:"XeSS",ffx:"FidelityFX",fsr2:"FSR 2",fsr3:"FSR 3"};
 
-export function FrameGenerationPanel({ installed, route, engineChoice, controls, optiFgInputs, draftMultiplier, blocked, issue, vulkan, nativeMode, change, apply }: {
-  installed?:GraphicsRouteStatus; engineChoice:ReactNode; draftMultiplier?:number; blocked:boolean;
-  optiFgInputs?:string[]; controls?:ReactNode; nativeMode?:"auto"|"compatibility";
+export function FrameGenerationPanel({ installed, route, controls, optiFgInputs, draftMultiplier, blocked, issue, vulkan, nativeMode, change, apply }: {
+  installed?:GraphicsRouteStatus; draftMultiplier?:number; blocked:boolean;
+  optiFgInputs?:string[]; controls?:import("react").ReactNode; nativeMode?:"auto"|"compatibility";
   issue?:string|null; vulkan:boolean; route:keyof typeof frameRouteLabels; change:(multiplier:number)=>void; apply:()=>void;
 }) {
   const multiplier = draftMultiplier ?? installed?.multiplier ?? 2;
+  const savedMode = installed?.enabled === false ? "off" : installed?.dynamic ? "dynamic"
+    : installed?.enabled === true && installed.dynamic === false ? installed.multiplier : undefined;
   const title = t(frameRouteLabels[route]);
   const optiFg = route === "optifg";
   const detectedInputs = optiFgInputs?.map(id=>inputNames[id]).filter(Boolean).join(" / ");
@@ -40,7 +42,6 @@ export function FrameGenerationPanel({ installed, route, engineChoice, controls,
       <div><span className="module-eyebrow">{optiFg ? "OptiScaler · AMD FidelityFX" : "MFG Unlocker · Intel XeFG"}</span><h2>{title}</h2></div>
       <span className="module-badge">{t(badge)}</span>
     </header>
-    {engineChoice}
     {installed && <FrameSettingsReadout installed={installed}/>}
     {issue && <p className="error" role="alert">{t(issue)}</p>}
     {installed?.error && <p className="error" role="alert">{t(installed.error)}</p>}
@@ -55,10 +56,11 @@ export function FrameGenerationPanel({ installed, route, engineChoice, controls,
         <p className="module-note">{t("使用游戏目录中已识别的 OptiScaler 10 宿主，安装时会选择 Upscaler 输入和 XeFG 输出。重启游戏后，在 OptiScaler 菜单中设置补帧倍率。")}</p>
         <p className="footnote">{t("先在游戏中启用可用的超分输入。AMD 显卡可优先尝试游戏提供的 XeSS 或 FSR 3.1 及更新版超分。")}</p>
       </> : <>
-      <label className="setup-field"><span>{t("XeMFG 固定倍率")}</span>
+      <div className="setup-field"><span>{t("XeMFG 固定倍率")}</span>
         <Select label={t("XeMFG 固定倍率")} value={String(multiplier)}
           options={[2,3,4,5,6].map(n=>[String(n),n+"×"])} onChange={v=>change(Number(v))}/>
-      </label>
+        {draftMultiplier != null && <PendingSetting before={savedMode != null ? frameModeLabel(savedMode) : undefined} after={frameModeLabel(draftMultiplier)}/>}
+      </div>
       {installed && (installed.dynamic || installed.enabled === false) && draftMultiplier == null &&
         <button onClick={()=>change(multiplier)}>{t("切换为固定 {0}×", [multiplier])}</button>}
       {draftMultiplier != null && <p className="footnote">{t("应用后会启用 XeMFG，并使用所选固定倍率。")}</p>}

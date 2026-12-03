@@ -1,13 +1,14 @@
-import { useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { Search, SlidersHorizontal } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { Search, SlidersHorizontal, Star, X } from "lucide-react";
 import { Artwork, Empty, Select } from "../components";
+import { getBridge } from "../bridge";
 import { groupByLauncher, launcherLabel } from "../domain";
 import { locale, t } from "../i18n";
 import type { Game } from "../types";
 import { gameMenuEvents, type GameMenuHandler } from "../GameCard";
 import * as filters from "../../../src/renderer/game-filters.js";
 
-const all = { api: "all", dlss: "all", addon: "all" };
+const all = { api: "all", dlss: "all", addon: "all", favorite: "all" };
 const widthKey = "neuralframe.gameListWidth";
 const clampWidth = (width: number, { min, max }: { min: number; max: number }) => Math.max(min, Math.min(max, Math.round(width)));
 const widthLimits = (list: HTMLElement) => {
@@ -23,6 +24,39 @@ const apiNames: Record<string, string> = {
   "no-exe": "没有可执行文件",
   "renderer-in-dll": "渲染器位于 DLL",
 };
+const dlssFilterNames: Record<string, string> = {
+  ready: "可配置",
+  present: "有 DLSS",
+  absent: "无 DLSS",
+  installed: "已安装",
+  upgradable: "可升级",
+};
+
+function rowMeta(game: Game, groupedHeader: boolean, bundledDlss: string | null) {
+  const scan = game.cached;
+  const rawApi = filters.apiKey(game);
+  const shortApi = scan?.ok && !apiNames[rawApi]
+    ? rawApi.replace(/^DirectX\s+/, "DX")
+    : "";
+  const deployed = filters.isInstalled(game, bundledDlss);
+  const upgradable = filters.hasDlssUpdate(game, bundledDlss);
+  const status = deployed
+    ? t("已部署")
+    : filters.hasDlss(game)
+      ? "DLSS"
+      : scan && !scan.ok
+        ? t(apiNames[rawApi] || "未检测")
+        : "";
+  const launcher = t(launcherLabel(game.launcher));
+  const parts = groupedHeader
+    ? [shortApi, status].filter(Boolean)
+    : [launcher, shortApi, status].filter(Boolean);
+  return {
+    subtitle: parts.length ? parts.join(" · ") : launcher,
+    deployed,
+    upgradable,
+  };
+}
 
 export function GameBrowser({
   games,
@@ -30,17 +64,37 @@ export function GameBrowser({
   onSelect,
   grouped,
   openMenu,
+  dirtyDirs,
+  active = true,
+  refreshToken = 0,
 }: {
   games: Game[];
   selected: string;
   onSelect: (dir: string) => void;
   grouped: boolean;
   openMenu: GameMenuHandler;
+  dirtyDirs?: ReadonlySet<string>;
+  active?: boolean;
+  refreshToken?: number;
 }) {
   const [query, setQuery] = useState("");
   const [criteria, setCriteria] = useState(all);
+  const [bundledDlss, setBundledDlss] = useState<string | null>(null);
+  const needsBundledVersion = games.some(game =>
+    Boolean(game.cached?.dlss && (game.cached.managed || game.cached.optiscaler || game.cached.addon)),
+  );
+  useEffect(() => {
+    if (!active || !needsBundledVersion) return;
+    let current = true;
+    void getBridge().bundledDlssVersion?.().catch(() => null).then(version => {
+      if (current) setBundledDlss(version);
+    });
+    return () => { current = false; };
+  }, [active, needsBundledVersion, refreshToken]);
   const asideRef = useRef<HTMLElement>(null);
   const separatorRef = useRef<HTMLDivElement>(null);
+  const searchBarRef = useRef<HTMLDivElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const drag = useRef<{ id: number; startX: number; startWidth: number; pending: number; min: number; max: number } | null>(null);
   const frame = useRef<number | null>(null);
   const displayWidth = (width: number) => {
@@ -49,11 +103,13 @@ export function GameBrowser({
   };
   useLayoutEffect(() => {
     const list = asideRef.current!;
+    const searchBar = searchBarRef.current!;
     const saved = Number(localStorage.getItem(widthKey));
     if (Number.isFinite(saved) && saved >= 150 && saved <= 520) displayWidth(saved);
     const sync = () => {
       if (!list.offsetWidth) return;
       const { min, max } = widthLimits(list);
+      list.style.setProperty("--game-search-bar-height", `${searchBar.offsetHeight}px`);
       separatorRef.current?.setAttribute("aria-valuemin", String(min));
       separatorRef.current?.setAttribute("aria-valuemax", String(max));
       separatorRef.current?.setAttribute("aria-valuenow", String(list.offsetWidth));
@@ -61,6 +117,7 @@ export function GameBrowser({
     sync();
     const observer = new ResizeObserver(sync);
     observer.observe(list.parentElement!);
+    observer.observe(searchBar, {box: "border-box"});
     return () => {
       observer.disconnect();
       if (frame.current !== null) cancelAnimationFrame(frame.current);
@@ -74,6 +131,27 @@ export function GameBrowser({
   const update = (key: keyof typeof all, value: string) =>
     setCriteria((prev) => ({ ...prev, [key]: value }));
   const activeCount = Object.values(criteria).filter((v) => v !== "all").length;
+  const activeChips: [keyof typeof all, string][] = [];
+  if (criteria.favorite !== "all") {
+    activeChips.push(["favorite", t("已收藏")]);
+  }
+  if (criteria.api !== "all") {
+    activeChips.push([
+      "api",
+      criteria.api === "dx11-dx12" ? "DirectX 11 / 12" : t(apiNames[criteria.api] || criteria.api),
+    ]);
+  }
+  if (criteria.dlss !== "all") {
+    activeChips.push([
+      "dlss",
+      criteria.dlss.startsWith("version:")
+        ? "DLSS " + criteria.dlss.slice(8)
+        : t(dlssFilterNames[criteria.dlss] || criteria.dlss),
+    ]);
+  }
+  if (criteria.addon !== "all") {
+    activeChips.push(["addon", t(criteria.addon === "present" ? "有附加组件" : "无附加组件")]);
+  }
   const language = locale();
   const collator = useMemo(
     () => new Intl.Collator(language, { numeric: true }),
@@ -81,24 +159,28 @@ export function GameBrowser({
   );
   const needle = query.normalize("NFKC").trim().toLowerCase();
   const visible = useMemo(() => games.filter(game =>
-    filters.matches(game, criteria) &&
-    (!needle || `${game.name} ${game.launcher} ${t(launcherLabel(game.launcher))}`.normalize("NFKC").toLowerCase().includes(needle)),
-  ).sort((a, b) => collator.compare(a.name, b.name)), [games, criteria, needle, collator]);
+    filters.matches(game, criteria, bundledDlss) &&
+    filters.matchesQuery(game, needle, t(launcherLabel(game.launcher))),
+  ).sort((a, b) => (Number(Boolean(b.favorite)) - Number(Boolean(a.favorite))) || collator.compare(a.name, b.name)), [games, criteria, bundledDlss, needle, collator]);
   const groups = useMemo(() => groupByLauncher(visible, grouped), [visible, grouped]);
   const counts = useMemo(() => {
     if (!expanded) return null;
     const apis = new Set(["DirectX 12", "DirectX 11", "DirectX 10", "DirectX 9", "DirectX 8", "Vulkan", "OpenGL"]);
-    let dx12 = 0, ready = 0, dlss = 0;
+    let dx12 = 0, ready = 0, dlss = 0, favorites = 0, upgradable = 0;
     for (const game of games) {
       const api = filters.apiKey(game);
       apis.add(api);
       if (api === "DirectX 12") dx12++;
       if (filters.canInstall(game)) ready++;
       if (filters.hasDlss(game)) dlss++;
+      if (game.favorite) favorites++;
+      if (filters.hasDlssUpdate(game, bundledDlss)) upgradable++;
     }
-    return { apis, dx12, ready, dlss, versions: filters.versions(games) };
-  }, [games, expanded]);
+    return { apis, dx12, ready, dlss, favorites, upgradable, versions: filters.versions(games) };
+  }, [games, expanded, bundledDlss]);
   const chips: [keyof typeof all, string, string][] = counts ? [
+    ...(counts.favorites > 0 ? [["favorite", "only", t("已收藏 {0}", [counts.favorites])] as [keyof typeof all, string, string]] : []),
+    ...(counts.upgradable > 0 ? [["dlss", "upgradable", t("可升级 {0}", [counts.upgradable])] as [keyof typeof all, string, string]] : []),
     ["api", "DirectX 12", `DirectX 12 · ${counts.dx12}`],
     ["dlss", "ready", t("可配置 {0}", [counts.ready])],
     ["dlss", "present", t("有 DLSS {0}", [counts.dlss])],
@@ -133,17 +215,38 @@ export function GameBrowser({
     <>
     <aside className="game-list" ref={asideRef}>
       <div className="game-list-scroll" ref={listScroll}>
-        <div className="game-search-bar">
+        <div className="game-search-bar" ref={searchBarRef}>
           <div className="game-search search-box">
             <label className="search-field">
               <Search size={16} aria-hidden="true" />
               <input
+                ref={searchInput}
                 aria-label={t("搜索游戏")}
                 placeholder={t("搜索游戏…")}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape" && query && !e.nativeEvent.isComposing) {
+                    e.stopPropagation();
+                    setQuery("");
+                  }
+                }}
               />
             </label>
+            {query && (
+              <button
+                type="button"
+                className="search-clear"
+                aria-label={t("清除搜索")}
+                title={t("清除搜索")}
+                onClick={() => {
+                  setQuery("");
+                  searchInput.current?.focus();
+                }}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            )}
             <button
               className="game-search-filter"
               aria-label={t("筛选游戏")}
@@ -157,6 +260,29 @@ export function GameBrowser({
               {activeCount > 0 && <span>{activeCount}</span>}
             </button>
           </div>
+          {!expanded && activeChips.length > 0 && (
+            <div className="game-active-filters">
+              {activeChips.map(([key, label]) => (
+                <button
+                  key={key}
+                  type="button"
+                  title={label}
+                  aria-label={t("移除筛选：{0}", [label])}
+                  onClick={() => update(key, "all")}
+                >
+                  <span>{label}</span>
+                  <X size={12} aria-hidden="true" />
+                </button>
+              ))}
+              <button
+                type="button"
+                className="game-filter-clear"
+                onClick={() => setCriteria(all)}
+              >
+                {t("清除筛选")}
+              </button>
+            </div>
+          )}
         </div>
         {counts && (
           <div id="game-list-filters" className="game-list-filters">
@@ -182,6 +308,7 @@ export function GameBrowser({
                 ["present", t("有 DLSS")],
                 ["absent", t("无 DLSS")],
                 ["installed", t("已安装")],
+                ...(counts.upgradable > 0 ? [["upgradable", t("可升级")]] : []),
                 ...counts.versions.map((v) => ["version:" + v, "DLSS " + v]),
               ]}
             />
@@ -199,7 +326,7 @@ export function GameBrowser({
             <div className="quick-filters">
               {chips.map(([key, value, label]) => (
                 <button
-                  key={value}
+                  key={`${key}-${value}`}
                   aria-pressed={criteria[key] === value}
                   onClick={() =>
                     update(key, criteria[key] === value ? "all" : value)
@@ -220,33 +347,87 @@ export function GameBrowser({
             </button>
           </div>
         )}
-        {groups.map(({ name, games: list }) => (
+        {groups.map(({ name, games: list }) => {
+          const readyInGroup = name ? list.filter(filters.canInstall).length : 0;
+          return (
           <div key={name}>
             {name && (
               <h3 className="game-group-name">
-                {t(launcherLabel(name))} ·{" "}
-                {list.length}
+                <span>
+                  {t(launcherLabel(name))} · {list.length}
+                </span>
+                {readyInGroup > 0 && (
+                  <small className="game-group-ready">
+                    {t("{0} 可配置", [readyInGroup])}
+                  </small>
+                )}
               </h3>
             )}
-            {list.map((game) => (
-              <button
-                key={game.key}
-                {...gameMenuEvents(game, openMenu)}
-                className={`game-row ${game.dir === selected ? "selected" : ""}`}
-                aria-pressed={game.dir === selected}
-                onClick={() => onSelect(game.dir)}
-              >
-                <Artwork game={game} />
-                <span>
-                  <strong>{game.name}</strong>
-                  <small>
-                    {t(launcherLabel(game.launcher))}
-                  </small>
-                </span>
-              </button>
-            ))}
+            {list.map((game) => {
+              const menuHandlers = gameMenuEvents(game, openMenu);
+              const { subtitle, deployed, upgradable } = rowMeta(game, Boolean(name), bundledDlss);
+              const dirty = Boolean(dirtyDirs?.has(game.dir));
+              return (
+                <button
+                  key={game.key}
+                  onContextMenu={menuHandlers.onContextMenu}
+                  onKeyDown={(e) => {
+                    menuHandlers.onKeyDown(e);
+                    if (e.defaultPrevented) return;
+                    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+                    const rows = Array.from(asideRef.current?.querySelectorAll<HTMLButtonElement>(".game-row") || []);
+                    const current = rows.indexOf(e.currentTarget);
+                    if (current < 0 || rows.length < 2) return;
+                    e.preventDefault();
+                    const nextIndex = e.key === "Home"
+                      ? 0
+                      : e.key === "End"
+                        ? rows.length - 1
+                        : Math.max(0, Math.min(rows.length - 1, current + (e.key === "ArrowDown" ? 1 : -1)));
+                    const target = rows[nextIndex];
+                    if (target && target !== e.currentTarget) {
+                      target.focus();
+                      target.scrollIntoView({ block: "nearest" });
+                      target.click();
+                    }
+                  }}
+                  className={`game-row ${game.dir === selected ? "selected" : ""}`}
+                  aria-pressed={game.dir === selected}
+                  onClick={() => onSelect(game.dir)}
+                >
+                  <Artwork game={game} />
+                  <span className="game-row-copy">
+                    <strong>
+                      {game.favorite && <Star size={12} className="game-row-star" aria-hidden="true" />}
+                      {game.name}
+                    </strong>
+                    <small data-deployed={deployed || undefined}>
+                      {subtitle}
+                    </small>
+                  </span>
+                  {upgradable && !dirty && (
+                    <i
+                      className="game-row-update"
+                      aria-hidden="true"
+                      title={t("DLSS 运行库有更新版本（{0} → {1}）", [
+                        game.cached?.dlss || "—",
+                        bundledDlss || "—",
+                      ])}
+                    />
+                  )}
+                  {dirty && (
+                    <i
+                      className="game-row-dirty"
+                      title={t("有待应用的修改")}
+                      aria-label={t("有待应用的修改")}
+                    />
+                  )}
+                </button>
+              );
+            })}
           </div>
-        ))}
+          );
+        })}
         {!visible.length && (
           <Empty>
             {t(games.length ? "没有匹配的游戏" : "添加游戏或扫描游戏目录")}
@@ -258,14 +439,11 @@ export function GameBrowser({
       </div>
     </aside>
     <div className="game-list-resizer" ref={separatorRef} role="separator" aria-label={t("调整游戏列表宽度")} aria-orientation="vertical" aria-valuemin={180} aria-valuemax={520} tabIndex={0}
-      onPointerDown={resize}
-      onPointerMove={moveResize}
-      onPointerUp={finishResize} onPointerCancel={finishResize} onLostPointerCapture={finishResize}
+      onPointerDown={resize} onPointerMove={moveResize} onPointerUp={finishResize} onPointerCancel={finishResize}
       onKeyDown={event => {
-        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        if (!asideRef.current || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
         event.preventDefault();
-        const list = asideRef.current!;
-        const width = clampWidth(list.offsetWidth + (event.key === "ArrowRight" ? 16 : -16), widthLimits(list));
+        const width = clampWidth(asideRef.current.offsetWidth + (event.key === "ArrowRight" ? 16 : -16), widthLimits(asideRef.current));
         displayWidth(width);
         localStorage.setItem(widthKey, String(width));
       }} />

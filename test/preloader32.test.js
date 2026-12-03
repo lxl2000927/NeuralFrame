@@ -54,7 +54,7 @@ test('32-bit preloader and engine configs participate in preview, apply, lock an
   for(const sub of ['e2driver','drivers','driver','renderers']) assert.match(fs.readFileSync(path.join(f.game,sub,'dgVoodoo.conf'),'utf8'),/OutputAPI\s*=d3d11_fl11_0/);
   assert.match(fs.readFileSync(path.join(f.game,'drivers/dgVoodoo.conf'),'utf8'),/Keep=original/);
   const inventory=await f.review.inventory(f.game);
-  assert.ok(inventory.rows.some(r=>r.rel==='winmm.dll'&&r.present));
+  assert.equal(inventory.rows.find(r=>r.rel==='winmm.dll'&&r.present)?.proxyRoute, 'feeder');
   await f.review.setLock(f.game,true);
   fs.appendFileSync(f.preloader32,'updated preloader');
   const update=(await f.review.run(f.game,request,f.work)).preview;
@@ -78,6 +78,9 @@ test('third-party winmm is left intact and is never claimed by the installer', a
   const mf=JSON.parse(fs.readFileSync(path.join(f.game,'_DLSS5_Backup/manifest.json')));
   assert.ok(!mf.added.some(r=>r.toLowerCase()==='winmm.dll'));
   assert.ok(!mf.replaced.some(r=>r.rel.toLowerCase()==='winmm.dll'));
+  const proxy = (await f.review.inventory(f.game)).rows.find(row => row.rel === 'winmm.dll');
+  assert.ok(proxy?.present);
+  assert.equal(proxy.proxyRoute, undefined, 'an external proxy in a Feeder game has no verified owner');
   await core.restore(f.game);
   assert.deepEqual(fs.readFileSync(target),original);
 });

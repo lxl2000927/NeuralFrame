@@ -27,6 +27,10 @@ function bundledDlssVersion(payloadDir) {
 parentPort.on('message', async ({ id, task, dir, options }) => {
   if (options.userDataDir) scanCache.configure(path.join(options.userDataDir, 'inspection-symbols-v1.json'));
   try {
+    if (task === 'bundled-dlss-version') {
+      parentPort.postMessage({ id, result: bundledDlssVersion(options.payloadDir) });
+      return;
+    }
     if (task === 'discover') {
       const { discover } = require('../library');
       const result = discover(options.folders, options.scanDrives, options.excludedRoots);
@@ -45,7 +49,7 @@ parentPort.on('message', async ({ id, task, dir, options }) => {
       return;
     }
     if (!['scan', 'inspect'].includes(task)) throw Error('Unknown inspection task');
-    const scan = await scanGame(dir);
+    const scan = await scanGame(dir, options.preferredExe);
     if (task === 'scan') {
       parentPort.postMessage({ id, result: scan });
       return;
@@ -53,11 +57,11 @@ parentPort.on('message', async ({ id, task, dir, options }) => {
     // The header and install routes only need the file scan. Send it before
     // hardware detection and model verification, without walking the game twice.
     const {inspectPerformanceMonitor} = require('./optional-graphics');
-    const {apiPreferenceKey, setupTarget} = require('./game-api');
+    const {readGamePreference, setupTarget} = require('./game-api');
     const renderingApi = require('../shared/rendering-api');
     const setupTargets = {};
     for (const exe of scan.exeCandidates) {
-      const api = options.apiOverrides?.[apiPreferenceKey(dir,exe.path)];
+      const api = readGamePreference(options.apiOverrides, dir, exe.path);
       const apiOverride = renderingApi.valid(api) ? api : 'auto';
       const target = setupTarget(dir,scan,exe,apiOverride);
       setupTargets[exe.path] = {apiOverride,target};

@@ -27,8 +27,7 @@ window.mountOverlayLive = (root, { designOnly = false, translate = null, thumbna
       }
     }
   };
-  root.addEventListener('click', translateOutput, { signal: lifetime.signal });
-  root.addEventListener('keydown', translateOutput, { signal: lifetime.signal });
+  // Translate static controls when built; dynamic status and fold labels translate directly.
   const sample = { epoch:1, nrAvailable:true, nrEnabled:true, effects:true, badge:false, tools:[], nrTools:[
     ['Structure Intensity',0,1,0,2], ['Global Tone Intensity',0,1,0,2],
     ['Enable DLSS Neural Rendering',1,1,0,1], ['Automatic / Character Mask',1,1,0,1],
@@ -260,10 +259,12 @@ window.mountOverlayLive = (root, { designOnly = false, translate = null, thumbna
     const setTab=value=>{
       activeTab=value;closeChoices();
       for(const button of tabs.children){const selected=button.dataset.overlayTab===value;button.setAttribute('aria-selected',String(selected));button.tabIndex=selected?0:-1;}
-      for(const pane of panes.children){pane.hidden=pane.dataset.overlayPane!==value;pane.setAttribute('role','tabpanel');pane.setAttribute('aria-label',{nr:'DLSS 5',feed:'Feeder',fx:'着色器',status:'状态'}[pane.dataset.overlayPane]);}
+      for(const pane of panes.children) pane.hidden=pane.dataset.overlayPane!==value;
       panes.scrollTop=0;
     };
     for(const [id,label] of [['nr','DLSS 5'],['feed','Feeder'],['fx','着色器'],['status','状态']]){
+      const pane=panes.querySelector('[data-overlay-pane="'+id+'"]');
+      pane.setAttribute('role','tabpanel');pane.setAttribute('aria-label',text(label));
       const button=el('button','ol-tab',label);button.type='button';button.dataset.overlayTab=id;button.setAttribute('role','tab');
       button.onclick=()=>setTab(id);tabs.append(button);
     }
@@ -277,7 +278,7 @@ window.mountOverlayLive = (root, { designOnly = false, translate = null, thumbna
     const fold=el('button','ol-fold');fold.type='button';
     const strip=el('div','ol-status-strip');strip.append(el('span','ol-connection'),el('span','ol-nr-summary'));
     const note=el('p','ol-live-note ol-nr-status',nrNote());
-    const foldPanel=()=>{panes.hidden=strip.hidden=footer.hidden=collapsed;tabs.hidden=collapsed||coreOnly;note.hidden=collapsed||!note.textContent;fold.textContent=collapsed?'+':'−';fold.setAttribute('aria-label',collapsed?'展开面板':'收起面板');fold.setAttribute('aria-expanded',String(!collapsed));closeChoices();};
+    const foldPanel=()=>{panes.hidden=strip.hidden=footer.hidden=collapsed;tabs.hidden=collapsed||coreOnly;note.hidden=collapsed||!note.textContent;fold.textContent=collapsed?'+':'−';fold.setAttribute('aria-label',text(collapsed?'展开面板':'收起面板'));fold.setAttribute('aria-expanded',String(!collapsed));closeChoices();};
     fold.onclick=()=>{collapsed=!collapsed;foldPanel();};
     header.replaceChildren(title,badge,fold);
     footer.className='ol-live-hotkey';

@@ -146,6 +146,9 @@ test('sweeping drops abandoned partials and keeps the fresh ones', async t => {
   await fs.mkdir(path.join(root, stale), { recursive: true });
   await fs.mkdir(path.join(root, fresh), { recursive: true });
   const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  const stalePart = path.join(root, stale, '0-31.part');
+  await fs.writeFile(stalePart, 'abandoned');
+  await fs.utimes(stalePart, old, old);
   await fs.utimes(path.join(root, stale), old, old);
   const removed = await sweepPartials(cacheRoot, { olderThanMs: 24 * 60 * 60 * 1000 });
   assert.deepEqual(removed, [stale]);
@@ -153,15 +156,36 @@ test('sweeping drops abandoned partials and keeps the fresh ones', async t => {
   assert.ok((await fs.stat(path.join(root, fresh))).isDirectory());
 });
 
+test('sweeping preserves recently resumed segments inside an old transfer directory', async t => {
+  const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'asset-sweep-resumed-'));
+  t.after(() => fs.rm(cacheRoot, { recursive: true, force: true }));
+  const dir = path.join(cacheRoot, 'partial-downloads', asset.sha256);
+  const segment = path.join(dir, '0-31.part');
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(segment, 'before');
+  const old = new Date(Date.now() - 48 * 60 * 60 * 1000);
+  await fs.utimes(segment, old, old);
+  await fs.utimes(dir, old, old);
+  await fs.appendFile(segment, '-resumed');
+  assert.deepEqual(await sweepPartials(cacheRoot), []);
+  assert.equal(await fs.readFile(segment, 'utf8'), 'before-resumed');
+});
+
 test('unrecognised entries are never removed by a sweep', async t => {
   const cacheRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'asset-sweep-keep-'));
   t.after(() => fs.rm(cacheRoot, { recursive: true, force: true }));
   const root = path.join(cacheRoot, 'partial-downloads');
   await fs.mkdir(path.join(root, 'notes'), { recursive: true });
+  const mixed = path.join(root, asset.sha256);
+  await fs.mkdir(mixed);
+  await fs.writeFile(path.join(mixed, 'notes.txt'), 'keep');
   const old = new Date(Date.now() - 90 * 24 * 60 * 60 * 1000);
   await fs.utimes(path.join(root, 'notes'), old, old);
+  await fs.utimes(path.join(mixed, 'notes.txt'), old, old);
+  await fs.utimes(mixed, old, old);
   assert.deepEqual(await sweepPartials(cacheRoot), []);
   assert.ok((await fs.stat(path.join(root, 'notes'))).isDirectory());
+  assert.equal(await fs.readFile(path.join(mixed, 'notes.txt'), 'utf8'), 'keep');
 });
 
 test('invalid server offsets are rejected and corrupt cached bytes are discarded after checksum failure', async t => {

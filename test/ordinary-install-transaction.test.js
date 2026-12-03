@@ -36,8 +36,8 @@ test('confirmed native install rolls back F8 upgrade, DLLs and history if final 
   const selected = { id: 'test-sr', component: 'dlss-sr', files: [{ rel: 'nvngx_dlss.dll', bitness: 64,
     sha256: crypto.createHash('sha256').update(fs.readFileSync(payload[0].path)).digest('hex') }] };
   let checks = 0, inject = true;
-  const library = {
-    profile: () => ({ selected: { 'dlss-sr': selected.id } }),
+  const {ComponentLibrary} = require('../src/core/component-library');
+  const library = Object.assign(new ComponentLibrary(profile), {
     package: () => selected, directory: () => sources, compatibility: () => ({ ready: true }),
     verify: async () => {
       if (!preview.active() && ++checks === 2 && inject) {
@@ -49,7 +49,8 @@ test('confirmed native install rolls back F8 upgrade, DLLs and history if final 
         throw Object.assign(new Error('source changed after base install'), { code: 'EBUSY' });
       }
     }
-  };
+  });
+  await journal.atomicJson(library.profileFile(game),{...library.profile(game),selected:{'dlss-sr':selected.id}});
   const main = path.resolve(__dirname, '../main.js'), realRequire = createRequire(main), handlers = new Map();
   const stubs = {
     electron: { app: { setAppUserModelId() {}, whenReady: () => ({ then() {} }), on() {}, getPath: () => profile },

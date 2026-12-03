@@ -10,6 +10,37 @@ const { createRequire } = require('node:module');
 const { steam } = require('../src/library');
 const { protonCandidates } = require('../src/core/proton');
 
+test('Linux per-executable and OptiScaler choices preserve unique legacy settings and isolate colliding paths', () => {
+  const tree = {'/':['games'], '/games':['Title'], '/games/Title':['Game.exe']};
+  function load(name, overrides) {
+    const file = require.resolve('../src/core/' + name), original = createRequire(file);
+    const module = {exports:{}};
+    vm.runInNewContext(fs.readFileSync(file,'utf8'), {module,process:{platform:'linux'},
+      require:id=>id === 'node:path' ? path.posix : overrides[id] || original(id)}, {filename:file});
+    return module.exports;
+  }
+  const paths = load('path-key', {'node:fs':{readdirSync:dir=>tree[dir] || []}});
+  const {readGamePreference,writeGamePreference} = load('game-api', {'./path-key':paths});
+  const dir = '/games/Title', exe = dir + '/Game.exe';
+  const legacyApi = require('node:crypto').createHash('sha256').update('/games/title\0game.exe').digest('hex');
+  const overrides = {[legacyApi]:'d3d11'}, builds = {'/games/title':'custom'};
+  assert.equal(readGamePreference(overrides,dir,exe),'d3d11');
+  assert.equal(readGamePreference(builds,dir),'custom');
+  tree[dir].push('game.exe');
+  assert.equal(readGamePreference(overrides,dir,exe),undefined);
+  tree['/games'].push('title');
+  assert.equal(readGamePreference(builds,dir),undefined);
+  writeGamePreference(overrides,dir,exe,'d3d12','auto');
+  writeGamePreference(builds,dir,null,'release-a','default');
+  assert.equal(readGamePreference(overrides,dir,exe),'d3d12');
+  assert.equal(readGamePreference(overrides,dir,dir+'/game.exe'),undefined);
+  assert.equal(readGamePreference(builds,'/games/title'),undefined);
+  writeGamePreference(builds,dir,null,'default','default');
+  tree['/games'].pop();
+  assert.equal(readGamePreference(builds,dir),'default');
+  assert.equal(builds['/games/title'],'custom');
+});
+
 test('Linux Steam discovery keeps a secondary-library prefix separate from the Steam client root', (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dlss5-linux-steam-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));

@@ -1,4 +1,5 @@
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, TriangleAlert } from "lucide-react";
+import { useCallback, useLayoutEffect, useRef } from "react";
 import { Row, Select } from "../components";
 import { t } from "../i18n";
 import type { FileRow, Library } from "../types";
@@ -24,39 +25,107 @@ function versionOptions(packages: Package[]) {
     .map(([id,label]) => [id,duplicates.has(label) ? label + " · " + id.slice(0,12) : label]);
 }
 
-export function GameComponentVersions({library, rows, selection, pending, combination, gpuSm, nvidiaPresent, busy,
-  onChange, onConfigure, onBrowse, onPreview, onRollback}: {
+export function canPreviewComponentSelection(
+  library: Library | null | undefined,
+  rows: FileRow[] | undefined,
+  selection: Record<string, string>,
+  gpuSm?: string | null,
+  nvidiaPresent?: boolean | null,
+) {
+  if (!library || !rows) return false;
+  const saved = library.profile?.selected || {};
+  const targets = rows.filter(row => row.present && row.selectionTarget && (row.bitness === 32 || row.bitness === 64));
+  const targetFiles = new Set(targets.map(row => row.name.toLowerCase() + "/" + row.bitness));
+  const eligible = library.packages.filter(pkg => fitsGame(pkg, targetFiles, gpuSm, nvidiaPresent));
+  const count = Object.keys(selection).length;
+  const invalid = Object.entries(selection).some(([component, id]) => !eligible.some(pkg => pkg.component === component && pkg.id === id));
+  return !invalid && (count > 0 || Object.keys(saved).length > 0);
+}
+
+export function GameComponentVersions({library, rows, selection, pending, combination, gpuSm, nvidiaPresent, manageNeuralInGraphics = false, focusFixedModel, onOpenGraphics, busy, canPreview,
+  onChange, onBrowse, onPreview, onRollback}: {
   library: Library; rows: FileRow[]; selection: Record<string,string>; pending: Record<string,string>;
-  combination: string[]; gpuSm?: string | null; nvidiaPresent?: boolean | null; busy: boolean;
-  onChange: (pending: Record<string,string>) => void; onConfigure: () => void;
+  combination: string[]; gpuSm?: string | null; nvidiaPresent?: boolean | null; manageNeuralInGraphics?: boolean;
+  focusFixedModel?: boolean; onOpenGraphics?: () => void; busy: boolean; canPreview:boolean;
+  onChange: (pending: Record<string,string>) => void;
   onBrowse: () => void; onPreview: () => void; onRollback?: () => void;
 }) {
   const saved = library.profile?.selected || {};
   const targets = rows.filter(row => row.present && row.selectionTarget && (row.bitness === 32 || row.bitness === 64));
   const targetFiles = new Set(targets.map(row => row.name.toLowerCase() + "/" + row.bitness));
   const eligible = library.packages.filter(pkg => fitsGame(pkg,targetFiles,gpuSm,nvidiaPresent));
+  const choices = useRef<HTMLDetailsElement>(null);
+  const focused = useRef(false);
+  const withdrawn = library.updates?.withdrawn?.filter(row => saved[row.component] === row.packageId ||
+    library.packages.find(pkg => pkg.id === row.packageId)?.files?.some(file =>
+      rows.some(installed => installed.present && installed.name.toLowerCase() === file.rel.toLowerCase() && installed.sha256 === file.sha256))) || [];
+  const hideNeuralDropdown = Boolean(!focusFixedModel && manageNeuralInGraphics && !saved["dlss-nr"] && !pending["dlss-nr"]);
+  const hasEligibleNeural = eligible.some(pkg => pkg.component === "dlss-nr");
   // A saved or drafted override must remain clearable after a game update or cache removal.
-  const components = new Set([...eligible.map(pkg => pkg.component), ...Object.keys(saved), ...Object.keys(pending)]);
+  const components = new Set([
+    ...eligible.map(pkg => pkg.component).filter(id => !(hideNeuralDropdown && id === "dlss-nr")),
+    ...Object.keys(saved),
+    ...Object.keys(pending),
+    ...(focusFixedModel ? ["dlss-nr"] : []),
+  ]);
   const count = Object.keys(selection).length;
-  const invalid = Object.entries(selection).some(([component,id]) => !eligible.some(pkg => pkg.component === component && pkg.id === id));
+  const pendingCount = Object.keys(pending).length;
   function change(component: string, id: string) {
     const next = {...pending};
     if (id === (saved[component] || "")) delete next[component]; else next[component] = id;
     onChange(next);
   }
+  const focusVersion = useCallback((component: string) => {
+    const details = choices.current;
+    const label = t(library.definitions[component]?.name || component);
+    const control = details?.querySelector<HTMLButtonElement>(`button[role="combobox"][aria-label="${CSS.escape(label)}"]`);
+    if (!details || !control) return false;
+    details.open = true;
+    if (control.disabled) {
+      const row = control.closest<HTMLElement>(".setting-row");
+      if (!row) return false;
+      row.tabIndex = -1;
+      row.focus();
+    } else control.focus();
+    return true;
+  },[library.definitions]);
+  useLayoutEffect(() => {
+    if (focusFixedModel && !focused.current && !busy) focused.current = focusVersion("dlss-nr");
+  },[focusFixedModel,busy,focusVersion]);
+  if (!components.size && !onRollback && !withdrawn.length) {
+    if (hideNeuralDropdown && hasEligibleNeural && onOpenGraphics) {
+      return <section className="game-version-settings" aria-label={t("组件版本设置")}>
+        <div className="inline-actions">
+          <span className="muted">{t("DLSS 神经渲染模型请在「画质与补帧」中统一选择。")}</span>
+          <button type="button" disabled={busy} onClick={onOpenGraphics}>{t("前往画质与补帧")}</button>
+        </div>
+      </section>;
+    }
+    return null;
+  }
   return <section className="game-version-settings" aria-label={t("组件版本设置")}>
-    <div className="game-combination">
-      <div>
-        <h2>{t("推荐组件组合")}</h2>
-        {combination.length > 0 && <p className="combination-context">{combination.join(" · ")}</p>}
-        <p className="muted">{t("在「画质与补帧」选择功能。预览时会列出缺少的组件，确认后下载并校验。")}</p>
+    {withdrawn.map(row => <div className="warning-banner" role="note" key={row.provider + row.tag + row.packageId}>
+      <TriangleAlert size={16} aria-hidden="true"/>
+      <div className="inline-actions"><span>{t("{0} {1} 已退出上游正式发布列表。当前游戏版本已保留。", [t(library.definitions[row.component]?.name || row.component), row.tag])}</span>
+        {eligible.some(pkg => pkg.component === row.component && pkg.id !== row.packageId) &&
+          <button type="button" disabled={busy} onClick={() => {
+            if (row.component === "dlss-nr" && hideNeuralDropdown && onOpenGraphics) onOpenGraphics();
+            else focusVersion(row.component);
+          }}>{t("选择其他版本")}</button>}
       </div>
-      <button type="button" disabled={busy} onClick={onConfigure}>{t("配置组合")}<ChevronRight size={14}/></button>
-    </div>
-    <details className="advanced game-version-overrides">
+    </div>)}
+    <details className="advanced game-version-overrides" ref={choices}>
       <summary><ChevronRight size={16}/><span>{t("自定义组件版本")}</span>
-        <small>{count ? t("已指定 {0} 项",[count]) : t("跟随推荐组合")}</small>
+        <small data-dirty={pendingCount > 0 || undefined}>
+          {pendingCount ? t("待应用 {0} 项", [pendingCount]) : count ? t("已指定 {0} 项",[count]) : t("跟随推荐组合")}
+        </small>
       </summary>
+      {combination.length > 0 && (
+        <p className="combination-baseline">
+          <span>{t("当前推荐组合基准")} · </span>
+          <strong>{combination.join(" · ")}</strong>
+        </p>
+      )}
       <p className="muted">{t("可为当前游戏指定已入库的版本。改回「跟随推荐组合」后，下次应用配置时使用组合版本。需要立即还原磁盘文件时，请使用回滚。")}</p>
       {[...components].map(id => {
         const packages = eligible.filter(pkg => pkg.component === id);
@@ -77,11 +146,17 @@ export function GameComponentVersions({library, rows, selection, pending, combin
         </Row>;
       })}
       {!components.size && <p>{t("当前没有可单独替换的已入库版本。")}</p>}
+      {hideNeuralDropdown && hasEligibleNeural && (
+        <div className="inline-actions">
+          <span className="muted">{t("DLSS 神经渲染模型请在「画质与补帧」中统一选择。")}</span>
+          {onOpenGraphics && <button type="button" disabled={busy} onClick={onOpenGraphics}>{t("前往画质与补帧")}</button>}
+        </div>
+      )}
       <div className="inline-actions">
         <button type="button" disabled={busy} onClick={onBrowse}>{t("打开组件库")}</button>
         {!!count && <button type="button" disabled={busy} onClick={() =>
           onChange(Object.fromEntries(Object.keys(saved).map(id => [id,""])))}>{t("全部跟随推荐")}</button>}
-        <button type="button" className="primary" disabled={busy || invalid || (!count && !Object.keys(saved).length)}
+        <button type="button" className={pendingCount ? "primary" : undefined} disabled={busy || !canPreview}
           onClick={onPreview}>{t("预览版本变更")}</button>
         {onRollback && <button type="button" disabled={busy} onClick={onRollback}>{t("回滚上次组件更新")}</button>}
       </div>

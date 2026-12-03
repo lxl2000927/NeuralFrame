@@ -1,5 +1,6 @@
-import type { ComponentCompatibility, ComponentSource, Library, Updates, ModelRequirements } from "../types";
+import type { ComponentAddition, ComponentCompatibility, ComponentSource, Library, Updates, ModelRequirements } from "../types";
 import { projectEvidence } from "../../../src/shared/component-evidence.js";
+import { additionVariant } from "../../../src/shared/component-addition.js";
 
 export type LibraryVersion = {
   id: string;
@@ -10,6 +11,36 @@ export type LibraryVersion = {
   modelRequirements?: ModelRequirements;
 };
 export type ComponentGroup = { component: string; versions: LibraryVersion[] };
+
+type Release = Updates["candidates"][number];
+
+function releaseVersionKey(item: ComponentAddition | Release) {
+  return JSON.stringify([item.component, item.repo?.toLowerCase(), item.tag, item.version || item.tag]);
+}
+
+export function catalogAdditionResolver(groups: ComponentGroup[]) {
+  const byVersion = new Map<string, {row: LibraryVersion; release: Release}[]>();
+  for (const group of groups) {
+    for (const row of group.versions) {
+      for (const release of row.releases) {
+        const key = releaseVersionKey(release);
+        const bucket = byVersion.get(key);
+        if (bucket) bucket.push({row,release});
+        else byVersion.set(key, [{row,release}]);
+      }
+    }
+  }
+  return (item: ComponentAddition) => {
+    const bucket = byVersion.get(releaseVersionKey(item)) || [];
+    const name = item.assetName || '';
+    const exact = bucket.filter(({release}) => (release.name || '').toLowerCase() === name.toLowerCase());
+    const matches = exact.length ? exact : bucket.filter(({release}) => release.provider &&
+      additionVariant(release.provider, release.name) === additionVariant(release.provider, name));
+    const row = matches[0]?.row;
+    if (!row || !matches.every(match => match.row === row)) return null;
+    return {row, releases:matches.map(match => match.release)};
+  };
+}
 
 // The main process supplies fingerprint-backed package links. Never merge on
 // version labels: SmarterGamers and RankFTW both publish different SF-v2 bytes.
@@ -293,7 +324,7 @@ export function filterLibrary(groups: ComponentGroup[], data: Library, filters: 
       if (!terms.length) return true;
       const xeMfgTerms = group.component === "xemfg-intel" || pairedXeMfgEngine(row) ? "XeMFG XeFG XeSS FG XeSS-FG AMD Radeon Intel" : "";
       const text = [group.component, def?.name, def?.name.replace(/\s+/g,''), xeMfgTerms, ...(def?.files || []), row.id, row.pack?.name, versionLabel(row), ...sources,
-        ...row.releases.flatMap(r => [r.name, r.tag, r.catalogModelId]),
+        ...row.releases.flatMap(r => [r.name, r.tag, r.version, r.catalogModelId]),
         ...row.packages.flatMap(p => [p.version, ...(p.files || []).map(f => f.rel)]),
         ...(row.pack?.files || []).map(f => f.path)].filter(Boolean).join(" ").toLocaleLowerCase();
       return terms.every(term => text.includes(term));

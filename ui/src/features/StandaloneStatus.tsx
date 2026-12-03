@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { getBridge } from "../bridge";
 import { errorText, otherRunningExecutable } from "../domain";
 import { dateTime, t } from "../i18n";
+import { Switch } from "../components";
 import type { ProxySettings, Runtime, Status } from "../types";
 import "./StandaloneStatus.css";
 
@@ -26,12 +27,38 @@ const rows = [
   ["UI 校正", "dlss5UiCorrection"], ["渲染强度", "dlss5OverallIntensity"],
 ];
 
-export function StandaloneRuntimeFacts({ runtime }: { runtime: Runtime }) {
+function useTelemetryClock(runtime: Runtime | null | undefined, active = true) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!active || !runtime) return;
+    const update = () => setNow(Date.now());
+    update();
+    const stamps = [runtime.standalone?.at, runtime.nr.at, runtime.mfg.at, runtime.checkedAt];
+    const timers = stamps.flatMap(at => {
+      const remaining = (at || 0) + 30001 - Date.now();
+      return Number.isFinite(remaining) && remaining > 0 ? [window.setTimeout(update, remaining)] : [];
+    });
+    window.addEventListener("focus", update);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      timers.forEach(clearTimeout);
+      window.removeEventListener("focus", update);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [active, runtime]);
+  return now;
+}
+
+export function StandaloneRuntimeFacts({ runtime, now }: { runtime: Runtime; now?: number }) {
+  const internalNow = useTelemetryClock(runtime, now === undefined);
+  const clock = now ?? internalNow;
   const s = runtime.standalone;
-  const fresh = !!s && Date.now() - s.at <= 30000;
-  const actual = fresh && runtime.nr.state === "active" ? s.actual : null;
-  const nrStale = !!runtime.nr.at && Date.now() - runtime.nr.at > 30000;
-  const fgStale = !!runtime.mfg.at && Date.now() - runtime.mfg.at > 30000;
+  const fresh = !!s && !!s.at && clock - s.at <= 30000;
+  const nrAt = runtime.nr.at ?? runtime.checkedAt;
+  const fgAt = runtime.mfg.at ?? runtime.checkedAt;
+  const nrStale = !!nrAt && clock - nrAt > 30000;
+  const fgStale = !!fgAt && clock - fgAt > 30000;
+  const actual = fresh && !nrStale && runtime.nr.state === "active" ? s.actual : null;
   return <div className="standalone-live">
     <p><b>{t("神经渲染")}</b> · {t(nrStale ? "运行记录已过期" : runtime.nr.label)}</p>
     {actual && <p>{t("实际工作参数")} · {format("dlss5HookStage", actual.stage)} · {actual.scale}% · {actual.extentWidth}×{actual.extentHeight}
@@ -52,6 +79,7 @@ export function StandaloneStatus({ dir, exePath, profile, enabled, active = true
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
   const [auto, setAuto] = useState(false);
+  const now = useTelemetryClock(runtime, active);
   useEffect(() => {
     if (!active || !dir) return;
     let alive = true, pending = false;
@@ -74,7 +102,7 @@ export function StandaloneStatus({ dir, exePath, profile, enabled, active = true
   }, [dir, active, profile.saved, retry, auto, onRuntime]);
   const other = otherRunningExecutable(runtime,exePath);
   const current = other ? undefined : runtime?.standalone;
-  const fresh = current && Date.now() - current.at <= 30000;
+  const fresh = !!current && !!current.at && now - current.at <= 30000;
   const saved = profile.saved;
   const target: ProxySettings = { ...profile.target, dlss5: enabled };
   const readback: Record<string, unknown> = { ...current?.settings, dlss5: current?.enabled };
@@ -82,20 +110,20 @@ export function StandaloneStatus({ dir, exePath, profile, enabled, active = true
   return <section className="standalone-status" aria-label={t("独立加载参数与运行状态")}>
     <header><h3>{t("独立加载参数与运行状态")}</h3><div className="standalone-controls">
       <small>{runtime ? dateTime(runtime.checkedAt) : t("正在读取本次进程…")}</small>
-      <label><input type="checkbox" checked={auto} onChange={event => setAuto(event.target.checked)} />{t("每 5 秒自动检测")}</label>
+      <label><Switch checked={auto} onChange={setAuto} />{t("每 5 秒自动检测")}</label>
       <button type="button" onClick={() => setRetry(v => v + 1)}>{t("刷新检测")}</button>
     </div></header>
     {error ? <p className="error">{error} <button onClick={() => setRetry(v => v + 1)}>{t("重试")}</button></p>
-      : other ? <p className="path">{t("正在运行的是其他程序：{0}",[other])}</p> : runtime && <StandaloneRuntimeFacts runtime={runtime} />}
+      : other ? <p className="path">{t("正在运行的是其他程序：{0}",[other])}</p> : runtime && <StandaloneRuntimeFacts runtime={runtime} now={now} />}
     <details className="standalone-parameters"><summary>{t("档位参数对照")}</summary>
-    <p className="muted">{t("待应用参数来自所选硬件档位；已保存来自配置文件；组件回读来自当前游戏进程。默认手动刷新，可开启每 5 秒自动检测。")}</p>
+    <p className="muted">{t("待应用参数按所选渲染资源开销计算；已保存来自配置文件；组件回读来自当前游戏进程。默认手动刷新，可开启每 5 秒自动检测。")}</p>
     <div className="standalone-table"><table><thead><tr><th scope="col">{t("神经渲染参数")}</th><th scope="col">{t("待应用")}</th><th scope="col">{t("已保存")}</th><th scope="col">{t("组件回读")}</th></tr></thead>
       <tbody>{rows.map(([label, key]) => <tr key={key}><th scope="row">{t(label)}</th><td>{format(key, target[key])}</td>
         <td>{format(key, saved?.[key])}</td><td>{format(key, fresh ? readback[key] : undefined)}</td></tr>)}</tbody></table></div>
     <p className="muted">{t("独立组件不提供 RenoDX 的 4/8 工作集上限、曝光治理和专用补帧补丁接口；这些设置未迁移，也不会显示为已生效。")}</p>
     </details>
-    {saved && !profile.adapterVersion && <p className="standalone-notice">{t("旧版部署尚未应用完整档位参数，请点击“仅应用神经渲染设置”。")}</p>}
-    {drift && <p className="standalone-notice">{t("组件回读与所选档位不同，可能尚未应用或已在游戏面板调整。")}</p>}
+    {saved && !profile.adapterVersion && <p className="standalone-notice">{t("旧版部署尚未应用完整参数，请点击“仅应用神经渲染设置”。")}</p>}
+    {drift && <p className="standalone-notice">{t("组件回读与待应用参数不同，可能尚未应用或已在游戏面板调整。")}</p>}
     {fresh && current.pending && <p>{t("组件正在等待应用新参数；回读值不代表已经生效。")}</p>}
   </section>;
 }

@@ -149,6 +149,11 @@ const snapshot = {
     await toggle.click();
     await expect(first.locator("[data-version-id]")).toHaveCount(3);
     const release = first.locator('[data-version-id="release:mfg-test"]');
+    await expect(p.getByRole("button", {name:"下载队列", exact:true})).toHaveCount(0);
+    await release.locator(".component-name").click();
+    await expect(drawer).toBeVisible();
+    await drawer.getByRole("button", {name:"关闭详情"}).click();
+    await expect(drawer).toHaveCount(0);
     const originalWidth = (
       await catalog.locator(".component-list").boundingBox()
     ).width;

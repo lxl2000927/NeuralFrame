@@ -45,6 +45,46 @@ function fixture(t, nativeFg = false) {
   return { root, game, profile, exe, assertRestored };
 }
 
+test('jointly applying a stack repairs an older split NR and FG installation on disk', async t => {
+  const f = fixture(t,true), pe = require('../src/core/pe');
+  const sr = path.join(f.game,'nvngx_dlss.dll'), fg = path.join(f.game,'nvngx_dlssg.dll');
+  fs.copyFileSync(path.join(payload,'enhanced/streamline-2.14.16/nvngx_dlss.dll'),sr);
+  fs.copyFileSync(path.join(payload,'streamline/nvngx_dlssg.dll'),fg);
+  const old = apply.beginManifest(f.game,f.exe,'dxgi');
+  old.route = 'native';
+  old.neuralRendering = {mode:config.neuralMode,runtimeStack:'oct2026-310.9.16',updatedAt:'2026-10-01'};
+  old.mfg = {mode:config.mfgMode,runtimeStack:'baseline-310.9.1',updatedAt:'2026-10-02'};
+  await apply.saveActiveManifest(f.game,old);
+  assert.notEqual(pe.getFileVersion(sr),pe.getFileVersion(fg));
+  await combined.applyCombinedConfiguration(f.game,{...config,mfgMode:undefined,
+    resourcePreset:'saving',payloadDir:payload,userDataDir:f.profile});
+  assert.equal(pe.getFileVersion(sr),'310.9.16.0');
+  assert.equal(pe.getFileVersion(fg),'310.9.1.0');
+  const result = await combined.applyCombinedConfiguration(f.game,{...config,runtimeStack:'oct2026-310.9.16',payloadDir:payload,userDataDir:f.profile});
+  assert.equal(pe.getFileVersion(sr),'310.9.16.0');
+  assert.equal(pe.getFileVersion(fg),'310.9.16.0');
+  assert.deepEqual(result.status.configuredRuntimeStacks,{neural:'oct2026-310.9.16',mfg:'oct2026-310.9.16'});
+});
+
+test('a shared stack downgrade keeps newer game SR and only reverts attributable managed copies', async t => {
+  const f = fixture(t);
+  const pe = require('../src/core/pe');
+  const mainSr = path.join(f.game,'nvngx_dlss.dll');
+  const newer = writePe(path.join(f.game,'Engine','native','nvngx_dlss.dll'),{version:'310.9.99.0'});
+  const intermediate = writePe(path.join(f.game,'Engine','updated','nvngx_dlss.dll'),{version:'310.9.10.0'});
+  const original = [mainSr,newer,intermediate].map(hash);
+  const configure = stack => combined.applyCombinedConfiguration(f.game,{
+    ...config,mfgMode:undefined,runtimeStack:stack,payloadDir:payload,userDataDir:f.profile,
+  });
+  await configure('oct2026-310.9.16');
+  assert.deepEqual([mainSr,newer,intermediate].map(pe.getFileVersion),['310.9.16.0','310.9.99.0','310.9.16.0']);
+  await configure('baseline-310.9.1');
+  assert.deepEqual([mainSr,newer,intermediate].map(pe.getFileVersion),['310.9.1.0','310.9.99.0','310.9.16.0']);
+  assert.equal(hash(newer),original[1]);
+  await apply.restore(f.game);
+  assert.deepEqual([mainSr,newer,intermediate].map(hash),original);
+});
+
 test('an MFG failure after NR deployment restores the entire combined operation', async t => {
   const f = fixture(t,true);
   t.mock.method(mfg, 'applyMfgConfiguration', async () => {
@@ -137,8 +177,7 @@ for (const route of ['optiscaler','renodx']) {
         if (step === 0) fs.writeFileSync(nr,'damaged managed model');
         if (step === 1) assert.equal(hash(nr),hash(path.join(payload,'streamline/nvngx_dlssnr.dll')));
       } else {
-        assert.equal(fs.existsSync(multi),mode !== 'off');
-        if (mode !== 'off') assert.equal(hash(multi),hash(pairedMulti));
+        assert.equal(hash(multi),hash(pairedMulti),'preserve the pre-existing multipass plugin, including when NR is off');
         assert.equal(ini.getIni(fs.readFileSync(reshade,'utf8'),'RenoDX DLSS','NRPasses'),'4');
       }
     }
@@ -147,6 +186,44 @@ for (const route of ['optiscaler','renodx']) {
     else assert.equal(hash(multi),hash(pairedMulti));
   });
 }
+
+test('turning off RenoDX releases only its added Streamline plugins and can enable the multipass renderer again', async t => {
+  const f = fixture(t), dest = name => path.join(f.game,name);
+  fs.unlinkSync(dest('nvngx_dlss.dll'));
+  const native = writePe(dest('sl.pcl.dll'),{version:[2,0,0,0]});
+  const before = hash(native);
+  const source = require('../src/core/scan').scanSource(payload);
+  await require('../src/core/backend-manager').install({gameDir:f.game,exePath:f.exe,route:'renodx',
+    api:'dxgi',apiLabel:'DirectX 12',bitness:64,source,installReShade:false,addMissingDlss:true});
+  const review = new (require('../src/core/component-review').ComponentReview)(f.profile);
+  const run = (mode,token) => review.run(f.game,{kind:'enhanced',config:{neuralMode:mode}},
+    () => combined.applyCombinedConfiguration(f.game,{exePath:f.exe,neuralMode:mode,apiOverride:'d3d12',payloadDir:payload,userDataDir:f.profile}),token);
+  const common = dest('sl.common.dll'), interposer = dest('sl.interposer.dll'), addon = dest('renodx-dlss.addon64');
+  assert.ok(fs.existsSync(common) && fs.existsSync(interposer) && fs.existsSync(addon));
+  const stale = (await run('off')).preview;
+  writePe(common,{version:[2,99,0,0]});
+  const external = hash(common);
+  await assert.rejects(run('off',stale.token),{code:'errPreviewChanged'});
+  for (const legacy of [false,true]) {
+    if (legacy) {
+      await run('latest_compatible',(await run('latest_compatible')).preview.token);
+      assert.ok(fs.existsSync(interposer) && fs.existsSync(addon));
+      const manifest = require('../src/core/backend-manager').readManifest(f.game);
+      delete manifest.renodxStreamline;
+      await apply.saveActiveManifest(f.game,manifest);
+    }
+    const plan = (await run('off')).preview;
+    for (const rel of ['sl.interposer.dll','renodx-dlss.addon64'])
+      assert.equal(plan.rows.find(row=>row.rel===rel)?.action,'remove');
+    await run('off',plan.token);
+    assert.ok(!fs.existsSync(interposer) && !fs.existsSync(addon));
+    assert.equal(hash(native),before);
+    assert.equal(hash(common),external);
+  }
+  await apply.restore(f.game);
+  assert.equal(hash(native),before);
+  assert.equal(hash(common),external);
+});
 
 test('the retained OptiScaler NR host uses the selected DX11 or Vulkan input and bridge', async t => {
   const pkg = path.resolve(__dirname,'../vendor/runtime-tests/components/OptiScaler-0.8.92-presr');

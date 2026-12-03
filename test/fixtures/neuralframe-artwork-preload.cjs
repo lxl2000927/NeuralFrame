@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('artworkQA',{
 contextBridge.exposeInMainWorld('lab',{
   boot:async()=>({version:'0.1.1',theme:'dark',groupGamesByStore:false}),
   library:async()=>{audit.libraryReads++;return games;},
+  scanCards:async dirs=>{audit.scans+=dirs.length;return dirs.map(()=>({ok:true,api:'dxgi',apiLabel:'DirectX 12'}));},
   scan:async()=>{audit.scans++;return{ok:true,api:'dxgi',apiLabel:'DirectX 12'};},
   recents:async()=>[0,2,4].map(id=>({dir:games[id].dir,at:Date.now()})),
   checkUpdate:async()=>({current:'0.1.1',newer:false}),

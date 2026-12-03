@@ -76,3 +76,40 @@ test('no profile at all is not an error', (t) => {
   const { config } = game(t);
   assert.deepEqual(manager.loadProfile(config), {});
 });
+
+test('reviewing and switching an owned DX11 ReShade hook preserves the original until confirmation', async t => {
+  const {dir, exe, config} = game(t);
+  const {writePe} = require('./fixtures/pe');
+  const {scanGame} = require('../src/core/scan');
+  const {ComponentReview} = require('../src/core/component-review');
+  const sources = fs.mkdtempSync(path.join(os.tmpdir(), 'dx11-proxy-payload-'));
+  t.after(() => fs.rmSync(sources, {recursive:true, force:true}));
+  writePe(exe, {text:'D3D11CreateDevice', size:131072});
+  writePe(path.join(sources, 'ReShade64.dll'), {text:'ReShade Searching for add-ons'});
+  const source = {hasNeuralRendering:true, feeder:{vulkanLayerDir:sources},
+    payload:['nvngx_dlss.dll', 'nvngx_dlssnr.dll'].map(name => ({name, path:writePe(path.join(sources, name))}))};
+  const install = async reshadeProxy => {
+    await manager.install({...config, apiLabel:'DirectX 11', bitness:64, installReShade:true, source, reshadeProxy});
+    return {ok:true};
+  };
+  await install('dxgi');
+  const manifest = manager.readManifest(dir);
+  manifest.reshade.installedByUs = false; // Earlier repeat installs retained only the added-file ledger.
+  fs.writeFileSync(path.join(dir, '_DLSS5_Backup', 'manifest.json'), JSON.stringify(manifest));
+  const deployed = (await scanGame(dir, exe)).install;
+  assert.equal(deployed.reshadeProxy, 'dxgi');
+  assert.equal(deployed.apiLabel, 'DirectX 11');
+  const request = {kind:'install', exePath:exe, requestedRoute:'native'};
+  const review = new ComponentReview(path.join(sources, 'Review'));
+  const run = token => review.run(dir, request, () => install('d3d11'), token);
+  const {preview} = await run();
+  const hook = name => path.join(path.dirname(exe), name);
+  assert.ok(preview.rows.some(row => row.rel === path.relative(dir, hook('dxgi.dll')) && row.action === 'remove'));
+  assert.ok(preview.rows.some(row => row.rel === path.relative(dir, hook('d3d11.dll')) && row.action === 'add'));
+  assert.ok(fs.existsSync(hook('dxgi.dll')));
+  assert.ok(!fs.existsSync(hook('d3d11.dll')));
+  assert.equal((await run(preview.token)).ok, true);
+  assert.ok(!fs.existsSync(hook('dxgi.dll')));
+  assert.ok(fs.existsSync(hook('d3d11.dll')));
+  assert.equal((await scanGame(dir, exe)).install.reshadeProxy, 'd3d11');
+});

@@ -5,9 +5,15 @@ const publishFile = require('./publish-file');
 const pe=require('./pe'),journal=require('./file-journal');
 const {DEFINITIONS,builtins,requiredPackageFiles}=require('./component-definitions');
 const {componentCompatibility,modelRequirements}=require('./component-compatibility');
+const { componentRecordPath } = require('./component-record-path');
+const { pathKey } = require('./path-key');
 const key=p=>path.resolve(p).toLowerCase();
 const hash=x=>crypto.createHash('sha256').update(x).digest('hex');
 const fail=m=>Object.assign(Error(m),{code:'errComponentLibrary'});
+function presetMarker(dir,id) {
+  if (typeof id !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) throw fail('游戏组件选择记录损坏');
+  return journal.safePath(dir,`_DLSS5_Backup/.transactions/${id}/preset-committed.json`);
+}
 async function digest(file) {
   const hash = crypto.createHash('sha256');
   const input = fs.createReadStream(file, { highWaterMark: 1024 * 1024 });
@@ -40,9 +46,41 @@ function directoryBytes(directory) {
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
   return total;
 }
+function runtimeCaches(userData) {
+  const root = path.join(userData, 'components');
+  if (!fs.lstatSync(root, {throwIfNoEntry:false})?.isDirectory()) return [];
+  const {DGVOODOO, LUMENITE} = require('./runtime-components');
+  const specs = [
+    ['dgVoodoo2', DGVOODOO.version], ['LumeniteFX', LUMENITE.commit.slice(0,8)],
+    ...require('./optiscaler').RELEASES.map(release => ['OptiScaler', release.version]),
+  ];
+  const rows = [];
+  for (const [name, version] of specs) {
+    const base = name + '-' + version;
+    const runtimeFiles = [];
+    let size = 0, modified = 0;
+    for (const filename of [base, base + '.zip']) {
+      const file = path.join(root, filename);
+      const stat = fs.lstatSync(file, {throwIfNoEntry:false});
+      if (filename === base ? !stat?.isDirectory() : !stat?.isFile()) continue;
+      runtimeFiles.push(filename);
+      size += stat.isDirectory() ? directoryBytes(file) : stat.size;
+      modified = Math.max(modified, stat.mtimeMs);
+      if (stat.isDirectory()) {
+        const proof = fs.lstatSync(path.join(file, '.preview-proof.json'), {throwIfNoEntry:false});
+        if (proof?.isFile()) modified = Math.max(modified, proof.mtimeMs);
+      }
+    }
+    if (runtimeFiles.length) rows.push({id:'runtime-' + base, component:name === 'OptiScaler' ? 'optiscaler' : name,
+      version, source:name, at:new Date(modified).toISOString(), size, selected:false, bundled:false,
+      redownloadable:true, removable:true, protectedReason:'', runtimeFiles});
+  }
+  return rows;
+}
 function installedPackageReferences(manifest) {
   const refs = [];
-  for (const selection of [manifest.componentSelection,...(manifest.componentHistory || []).map(entry=>entry.previousSelection)]) {
+  const revisions = manifest.componentHistory || [];
+  for (const selection of [manifest.componentSelection,...revisions.flatMap(entry=>[entry.previousSelection,entry.previousInstalledSelection])]) {
     for (const [component,id] of Object.entries(selection || {})) refs.push({component,id});
   }
   if (manifest.route === 'encore' || (!manifest.route && manifest.mfg?.backend === 'encore')) {
@@ -232,14 +270,78 @@ class ComponentLibrary {
       await journal.atomicJson(path.join(this.root,'catalog.json'),catalog);return p;
     }finally{await fs.promises.rm(temp,{recursive:true,force:true});}
   }
-  profileFile(dir){if(typeof dir!=='string'||!path.isAbsolute(dir)||!fs.existsSync(dir))throw fail('无效的游戏目录');return path.join(this.root,'games',hash(key(dir))+'.json');}
-  profile(dir){const p=read(this.profileFile(dir),{schema:1,dir:path.resolve(dir),selected:{},history:[]});if(p.schema!==1||key(p.dir)!==key(dir)||!p.selected||!Array.isArray(p.history))throw fail('游戏组件选择记录损坏');return p;}
-  async select(dir,selection){if(!selection||typeof selection!=='object'||Array.isArray(selection))throw fail('无效的版本选择');const clean={};for(const [component,id] of Object.entries(selection)){if(!id)continue;const p=this.package(id);if(p.component!==component||!this.compatibility(p).ready)throw fail('所选版本尚未适配：'+(DEFINITIONS[component]?.name||component));await this.verify(p);clean[component]=id;}
-    const profile=this.profile(dir);profile.selected=clean;await journal.atomicJson(this.profileFile(dir),profile);
-    const catalog=this.catalog(),used=new Set(Object.values(clean));let changed=false;
-    for(const p of catalog.packages)if(used.has(p.id)){p.lastUsedAt=new Date().toISOString();changed=true;}
-    if(changed)await journal.atomicJson(path.join(this.root,'catalog.json'),catalog);
-    return {ok:true};}
+  profileFile(dir){if(typeof dir!=='string'||!path.isAbsolute(dir)||!fs.existsSync(dir))throw fail('无效的游戏目录');return componentRecordPath(path.join(this.root,'games'),dir);}
+  profile(dir) {
+    const p = read(this.profileFile(dir), {schema:1,dir:path.resolve(dir),selected:{},history:[]});
+    if (p?.schema !== 1 || typeof p.dir !== 'string' || !path.isAbsolute(p.dir) ||
+        pathKey(p.dir) !== pathKey(dir) || !p.selected || !Array.isArray(p.history)) throw fail('游戏组件选择记录损坏');
+    if (!p.pendingPreset) return p;
+    const {pendingPreset, ...profile} = p;
+    const pending = read(journal.safePath(dir,'_DLSS5_Backup/pending-switch.json'),null);
+    if (pending?.folder === '_DLSS5_Backup/.transactions/' + pendingPreset.id && pending.phase !== 'external-commit') return profile;
+    const marker = read(presetMarker(dir,pendingPreset.id),null);
+    if (marker === pendingPreset.id) profile.selected = pendingPreset.selected;
+    return profile;
+  }
+  async clearSelection(dir) {
+    const profile = this.profile(dir);
+    const count = Object.keys(profile.selected).length;
+    if (count) await journal.atomicJson(this.profileFile(dir), {...profile,selected:{}});
+    return count;
+  }
+  async savePresetChoices(dir, choices, expected) {
+    // Only the choices bound to this reviewed operation belong to the preset.
+    const profile = this.profile(dir);
+    for (const key of Object.keys(choices)) {
+      if ((profile.selected[key] || '') !== (expected[key] || ''))
+        throw fail('预设应用后组件版本选择已改变，请查看组件清单。');
+    }
+    const selected = Object.fromEntries(Object.entries({...profile.selected,...choices}).filter(([,id]) => id));
+    const file = this.profileFile(dir);
+    const id = journal.afterSettlement(dir, async () => {
+      if (read(file,null)?.pendingPreset?.id !== id) return;
+      await journal.atomicJson(file,this.profile(dir));
+      if (read(marker,null) === id) {
+        await fs.promises.unlink(marker);
+        await fs.promises.rmdir(path.dirname(marker));
+      }
+    });
+    if (!id) {
+      await journal.atomicJson(file,{...profile,selected});
+      return;
+    }
+    // Only the trusted profile supplies the selections. The game-local marker
+    // participates in the same rollback as the DLLs and contains just a UUID.
+    const marker = presetMarker(dir,id);
+    await journal.capture(dir,marker);
+    await journal.atomicJson(marker,id);
+    await journal.atomicJson(file,{...profile,pendingPreset:{id,selected}});
+  }
+  async validateSelection(selection) {
+    if (!selection || typeof selection !== 'object' || Array.isArray(selection)) throw fail('无效的版本选择');
+    const clean = {};
+    for (const [component,id] of Object.entries(selection)) {
+      if (!id) continue;
+      const p = this.package(id);
+      if (p.component !== component || !this.compatibility(p).ready)
+        throw fail('所选版本尚未适配：' + (DEFINITIONS[component]?.name || component));
+      await this.verify(p);
+      clean[component]=id;
+    }
+    return clean;
+  }
+  async select(dir, selection, reviewed) {
+    const clean = await this.validateSelection(selection);
+    const catalog = this.catalog(), used = new Set(Object.values(clean));
+    if (used.size) {
+      const at = new Date().toISOString();
+      for (const pkg of catalog.packages) if (used.has(pkg.id)) pkg.lastUsedAt = at;
+      await journal.atomicJson(path.join(this.root,'catalog.json'),catalog);
+    }
+    if (reviewed) await this.savePresetChoices(dir,reviewed.changes,reviewed.expected);
+    else await journal.atomicJson(this.profileFile(dir),{...this.profile(dir),selected:clean});
+    return {ok:true};
+  }
   referencedPackages(packages, extraGameDirectories = []) {
     const known = new Set(packages.map(p => p.id)), referenced = new Set(), uncertain = new Set();
     const dirs = new Set(extraGameDirectories);
@@ -328,6 +430,7 @@ class ComponentLibrary {
         removable:!selected && !bundled && redownloadable && !uncertain.has(p.id),
         protectedReason:selected ? '游戏选择或历史记录正在引用' : bundled ? '随软件维护的内置适配组件' : uncertain.has(p.id) ? '部分游戏安装或版本选择记录无法读取' : redownloadable ? '' : '手动导入组件需要原文件才能恢复'};
     });
+    rows.push(...runtimeCaches(this.userData));
     const partialBytes = directoryBytes(path.join(this.root, 'partial-downloads')) +
       directoryBytes(path.join(this.root, 'downloads')) + directoryBytes(path.join(this.root, 'staging'));
     return {packages:rows, totalBytes:rows.reduce((sum, row) => sum + row.size, partialBytes),
@@ -337,7 +440,7 @@ class ComponentLibrary {
   async cleanCache({component='',olderThanDays=0,extraGameDirectories=[]}={}) {
     const cutoff=Number(olderThanDays)>0?Date.now()-Number(olderThanDays)*86400000:0;
     const before = this.cacheInfo(extraGameDirectories), removed = before.packages.filter(row => row.removable &&
-      (!component || row.component===component) && (!cutoff || Date.parse(row.lastUsedAt || row.at || 0) < cutoff));
+      (!component || row.component===component) && (!cutoff || Date.parse(row.lastUsedAt || row.at || '') < cutoff));
     const includeTemporary=!component&&!cutoff;
     const trash = path.join(this.root, 'cleanup-' + crypto.randomUUID());
     await fs.promises.mkdir(trash, {recursive:true});
@@ -345,10 +448,14 @@ class ComponentLibrary {
     let committed = false;
     try {
       for (const row of removed) {
-        const p = this.package(row.id), source = this.directory(p);
-        if (!fs.existsSync(source)) continue;
-        await fs.promises.rename(source, path.join(trash, row.id));
-        moved.push({id:row.id, source});
+        const sources = row.runtimeFiles ? row.runtimeFiles.map(name => safe(this.userData, 'components/' + name))
+          : [this.directory(this.package(row.id))];
+        for (const source of sources) {
+          if (!fs.existsSync(source)) continue;
+          const staged = path.join(trash, String(moved.length));
+          await fs.promises.rename(source, staged);
+          moved.push({source, staged});
+        }
       }
       const catalog = this.catalog();
       catalog.packages = catalog.packages.filter(p => !removed.some(row => row.id === p.id));
@@ -356,7 +463,7 @@ class ComponentLibrary {
       committed = true;
     } catch (error) {
       if (!committed) for (const row of moved.reverse()) {
-        if (fs.existsSync(path.join(trash, row.id))) await fs.promises.rename(path.join(trash, row.id), row.source);
+        if (fs.existsSync(row.staged)) await fs.promises.rename(row.staged, row.source);
       }
       throw error;
     }

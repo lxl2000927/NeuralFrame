@@ -10,6 +10,33 @@ const guards = require('../src/core/install-guards');
 const renodx = require('../src/core/renodx-release');
 const ini = require('../src/core/feeder-config');
 
+test('a matching forwarder fingerprint alone does not authorize taking another installer’s file', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'nf-forwarder-owner-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const name = 'nvngx.dll_dlssnr.dll';
+  const source = path.join(__dirname,'../vendor/runtime-tests/components/OptiScaler-0.2.0-patch1',name);
+  const dest = path.join(dir,name);
+  fs.copyFileSync(source,dest);
+  assert.throws(()=>opti.checkConflicts(dir,path.join(dir,'Game.exe'),null,'dxgi',opti.releaseFor('0.9.97')),
+    {code:'errOptiConflict'});
+  assert.deepEqual(fs.readFileSync(dest),fs.readFileSync(source));
+});
+
+test('legacy OptiScaler receipts release edited SM86 settings while keeping the other private files protected', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'nf-sm86-config-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const rel = path.join('bin','OptiScaler','dlssg_sm86','dlssg_sm86.ini');
+  const dll = path.join(path.dirname(rel),'plugin.dll');
+  const manifest = {game:{exe:path.join('bin','Game.exe')},added:[rel,dll],replaced:[],
+    optiscaler:{version:'0.9.97',fixedFiles:{[rel]:'0'.repeat(64),[dll]:'1'.repeat(64)}}};
+  fs.mkdirSync(path.dirname(path.join(dir,rel)),{recursive:true});
+  fs.writeFileSync(path.join(dir,rel),'[Settings]\nMultiplier=3\n');
+  opti.assertOwnedFiles(dir,manifest);
+  assert.deepEqual(opti.preserveTunedConfig(dir,manifest).added,[dll]);
+  fs.writeFileSync(path.join(dir,dll),'foreign replacement');
+  assert.throws(()=>opti.assertOwnedFiles(dir,manifest),{code:'errOptiConflict'});
+});
+
 test('OptiScaler is optional, gated by real DLSS, architecture and API', () => {
   const target = { bitness: 64, api: 'dxgi', apiLabel: 'DirectX 12', hasNativeDlss: true };
   assert.deepEqual(routes.routesFor(target), ['native', 'feeder', 'optiscaler', 'renodx']);

@@ -16,6 +16,204 @@ function fixture(t){const root=fs.mkdtempSync(path.join(os.tmpdir(),'unified-lib
   const add=file=>library.importPackage({component:'dlss-sr',files:{'nvngx_dlss.dll':file}});
   return{root,game,exe,source,userData,library,review,a,b,add};
 }
+async function deployedBatch(f, packageFile) {
+  const manifest = apply.beginManifest(f.game, f.exe, 'dxgi');
+  manifest.route = 'native';
+  await apply.saveActiveManifest(f.game, manifest);
+  await f.add(packageFile);
+  const {ManagedGameUpdates} = require('../src/core/managed-updates');
+  return new ManagedGameUpdates({discoverGames:() => [{dir:f.game, name:'Fixture'}],
+    getLibrary:() => f.library, getReviews:() => f.review});
+}
+test('only a complete official release list marks local stable packages withdrawn and republication clears the notice', async t => {
+  const {library,b} = fixture(t);
+  const sha = 'e'.repeat(64), tag = 'dlss-3.0', repo = 'RankFTW/rhi-repo', name = 'nvngx_dlss_3.0.zip';
+  const pkg = await library.importPackage({component:'dlss-sr',files:{'nvngx_dlss.dll':b}, archiveSha256:sha});
+  let phase = 'available';
+  const release = {tag_name:tag,id:1,assets:[{id:1,name,size:300,digest:'sha256:'+sha,
+    browser_download_url:`https://github.com/${repo}/releases/download/${tag}/${name}`}]};
+  const updater = new ComponentUpdates(library,{fetcher:async url => {
+    if (!url.includes('/'+repo+'/releases?')) return Response.json([]);
+    if (phase === 'partial') return url.includes('&page=2') ? new Response(null,{status:503}) :
+      Response.json([], {headers:{link:`<${url}&page=2>; rel="next"`}});
+    if (phase === 'offline') throw Error('offline');
+    const assets = phase === 'removed asset' ? [] : release.assets.map(asset => ({...asset,
+      digest:phase === 'unknown digest' ? null : phase === 'replaced asset' ? 'sha256:'+'a'.repeat(64) : asset.digest}));
+    return Response.json(phase === 'deleted' ? [] : [{...release,assets,prerelease:phase === 'beta'}]);
+  }});
+  const check=()=>updater.refreshReleases(updater.readIndex());
+  assert.deepEqual((await check()).withdrawn, []);
+  for (phase of ['partial','offline','unknown digest']) assert.deepEqual((await check()).withdrawn, []);
+  for (phase of ['removed asset','replaced asset','unknown digest','beta','offline','deleted']) {
+    assert.equal((await check()).withdrawn[0].packageId,pkg.id);
+    assert.ok(updater.withdrawnPackageIds().has(pkg.id));
+  }
+  phase='available';
+  assert.deepEqual((await check()).withdrawn, []);
+  assert.equal(updater.withdrawnPackageIds().size,0);
+});
+test('withdrawal reconciles each local package and all its archive names within a tag', async t => {
+  const {library,a,b} = fixture(t), repo = 'RankFTW/rhi-repo', tag = 'dlss-3';
+  const archive = (suffix, sha) => {
+    const name = 'nvngx_dlss_' + suffix + '.zip';
+    return {id:suffix,name,size:300,digest:'sha256:' + sha.repeat(64),
+      browser_download_url:`https://github.com/${repo}/releases/download/${tag}/${name}`};
+  };
+  const first = archive('a','a'), alternate = archive('alt','b'), other = archive('c','c');
+  const add = (file, asset) => library.importPackage({component:'dlss-sr',files:{'nvngx_dlss.dll':file},
+    archiveSha256:asset.digest.slice(7)});
+  let assets = [first,alternate,other], unchanged = false, duplicate = false, mirrored = false;
+  const updates = new ComponentUpdates(library,{fetcher:async (url,{headers}) => {
+    if (!url.includes('/'+repo+'/releases?')) return Response.json([]);
+    if (unchanged && headers['If-None-Match']) return new Response(null,{status:304});
+    const release = {tag_name:tag,id:1,assets};
+    if (duplicate && url.includes('&page=2')) return Response.json([{...release,assets:[]}]);
+    const releases = [release];
+    if (mirrored) releases.push({...release,id:2,tag_name:'older',assets:[{...first,
+      browser_download_url:first.browser_download_url.replace('/' + tag + '/', '/older/')}]});
+    return Response.json(releases,{headers:duplicate ? {link:`<${url}&page=2>; rel="next"`} : {etag:'"initial"'}});
+  }});
+  const check = async () => (await updates.refreshReleases(updates.readIndex())).withdrawn.map(row => row.packageId);
+  await check();
+  const one = await add(a,first), two = await add(b,other);
+  assert.equal((await add(a,alternate)).id,one.id);
+  unchanged = true;
+  assert.deepEqual(await check(),[]);
+  assert.equal(updates.readIndex().trackedReleases.length,2);
+  unchanged = false;
+  assets = [{...first,digest:null},alternate,other];
+  assert.deepEqual(await check(),[]);
+  for (const partialAsset of [{...first,digest:null},{...first,browser_download_url:undefined}]) {
+    assets = [partialAsset];
+    assert.deepEqual(await check(),[two.id]);
+  }
+  assets = [first,other];
+  assert.deepEqual(await check(),[]);
+  duplicate = true;
+  assert.deepEqual(await check(),[]);
+  duplicate = false;
+  assets = [other];
+  assert.deepEqual(await check(),[one.id]);
+  unchanged = true;
+  assert.deepEqual(await check(),[one.id]);
+  unchanged = false;
+  mirrored = true;
+  assert.deepEqual(await check(),[]);
+});
+test('an unrelated package in the library cannot block a deployed game from upgrading its own files', async t => {
+  const f = fixture(t);
+  const updater = await deployedBatch(f, f.b);
+  const other = path.join(f.source,'rr.dll');
+  writePe(other,{bitness:64,version:[9,0,0,0],text:'nvngx_dlssd.pdb'});
+  const rr = await f.library.importPackage({component:'dlss-rr',files:{'nvngx_dlssd.dll':other}});
+  const verify = f.library.verify.bind(f.library);
+  t.mock.method(f.library,'verify',pkg => {
+    if (pkg.id === rr.id) throw Error('Unrelated cache entry could not be verified');
+    return verify(pkg);
+  });
+  const preview = await updater.preview();
+  assert.equal(preview.games[0].status,'ready');
+  assert.equal(preview.games[0].changes[0].afterVersion,'3.0.0.0');
+  assert.equal((await updater.apply(preview.token,[f.game])).updatedCount,1);
+  assert.deepEqual(fs.readFileSync(path.join(f.game,'nvngx_dlss.dll')),fs.readFileSync(f.b));
+});
+test('batch upgrades recheck upstream withdrawal at confirmation and keep the installed file', async t => {
+  const f = fixture(t), batch = await deployedBatch(f, f.b), withdrawn = new Set();
+  batch.withdrawnPackages = () => withdrawn;
+  const initial = await batch.preview();
+  assert.equal(initial.games[0].status,'ready');
+  withdrawn.add((await f.add(f.b)).id);
+  const result = await batch.apply(initial.token,[f.game]);
+  assert.equal(result.updatedCount,0);
+  assert.match(result.games[0].error,/上游撤回/);
+  assert.equal((await batch.preview()).games[0].status,'up-to-date');
+  assert.deepEqual(fs.readFileSync(path.join(f.game,'nvngx_dlss.dll')),fs.readFileSync(f.a));
+});
+test('batch upgrade leaves a newer installed DLL intact when the only cached candidate is older', async t => {
+  const f = fixture(t), target = path.join(f.game,'nvngx_dlss.dll');
+  fs.copyFileSync(f.b,target);
+  const batch = await deployedBatch(f, f.a);
+  const preview = await batch.preview();
+  assert.equal(preview.games[0].status,'up-to-date');
+  assert.equal((await batch.apply(preview.token,[f.game])).updatedCount,0);
+  assert.deepEqual(fs.readFileSync(target),fs.readFileSync(f.b));
+  assert.equal(backends.readManifest(f.game).componentHistory,undefined);
+});
+test('batch confirmation respects a version choice saved since the preview', async t => {
+  const f = fixture(t), batch = await deployedBatch(f, f.b);
+  const installed = await f.add(f.a);
+  const {token} = await batch.preview();
+  const selection = {'dlss-sr':installed.id};
+  await f.library.select(f.game, selection);
+  const result = await batch.apply(token, [f.game]);
+  assert.equal(result.updatedCount, 0);
+  assert.match(result.games[0].error, /版本选择/);
+  assert.deepEqual(f.library.profile(f.game).selected, selection);
+  assert.deepEqual(fs.readFileSync(path.join(f.game,'nvngx_dlss.dll')), fs.readFileSync(f.a));
+});
+
+test('rolling back a second batch upgrade keeps the default version choice', async t => {
+  const f = fixture(t), batch = await deployedBatch(f, f.b);
+  assert.equal((await batch.apply((await batch.preview()).token,[f.game])).updatedCount, 1);
+  const installedSelection = backends.readManifest(f.game).componentSelection;
+  const next = writePe(path.join(f.source,'next.dll'),{bitness:64,version:[4,0,0,0],text:'nvngx_dlss.pdb'});
+  await f.add(next);
+  assert.equal((await batch.apply((await batch.preview()).token,[f.game])).updatedCount, 1);
+  const revision = backends.readManifest(f.game).componentHistory.at(-1);
+  const result = await f.library.rollback(f.game, revision.id);
+  assert.deepEqual(result.selection, {});
+  assert.deepEqual(backends.readManifest(f.game).componentSelection, installedSelection);
+  assert.deepEqual(fs.readFileSync(path.join(f.game,'nvngx_dlss.dll')), fs.readFileSync(f.b));
+});
+
+test('malformed batch targets cannot widen a selection or consume the preview', async t => {
+  const f = fixture(t), batch = await deployedBatch(f, f.b);
+  const {token} = await batch.preview();
+  for (const targets of [undefined, f.game, null, [f.game, false], [f.game, path.join(f.root,'other')]]) {
+    assert.equal((await batch.apply(token, targets)).ok, false);
+    assert.deepEqual(fs.readFileSync(path.join(f.game,'nvngx_dlss.dll')), fs.readFileSync(f.a));
+  }
+  assert.equal((await batch.apply(token, [])).updatedCount, 0);
+  assert.equal(backends.readManifest(f.game).componentHistory, undefined);
+});
+
+test('starting the game after a batch preview prevents the reviewed replacement', async t => {
+  const f = fixture(t), updater = await deployedBatch(f, f.b);
+  const preview = await updater.preview();
+  assert.equal(preview.games[0].status,'ready');
+  t.mock.method(require('../src/core/install-guards'),'executableLocked',file => file === f.exe);
+  const result = await updater.apply(preview.token,[f.game]);
+  assert.equal(result.updatedCount,0);
+  assert.match(result.games[0].error,/游戏正在运行/);
+  assert.deepEqual(fs.readFileSync(path.join(f.game,'nvngx_dlss.dll')),fs.readFileSync(f.a));
+});
+test('batch confirmation checks for newly installed anti-cheat before writing any game files', async t => {
+  const f = fixture(t), target = path.join(f.game,'nvngx_dlss.dll');
+  const batch = await deployedBatch(f, f.b);
+  const preview = await batch.preview();
+  assert.equal(preview.games[0].status,'ready');
+  fs.mkdirSync(path.join(f.game,'EasyAntiCheat'));
+  const result = await batch.apply(preview.token,[f.game]);
+  assert.equal(result.updatedCount,0);
+  assert.equal(result.games[0].status,'skipped');
+  assert.match(result.games[0].reason,/反作弊/);
+  assert.deepEqual(fs.readFileSync(target),fs.readFileSync(f.a));
+  assert.equal(backends.readManifest(f.game).componentHistory,undefined);
+});
+test('preview counts both the original and the revision, then only the new rollback snapshot', async t => {
+  const f = fixture(t), originalSize = fs.statSync(path.join(f.game,'nvngx_dlss.dll')).size;
+  for (const [source, copies] of [[f.b,2], [f.a,1]]) {
+    const pack = await f.add(source), selection = {'dlss-sr':pack.id};
+    const work = () => f.library.apply(f.game,selection,{strict:true});
+    const request = {kind:'component-update',selection};
+    const {preview} = await f.review.run(f.game,request,work);
+    assert.equal(preview.backupBytes,copies * originalSize);
+    assert.ok((await f.review.run(f.game,request,work,preview.token)).ok);
+    const manifest = backends.readManifest(f.game);
+    const snapshot = manifest.componentHistory.at(-1).files[0];
+    assert.equal(fs.statSync(path.join(f.game,snapshot.snapshot)).size,originalSize);
+  }
+});
 test('cache cleanup follows active Encore and MFG receipts and recognizes their historical loader fingerprints',async t=>{
   const f=fixture(t),lib=new ComponentLibrary(f.library.userData,{gameDirectories:()=>[f.game]});
   const add=(component,rel,file)=>lib.importPackage({component,files:{[rel]:file},archiveSha256:'b'.repeat(64)});
@@ -36,6 +234,9 @@ test('cache cleanup follows active Encore and MFG receipts and recognizes their 
   await write({route:'native',componentSelection:{encore:other.id},componentHistory:[{previousSelection:{encore:old.id}}]});
   assert.equal(current(old.id).selected,true);assert.equal(current(other.id).selected,true);
   assert.equal(current(mfg.id).removable,true);
+  await write({route:'native',componentSelection:{encore:other.id},
+    componentHistory:[{previousSelection:{},previousInstalledSelection:{encore:old.id}}]});
+  assert.equal(current(old.id).removable,false);
   fs.writeFileSync(manifest,'{damaged');
   assert.equal(current(mfg.id).selected,false);assert.equal(current(mfg.id).removable,false);
   assert.equal((await lib.cleanCache()).removedPackages,0);
@@ -187,6 +388,23 @@ test('rollback retains a default version choice made after the preceding file up
   const result = await f.library.rollback(f.game, revision.id);
   assert.deepEqual(result.selection, {});
   assert.deepEqual(fs.readFileSync(path.join(f.game, 'nvngx_dlss.dll')), fs.readFileSync(f.b));
+});
+
+test('legacy SR-only snapshots leave a subsequently cleared NR package selection alone', async t => {
+  const f=fixture(t), sr=await f.add(f.b);
+  await f.library.apply(f.game,{'dlss-sr':sr.id},{strict:true});
+  await f.library.select(f.game,{'dlss-sr':sr.id});
+  const manifest=backends.readManifest(f.game), revision=manifest.componentHistory.at(-1);
+  delete revision.profileChoices;
+  for (const file of revision.files) delete file.component;
+  revision.previousSelection={'dlss-nr':'earlier-pin'};
+  revision.previousInstalledSelection={'dlss-nr':'earlier-pin'};
+  await apply.saveActiveManifest(f.game,manifest);
+  const result=await f.library.rollback(f.game,revision.id);
+  assert.deepEqual(result.selection,{});
+  assert.deepEqual(f.library.profile(f.game).selected,{});
+  assert.deepEqual(backends.readManifest(f.game).componentSelection,{});
+  assert.deepEqual(fs.readFileSync(path.join(f.game,'nvngx_dlss.dll')),fs.readFileSync(f.a));
 });
 
 test('component updates cannot move to another executable after a managed game update removes its target', async t => {
@@ -604,6 +822,44 @@ function lfsPointer(bytes) {
 }
 const lfsPath = tag => `${modelRepo}/refs/tags/${tag}/resources/payload/streamline/${modelFile}`;
 
+test('a tracked tagged model remains published alongside standalone assets and follows its own pointer', async t => {
+  const f = fixture(t), tag = 'v3';
+  const file = writeNr(path.join(f.source,'nr.dll')), original = fs.readFileSync(file);
+  const replacement = fs.readFileSync(writeNr(path.join(f.source,'next.dll'),'320.1.0.0'));
+  const cached = await f.library.importPackage({component:'dlss-nr',files:{[modelFile]:file}});
+  let releases = [modelRelease(tag)], pointer = null, sameList = false;
+  const updates = new ComponentUpdates(f.library,{fetcher:async (url,{headers}) => {
+    if (url === 'https://raw.githubusercontent.com/' + lfsPath(tag)) return pointer === null ?
+      new Response(null,{status:404}) : new Response(lfsPointer(pointer));
+    if (url.includes('/contents/')) return new Response(null,{status:404});
+    if (url.includes('raw.githubusercontent.com')) return new Response('invalid');
+    if (!url.includes(modelRepo)) return Response.json([]);
+    if (sameList && headers['If-None-Match']) return new Response(null,{status:304});
+    return Response.json(releases,{headers:{etag:'"stable-release-list"'}});
+  }});
+  const check = async () => (await updates.refreshReleases(updates.readIndex())).withdrawn.map(row => row.packageId);
+  assert.deepEqual(await check(),[]);
+  sameList = true;
+  pointer = original;
+  assert.deepEqual(await check(),[]);
+  assert.equal(updates.readIndex().trackedReleases[0].packageId,cached.id);
+  sameList = false;
+  releases = [modelRelease(tag,[[modelFile,replacement]])];
+  assert.deepEqual(await check(),[]);
+  sameList = true;
+  pointer = replacement;
+  assert.deepEqual(await check(),[cached.id]);
+  pointer = original;
+  assert.deepEqual(await check(),[]);
+  pointer = null;
+  assert.deepEqual(await check(),[cached.id]);
+  pointer = original;
+  assert.deepEqual(await check(),[]);
+  sameList = false;
+  releases = [modelRelease('unreadable')];
+  assert.deepEqual(await check(),[cached.id]);
+});
+
 test('SmarterGamers checks tagged LFS pointers, migrates the old update source and verifies the model on download', async t => {
   const f = fixture(t), tag = 'v2.3.0';
   const bytes = fs.readFileSync(writeNr(path.join(f.source,'nr.dll')));
@@ -876,6 +1132,71 @@ test('cache cleanup fails closed when any game selection record is damaged', asy
   const result = await f.library.cleanCache();
   assert.equal(result.removedPackages, 0);
   assert.equal(fs.existsSync(f.library.directory(f.library.package(orphan.id))), true);
+});
+
+test('runtime cache counts archives and extracted trees once per version and honours cleanup filters', async t => {
+  const f = fixture(t), root = path.join(f.userData, 'components');
+  const opti = 'OptiScaler-0.2.0-patch1', dg = 'dgVoodoo2-2.87.5', lumenite = 'LumeniteFX-f8cbbb4e';
+  const put = (rel, bytes) => {
+    const file = path.join(root, rel);
+    fs.mkdirSync(path.dirname(file), {recursive:true});
+    fs.writeFileSync(file, Buffer.alloc(bytes));
+    return file;
+  };
+  const archive = put(opti + '.zip', 7), extracted = put(opti + '/bin/host.dll', 11);
+  put(dg + '.zip', 13);
+  put(lumenite + '/Shaders/main.fx', 17);
+  const unknown = put('other-tool/data', 19);
+  const old = new Date(Date.now() - 100 * 86400000);
+  fs.utimesSync(archive,old,old);
+  const info = f.library.cacheInfo();
+  assert.equal(info.totalBytes, 48);
+  assert.equal(info.removableBytes, 48);
+  assert.equal(info.packages.filter(p => p.component === 'optiscaler').length, 1);
+  assert.equal(info.packages.find(p => p.component === 'optiscaler').size, 18);
+  assert.equal((await f.library.cleanCache({olderThanDays:90})).removedPackages, 0);
+  fs.utimesSync(path.join(root,opti),old,old);
+  const filtered = await f.library.cleanCache({component:'optiscaler',olderThanDays:90});
+  assert.equal(filtered.removedPackages, 1);
+  assert.equal(filtered.removedBytes, 18);
+  assert.equal(fs.existsSync(archive) || fs.existsSync(extracted), false);
+  const all = await f.library.cleanCache();
+  assert.equal(all.removedPackages, 2);
+  assert.equal(all.removedBytes, 30);
+  assert.equal(all.cache.totalBytes, 0);
+  assert.equal(fs.statSync(unknown).size, 19);
+  assert.ok(fs.existsSync(f.exe));
+});
+
+test('runtime cache cleanup rolls back staged files on error and leaves external directory links alone', async t => {
+  const f = fixture(t), root = path.join(f.userData, 'components');
+  fs.mkdirSync(root,{recursive:true});
+  const archive = path.join(root,'dgVoodoo2-2.87.5.zip');
+  fs.writeFileSync(archive,'zip');
+  fs.symlinkSync(f.game,path.join(root,'dgVoodoo2-2.87.5'),process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(f.library.cacheInfo().removableBytes,3);
+  const fail = t.mock.method(journal,'atomicJson',async()=>{throw Error('catalog write failed');});
+  await assert.rejects(f.library.cleanCache(),/catalog write failed/);
+  fail.mock.restore();
+  assert.equal(fs.readFileSync(archive,'utf8'),'zip');
+  assert.equal((await f.library.cleanCache()).removedBytes,3);
+  assert.ok(fs.existsSync(f.exe));
+  assert.ok(fs.lstatSync(path.join(root,'dgVoodoo2-2.87.5')).isSymbolicLink());
+});
+
+test('age-filtered cache cleanup preserves legacy packages with no recorded date', async t => {
+  const f = fixture(t);
+  const pkg = await f.library.importPackage({component:'dlss-sr', files:{'nvngx_dlss.dll':f.a}, archiveSha256:'a'.repeat(64)});
+  const catalogPath = path.join(f.library.root, 'catalog.json');
+  const catalog = f.library.catalog();
+  const entry = catalog.packages.find(row => row.id === pkg.id);
+  delete entry.at;
+  delete entry.lastUsedAt;
+  await journal.atomicJson(catalogPath, catalog);
+
+  assert.equal((await f.library.cleanCache({component:'dlss-sr', olderThanDays:90})).removedPackages, 0);
+  assert.ok(fs.existsSync(f.library.directory(pkg)));
+  assert.equal((await f.library.cleanCache({component:'dlss-sr'})).removedPackages, 1);
 });
 
 test('cancel during verification leaves the optional download out of the catalogue', async t => {

@@ -15,7 +15,7 @@ const {componentCompatibility,modelRequirements}=require('./component-compatibil
 const error = message => Object.assign(new Error(message), {code:'errRuntimeComponents'});
 const nonempty = value => value !== undefined && value !== 'off';
 
-function requiredPacks({kind, config = {}, route, mfgRoute, target, scan = {}, customModel = false, modelDownload, reuseProxy = false} = {}) {
+function requiredPacks({kind, config = {}, route, mfgRoute, target, scan = {}, customModel = false, modelDownload, reuseSr = false, reuseProxy = false} = {}) {
   if (kind === 'restore' || route === 'optifg') return [];
   if (route === 'xemfg') return ['mfg-universal', 'mfg-license', 'xemfg-intel'];
   if (route === 'xemfg-optiscaler') return ['mfg-universal', 'mfg-license', ...(config.graphics?.upgradeHost ? ['xemfg-opti-host'] : [])];
@@ -24,7 +24,7 @@ function requiredPacks({kind, config = {}, route, mfgRoute, target, scan = {}, c
     return [route,...native.validate(config.graphics?.nativeRuntimes ?? []).map(kind=>native.packIds[kind])];
   }
   if (route === 'anr' && config.graphics?.neural)
-    return ['anr','renodx-nr','nr-3108',config.runtimeStack === 'oct2026-310.9.16' ? 'sr-modern' : 'sr-baseline','localization','reshade'];
+    return ['anr','renodx-nr',...(!customModel && !modelDownload ? ['nr-3108'] : []),config.runtimeStack === 'oct2026-310.9.16' ? 'sr-modern' : 'sr-baseline','localization','reshade'];
   if (route === 'hud') return ['localization', 'reshade'];
   if (routes.componentRoutes.includes(route)) return [route];
   const ids = new Set();
@@ -33,14 +33,14 @@ function requiredPacks({kind, config = {}, route, mfgRoute, target, scan = {}, c
     // not download/replace the recommended engine when only settings change.
     if (!reuseProxy && !config.encorePackageId) ids.add('encore');
     const encore = config.encore || {};
-    const spatialOnly = require('../shared/encore-spatial').spatialOnly({
-      upscaling:encore.upscaling, mfgMode:config.mfgMode ?? encore.mfgMode ?? 'off', neuralMode:config.neuralMode ?? encore.neuralMode ?? 'off',
+    const files = require('../shared/encore-runtimes').selected({
+      ...encore, mfgMode:config.mfgMode ?? encore.mfgMode ?? 'off', neuralMode:config.neuralMode ?? encore.neuralMode ?? 'off',
     });
-    if (!spatialOnly) {
+    if (files.includes('fg')) {
       ids.add('sl-modern'); ids.add('fg-modern');
     }
-    if (config.encore?.upscaling === 'dlss') ids.add('sr-modern');
-    if (nonempty(config.neuralMode) && !customModel && !modelDownload) ids.add('nr-3108');
+    if (files.includes('sr') && !reuseSr) ids.add('sr-modern');
+    if (files.includes('nr') && !customModel && !modelDownload) ids.add('nr-3108');
     return [...ids];
   }
   if (route === 'wuwa-proxy') {
@@ -49,7 +49,9 @@ function requiredPacks({kind, config = {}, route, mfgRoute, target, scan = {}, c
     if (nonempty(config.neuralMode) && !customModel && !modelDownload) ids.add('nr-3108');
     return [...ids];
   }
-  const modern = config.runtimeStack === 'oct2026-310.9.16' || (!config.runtimeStack && config.hardwareProfile === 'rtx50_desktop');
+  const gpuArch = config.gpuName ? require('./neural-models').detectGpuArchitecture(config.gpuName) : null;
+  const modern = config.runtimeStack === 'oct2026-310.9.16' ||
+    (!config.runtimeStack && (gpuArch?.code === 'blackwell' || config.hardwareProfile === 'rtx50_desktop'));
   const stack = modern ? 'modern' : 'baseline';
   const nr = kind === 'install' || nonempty(config.neuralMode);
   const mfgTarget = target || scan.chosen;
@@ -57,18 +59,25 @@ function requiredPacks({kind, config = {}, route, mfgRoute, target, scan = {}, c
   if(nr || mfg) ids.add('localization');
   if (nr) {
     if (!customModel && !modelDownload) ids.add('nr-3108');
-    if (route !== 'optiscaler') { ids.add('sr-'+stack); ids.add('sl-'+stack); ids.add('renodx-nr'); ids.add('reshade'); }
-    if (route === 'feeder' || route === 'renodx') {
-      ids.add('feeder'); ids.add('fg-'+stack);
+    if (route !== 'optiscaler') {
+      ids.add('sr-'+stack);
+      if (route === 'renodx') {
+        const hostInterposer = scan.streamlineFiles?.some(file => /^sl\.interposer\.dll$/i.test(file.name) &&
+          !file.featureMismatch && file.bitness === (target || scan.chosen)?.bitness);
+        // A setup change can restore the previous installation after this scan,
+        // including its interposer. The NR settings path retains the current host.
+        if (!hostInterposer || (kind === 'install' && scan.install)) ids.add('sl-baseline');
+      }
+      ids.add('renodx-nr');
+      ids.add('reshade');
+    }
+    if (route === 'feeder') {
+      ids.add('feeder');
       // Feeder's initial host bootstrap uses scanSource's baseline directory;
       // the selected newer stack is applied by the model installer afterwards.
-      ids.add('sr-baseline'); ids.add('sl-baseline'); ids.add('fg-baseline');
+      ids.add('sr-baseline');
     }
     if (route === 'renodx') ids.add('renodx-multipass');
-    if (route !== 'optiscaler' && (scan.dlssFiles || []).some(f => /nvngx_dlssd\.dll$/i.test(f.name || f.path || ''))) ids.add('rr-baseline');
-    // Native route deployments also carry the matching FG provider when the
-    // game already uses it; NR-only games don't need that extra download.
-    if (kind === 'install' && route !== 'optiscaler' && (scan.dlssFiles || []).some(f => /nvngx_dlssg\.dll$/i.test(f.name || f.path || ''))) ids.add('fg-'+stack);
   }
   if (mfg) {
     const opti = config.backend === 'mfg-unlocker-asi' || (config.backend !== 'renodx-mfgunlock' && (mfgRoute || route) === 'optiscaler');
@@ -77,7 +86,7 @@ function requiredPacks({kind, config = {}, route, mfgRoute, target, scan = {}, c
     // Adding RenoDX can change the auto backend in an existing OptiScaler-INI
     // setup. Keep both small unlockers available for that mixed transition.
     if(opti && nr && route !== 'optiscaler')ids.add('mfg-renodx');
-    ids.add('fg-modern'); // The adapted unlocker currently deploys 310.9.16.
+    ids.add('fg-'+stack);
     if (!opti) ids.add('reshade');
   }
   return [...ids];
@@ -157,12 +166,18 @@ class RuntimePayload {
     const missing=[];
     for(const id of new Set(ids)) { const p=this.pack(id); if(!await this.complete(this.payloadDir,p)) missing.push(p); }
     const dependencies = missing.map(pack => 'runtime:' + pack.id);
-    const downloads = missing.filter(pack => !pack.bundled).map(pack => ({name:pack.name,size:pack.size}));
+    const downloads = [];
+    let index;
+    for (const pack of missing.filter(p => !p.bundled)) {
+      if (await this.complete(this.directory(pack), pack)) continue;
+      index ??= await this.localCandidates();
+      if (!await this.localFiles(pack, index)) downloads.push({name:pack.name,size:pack.size});
+    }
     if (modelDownload) {
       dependencies.push('model:' + modelDownload.downloadId);
       downloads.push({name:modelDownload.name,size:modelDownload.downloadSize});
     }
-    if (dependencies.length) throw Object.assign(error('首次使用需要准备配套组件；只写入管理器缓存，下载校验完成后再预览游戏文件变更。'),{dependencies,downloads});
+    if (dependencies.length) throw Object.assign(error('请先准备配套组件，已有缓存将优先复用。'),{dependencies,downloads});
   }
   cancel({discard=false}={}) { if(discard)this.discardOnAbort=true;this.controller?.abort(); return {ok:true}; }
   async localCandidates() {
@@ -171,6 +186,15 @@ class RuntimePayload {
       if (!index.has(sha256)) index.set(sha256,new Set());
       index.get(sha256).add(file);
     };
+    // Different route packs may ship identical files under different paths.
+    // Include the target paths up front so later packs in one preparation can
+    // also reuse files published earlier in that preparation.
+    for (const pack of this.packs.values()) {
+      for (const f of pack.files) {
+        add(f.sha256,path.join(this.root,'packs',pack.contentId,f.path));
+        add(f.sha256,path.join(this.payloadDir,f.path));
+      }
+    }
     // Existing component versions are reusable by fingerprint, never selected
     // merely because a file happens to have the same name. Keep every source:
     // a stale duplicate must not hide a valid copy earlier in the catalogue.
@@ -195,18 +219,34 @@ class RuntimePayload {
     // not silently alter a validated cache or an older game's rollback source.
     await fs.promises.copyFile(source,dest);
   }
-  async obtain(p,index,temp,position={}) {
-    const tag={id:p.id,name:p.name,index:position.index,count:position.count,overallTotal:position.overallTotal || p.size};
-    let local=true;
+  async localFiles(p,index) {
+    const sources = [];
     for(const f of p.files) {
-      this.checkCancelled();
       const candidates=[...(index.get(f.sha256) || []),...([this.bundledRoot,...this.legacyRoots].filter(Boolean).map(r=>safe(r,f.path)))];
       let found;
-      for(const file of candidates) if(await this.valid(file,f)) {found=file;break;}
-      if(!found) {local=false;break;}
-      await this.copy(found,safe(temp,f.path));
+      for (const file of candidates) {
+        const rel = path.relative(this.root,file);
+        if (!path.isAbsolute(rel) && !rel.startsWith('..' + path.sep)) {
+          try { safe(this.root,rel); } catch { continue; }
+        }
+        if (await this.valid(file,f)) { found=file; break; }
+      }
+      if (!found) return null;
+      sources.push({file:found,rel:f.path});
     }
-    if(local) return;
+    return sources;
+  }
+  async obtain(p,index,temp,position={}) {
+    const tag={id:p.id,name:p.name,index:position.index,count:position.count,overallTotal:position.overallTotal || p.size};
+    const sources = await this.localFiles(p,index);
+    this.checkCancelled();
+    if (sources) {
+      for (const source of sources) {
+        this.checkCancelled();
+        await this.copy(source.file,safe(temp,source.rel));
+      }
+      return;
+    }
     if(p.bundled) throw error('中文适配组件不完整，请重新下载管理器。');
     const archive = safe(temp,'__archive.zip');
     try {

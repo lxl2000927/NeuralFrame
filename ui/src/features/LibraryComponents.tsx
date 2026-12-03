@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import { createPortal } from "react-dom";
 import { t, dateTime, useLanguage } from "../i18n";
+import { Modal, Select } from "../components";
 import { LibraryHistoryRows } from "./LibraryHistoryRows";
 import { size } from "../domain";
 import { getBridge } from "../bridge";
@@ -28,6 +29,7 @@ import { DownloadAction } from "./DownloadAction";
 import {
   applicationLabels,
   applicationVerdict,
+  catalogAdditionResolver,
   componentCategories,
   emptyFilters,
   filterLibrary,
@@ -41,8 +43,16 @@ import {
   versionProjectEvidence,
 } from "./libraryCatalog";
 import type { CatalogFilters, LibraryVersion } from "./libraryCatalog";
-import type { Library, Updates } from "../types";
+import type { ComponentAddition, Library, Updates } from "../types";
 import "./Library.css";
+import "./LibraryAdditions.css";
+
+const noAdditions: ComponentAddition[] = [];
+const noRecentReleases = new Set<Updates["candidates"][number]>();
+
+function additionLabel(item: ComponentAddition) {
+  return [item.repo, item.tag, item.version !== item.tag && item.version, item.assetName].filter(Boolean).join(" · ");
+}
 
 const categories = [
   ["all", "全部"],
@@ -229,6 +239,8 @@ function VersionDetails({
   data,
   onClose,
   onPaired,
+  recent = noRecentReleases,
+  located,
   ...actions
 }: {
   row: LibraryVersion;
@@ -236,6 +248,8 @@ function VersionDetails({
   data: Library;
   onClose: () => void;
   onPaired?: () => void;
+  recent?: Set<Updates["candidates"][number]>;
+  located?: ComponentAddition | null;
 } & Actions) {
   const [closing, setClosing] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
@@ -347,6 +361,7 @@ function VersionDetails({
         <p className="component-detail-purpose">
           {t(componentPurpose(component,name,row))}
         </p>
+        {located && <p className="component-located-release"><span className="component-recent-badge">{t("最近新增")}</span> {additionLabel(located)}</p>}
         <dl className="component-detail-meta">
           <div>
             <dt>{t("版本")}</dt>
@@ -474,7 +489,9 @@ function VersionDetails({
                 <dt>{t("发布标签")}</dt>
                 <dd>{release.releaseOnly && release.releaseUrl
                   ? <SourceLink url={release.releaseUrl} label={release.tag} />
-                  : release.tag}</dd>
+                  : release.tag}
+                  {recent.has(release) && <span className="component-recent-badge">{t("最近新增")}</span>}
+                </dd>
               </div>
               {!release.releaseOnly && <div>
                 <dt>{t("下载文件")}</dt>
@@ -585,18 +602,21 @@ type RowProps = Actions & {
   history?: boolean;
   selected: boolean;
   historyCount?: number;
+  recent?: ComponentAddition[];
+  groupAdditions?: number;
   expanded?: boolean;
   onToggle: (component: string) => void;
   onDetails: (component: string, id: string, trigger: HTMLButtonElement) => void;
 };
 
 const CatalogVersionRow = memo(function CatalogVersionRow({
-  row, component, name, history, selected, historyCount = 0, expanded, onToggle, onDetails, ...actions
+  row, component, name, history, selected, historyCount = 0, recent = noAdditions, groupAdditions = 0, expanded, onToggle, onDetails, ...actions
 }: RowProps) {
   useLanguage();
   const info = applicationVerdict(row, actions.gpuSm, actions.nvidiaPresent);
   const project = versionProjectEvidence(row);
   const version = versionLabel(row);
+  const additionalVersions = [...new Set(recent.map(item => item.version).filter(label => label !== version))];
   const source = versionSources(row).map(source => t(source)).join(" · ");
   const purpose = history ? "" : t(componentPurpose(component, name, row));
   const state = localState(row);
@@ -616,6 +636,7 @@ const CatalogVersionRow = memo(function CatalogVersionRow({
                 onClick={event => onDetails(component, row.id, event.currentTarget)}>
                 {name}<ChevronRight size={14} />
               </button>
+              {groupAdditions > 0 && <span className="component-recent-badge">{t("新增 {0} 项", [groupAdditions])}</span>}
             </div>
             <div className="component-description"><span title={purpose}>{purpose}</span></div>
           </>
@@ -627,6 +648,9 @@ const CatalogVersionRow = memo(function CatalogVersionRow({
           {row.releases[0]?.prerelease && <small>{t("预发布")}</small>}
           {row.pack && <span className="component-paired">{t("配套")}</span>}
         </div>
+        {recent.length > 0 && <span className="component-recent-badge" title={recent.map(additionLabel).join("\n")}>
+          {[t("最近新增"), ...additionalVersions].join(" · ")}
+        </span>}
         <small className="component-source" title={source}>{source}</small>
       </td>
       <td>
@@ -661,28 +685,55 @@ const CatalogVersionRow = memo(function CatalogVersionRow({
 });
 
 export function LibraryComponents({
+  active,
   data,
   candidates,
-  modelsOnly,
+  recentAdditions = noAdditions,
+  locateAddition,
   toolbar,
   ...actions
 }: {
+  active: boolean;
   data: Library;
   candidates: Updates["candidates"];
-  modelsOnly: boolean;
+  recentAdditions?: ComponentAddition[];
+  locateAddition?: { item: ComponentAddition; request: number } | null;
   toolbar?: ReactNode;
 } & Actions) {
-  const [filters, setFilters] = useState<CatalogFilters>(emptyFilters);
+  const [savedFilters, setFilters] = useState<CatalogFilters>(emptyFilters);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const filterId = useId();
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const [showInternal, setShowInternal] = useState(false);
   const catalog = useRef<HTMLDivElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const opener = useRef<HTMLButtonElement | null>(null);
   const [selected, setSelected] = useState<{
     component: string;
     id: string;
   } | null>(null);
+  const [located, setLocated] = useState<ComponentAddition | null>(null);
+  const handledLocate = useRef<number | null>(null);
+  const beforeLocate = useRef<{page:HTMLElement; top:number} | null>(null);
+  useLayoutEffect(() => {
+    if (!active) {
+      setSelected(null);
+      setLocated(null);
+      opener.current = null;
+      beforeLocate.current = null;
+    }
+    if (!active || !locateAddition) {
+      handledLocate.current = null;
+      return;
+    }
+    if (handledLocate.current === locateAddition.request) return;
+    handledLocate.current = locateAddition.request;
+    opener.current = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null;
+    const page = catalog.current?.closest<HTMLElement>(".page-scroll");
+    if (page && !beforeLocate.current) beforeLocate.current = {page, top:page.scrollTop};
+    setSelected(null);
+    setLocated(locateAddition.item);
+  }, [active, locateAddition]);
   const preserveScroll = useCallback((change: () => void) => {
     const page = catalog.current?.closest<HTMLElement>(".page-scroll");
     const top = page?.scrollTop;
@@ -705,20 +756,48 @@ export function LibraryComponents({
     });
   }, []);
   const closeDetails = useCallback(() => {
-    preserveScroll(() => setSelected(null));
+    const origin = beforeLocate.current;
+    beforeLocate.current = null;
+    setLocated(null);
+    if (!origin) {
+      preserveScroll(() => setSelected(null));
+      return;
+    }
+    const trigger = opener.current;
+    setSelected(null);
+    window.requestAnimationFrame(() => {
+      origin.page.scrollTop = origin.top;
+      const target = trigger?.isConnected && trigger.getClientRects().length ? trigger
+        : catalog.current?.querySelector<HTMLButtonElement>("[data-recent-additions]") || searchInput.current;
+      target?.focus({preventScroll:true});
+    });
   }, [preserveScroll]);
   useLayoutEffect(() => {
-    if (selected) return;
+    if (selected || located) return;
     if (opener.current?.isConnected) opener.current.focus({ preventScroll: true });
     opener.current = null;
-  }, [selected]);
+  }, [selected, located]);
   const groups = useMemo(
-    () => groupLibrary(data, candidates, modelsOnly),
-    [data, candidates, modelsOnly],
+    () => groupLibrary(data, candidates),
+    [data, candidates],
   );
-  const effectiveFilters = useMemo(() => modelsOnly
-    ? { ...filters, category: "all" }
-    : filters, [modelsOnly, filters]);
+  const resolveAddition = useMemo(() => catalogAdditionResolver(groups), [groups]);
+  const recent = useMemo(() => {
+    const rows = new Map<LibraryVersion, ComponentAddition[]>();
+    const releases = new Set<Updates["candidates"][number]>();
+    for (const item of recentAdditions) {
+      const target = resolveAddition(item);
+      if (!target) continue;
+      const matches = rows.get(target.row);
+      if (matches) matches.push(item);
+      else rows.set(target.row, [item]);
+      for (const release of target.releases) releases.add(release);
+    }
+    return {rows, releases};
+  }, [resolveAddition, recentAdditions]);
+  const locatedRow = located && resolveAddition(located)?.row;
+  const filters = locatedRow ? emptyFilters : savedFilters;
+  const effectiveFilters = filters;
   const filtering =
     !!effectiveFilters.query.trim() ||
     [
@@ -732,6 +811,7 @@ export function LibraryComponents({
   const visible = filtered.filter(
     (g) =>
       !data.definitions[g.component]?.internal ||
+      g.component === located?.component ||
       showInternal ||
       filtering ||
       filters.category === "internal",
@@ -741,10 +821,15 @@ export function LibraryComponents({
   ].sort(), [groups]);
   const patch = (value: Partial<CatalogFilters>) =>
     setFilters((current) => ({ ...current, ...value }));
-  const selectedGroup =
-    selected && groups.find((g) => g.component === selected.component);
-  const selectedRow =
-    selectedGroup && selectedGroup.versions.find((v) => v.id === selected?.id);
+  // The details drawer can resolve an addition outside the current filters,
+  // including versions that have never been rendered by the paginated history.
+  const selectedGroup = groups.find(g => g.component === (located?.component || selected?.component));
+  const selectedRow = locatedRow || selectedGroup?.versions.find(row => row.id === selected?.id);
+  useLayoutEffect(() => {
+    if (!locatedRow) return;
+    const row = catalog.current?.querySelector<HTMLElement>(`tr[data-version-id="${CSS.escape(locatedRow.id)}"]`);
+    row?.scrollIntoView({block:"center", behavior:"instant"});
+  }, [locatedRow]);
   const paired = selectedGroup && selectedGroup.versions.find((v) => v.pack);
   const versionCount = visible.reduce((n, g) => n + g.versions.length, 0);
   const filterChips = [
@@ -775,27 +860,39 @@ export function LibraryComponents({
     <div className="component-catalog" ref={catalog}>
       <div className="component-toolbar">
         <div className="component-search">
-          <Search size={17} />
+          <Search size={17} aria-hidden="true" />
           <input
+            ref={searchInput}
             aria-label={t("搜索组件")}
             placeholder={t("搜索名称、版本、文件或来源…")}
             value={filters.query}
             onChange={(e) => patch({ query: e.target.value })}
+            onKeyDown={(e) => {
+              if (e.key === "Escape" && filters.query && !e.nativeEvent.isComposing) {
+                e.stopPropagation();
+                patch({ query: "" });
+              }
+            }}
           />
           {filters.query && (
             <button
-              className="component-text-button"
-              onClick={() => patch({ query: "" })}
+              type="button"
+              className="search-clear"
+              aria-label={t("清除搜索")}
+              title={t("清除搜索")}
+              onClick={() => {
+                patch({ query: "" });
+                searchInput.current?.focus();
+              }}
             >
-              {t("清除")}
+              <X size={14} aria-hidden="true" />
             </button>
           )}
         </div>
         {toolbar}
       </div>
       <div className="component-navigation">
-        {!modelsOnly && (
-          <div
+        <div
             className="component-tabs"
             role="group"
             aria-label={t("组件分类")}
@@ -822,7 +919,6 @@ export function LibraryComponents({
               </button>
             ))}
           </div>
-        )}
         <button
           className="component-filter-toggle"
           aria-expanded={filtersOpen}
@@ -842,51 +938,48 @@ export function LibraryComponents({
         </span>
       </div>
       <div id={filterId} className="component-filters" hidden={!filtersOpen}>
-        <label>
-          {t("本地")}
-          <select
-            aria-label={t("本地状态筛选")}
+        <div className="component-filter-item">
+          <span>{t("本地")}</span>
+          <Select
+            label={t("本地状态筛选")}
             value={filters.local}
-            onChange={(e) => patch({ local: e.target.value })}
-          >
-            <option value="all">{t("全部状态")}</option>
-            {Object.entries(localLabels).map(([key, label]) => (
-              <option value={key} key={key}>
-                {t(label)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          {t("应用")}
-          <select
-            aria-label={t("应用条件筛选")}
+            onChange={(local) => patch({ local })}
+            options={[
+              ["all", t("全部状态")],
+              ...Object.entries(localLabels).map(([key, label]) => [
+                key,
+                t(label),
+              ]),
+            ]}
+          />
+        </div>
+        <div className="component-filter-item">
+          <span>{t("应用")}</span>
+          <Select
+            label={t("应用条件筛选")}
             value={filters.application}
-            onChange={(e) => patch({ application: e.target.value })}
-          >
-            <option value="all">{t("全部条件")}</option>
-            {Object.entries(applicationLabels).map(([key, label]) => (
-              <option value={key} key={key}>
-                {t(label)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          {t("来源")}
-          <select
-            aria-label={t("来源筛选")}
+            onChange={(application) => patch({ application })}
+            options={[
+              ["all", t("全部条件")],
+              ...Object.entries(applicationLabels).map(([key, label]) => [
+                key,
+                t(label),
+              ]),
+            ]}
+          />
+        </div>
+        <div className="component-filter-item">
+          <span>{t("来源")}</span>
+          <Select
+            label={t("来源筛选")}
             value={filters.source}
-            onChange={(e) => patch({ source: e.target.value })}
-          >
-            <option value="all">{t("全部来源")}</option>
-            {sources.map((source) => (
-              <option key={source} value={source}>
-                {t(source)}
-              </option>
-            ))}
-          </select>
-        </label>
+            onChange={(source) => patch({ source })}
+            options={[
+              ["all", t("全部来源")],
+              ...sources.map((source) => [source, t(source)]),
+            ]}
+          />
+        </div>
       </div>
       {(filtering || filters.category !== "all") && (
         <div className="component-filter-chips">
@@ -927,7 +1020,8 @@ export function LibraryComponents({
                 </tr>
               </thead>
               {visible.map(({ component, versions }) => {
-                const isExpanded = expanded.has(component);
+                const revealing = !!locatedRow && located?.component === component;
+                const isExpanded = expanded.has(component) || revealing;
                 const rowProps = {
                   ...actions, component, name: t(data.definitions[component]?.name || component),
                   onDetails: openDetails, onToggle: toggleHistory,
@@ -937,10 +1031,11 @@ export function LibraryComponents({
                   <tbody key={component} data-component={component}>
                     <CatalogVersionRow key={first.id} row={first} {...rowProps}
                       selected={selectedRow?.id === first.id} expanded={isExpanded}
+                      groupAdditions={versions.reduce((n,row) => n + (recent.rows.get(row)?.length || 0), 0)} recent={recent.rows.get(first)}
                       historyCount={filtering ? 0 : versions.length - 1} />
                     {(isExpanded || filtering) && versions.length > 1 && (
-                      <LibraryHistoryRows key={historyFilterKey} versions={versions} renderRow={row => (
-                        <CatalogVersionRow key={row.id} row={row} {...rowProps} history selected={selectedRow?.id === row.id} />
+                      <LibraryHistoryRows key={historyFilterKey} versions={versions} reveal={revealing ? locatedRow : undefined} renderRow={row => (
+                        <CatalogVersionRow key={row.id} row={row} {...rowProps} history selected={selectedRow?.id === row.id} recent={recent.rows.get(row)} />
                       )} />
                     )}
                   </tbody>
@@ -958,8 +1053,7 @@ export function LibraryComponents({
               </div>
             )}
           </div>
-          {!modelsOnly &&
-            filters.category === "all" &&
+          {filters.category === "all" &&
             !filtering &&
             groups.some((g) => data.definitions[g.component]?.internal) && (
               <button
@@ -972,16 +1066,22 @@ export function LibraryComponents({
               </button>
             )}
         </div>
-        {selectedRow && selected && catalog.current?.closest(".page-slot") && createPortal(
+        {active && located && !selectedRow && <Modal title="组件详情" onClose={closeDetails}>
+          <p role="status">{t("此版本已不在当前在线目录中。")}</p>
+          <p>{t(data.definitions[located.component]?.name || located.component)} · {additionLabel(located)}</p>
+        </Modal>}
+        {active && selectedRow && selectedGroup && catalog.current?.closest(".page-slot") && createPortal(
           <VersionDetails
             row={selectedRow}
-            component={selected.component}
+            component={selectedGroup.component}
+            recent={recent.releases}
+            located={located}
             data={data}
             {...actions}
             onClose={closeDetails}
             onPaired={
               paired && paired.id !== selectedRow.id
-                ? () => setSelected({ ...selected, id: paired.id })
+                ? () => { setLocated(null); setSelected({ component: selectedGroup.component, id: paired.id }); }
                 : undefined
             }
           />, catalog.current.closest(".page-slot")!

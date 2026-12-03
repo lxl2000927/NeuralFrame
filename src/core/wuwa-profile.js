@@ -4,8 +4,9 @@
 // RenoDX INI enums (notably UI correction Off=1, After SR=2, edge-aware=3).
 // Only controls with a documented equivalent are translated. RenoDX's workset
 // pool, exposure governor and Ada/QualityGuard patches have no proxy setting.
-function neuralSettings(profileId) {
-  const profile = require('./neural-models').getHardwareProfileInfo(profileId);
+function neuralSettings(profileOrTier) {
+  const full = profileOrTier === 'full' || profileOrTier === 'rtx40_desktop' || profileOrTier === 'rtx50_desktop';
+  const profile = require('./neural-models').getHardwareProfileInfo(full ? 'rtx40_desktop' : 'rtx40_laptop');
   return {
     dlss5DefaultsVersion: 3,
     dlss5HookStage: 2,
@@ -52,13 +53,16 @@ const advancedFields = Object.freeze({
   diagnosticLogging: { boolean: true },
 });
 
-function configureNeural(settings, profileId, { previousProfile, reset = false } = {}) {
+function configureNeural(settings, profileId, { previous, resourcePreset, autoTier, reset = false } = {}) {
   const defaults = neuralSettings(profileId);
-  // A repeated Apply is not a factory reset of the in-game tuning panel.
-  // A deliberate profile change only owns its performance/routing controls.
+  const modern = profileId === 'saving' || profileId === 'full';
+  const applyProfile = !previous || (!modern && previous.hardwareProfile !== profileId);
+  const applyBudget = modern && require('./hardware-profile').resourceBudgetChanged(
+    previous, resourcePreset, profileId, autoTier);
   for (const [key, value] of Object.entries(defaults)) {
     if (reset || settings[key] === undefined ||
-        (previousProfile !== profileId && profileFields.includes(key))) settings[key] = value;
+        (applyProfile && profileFields.includes(key)) ||
+        (applyBudget && (key === 'dlss5ResolutionScale' || key === 'dlss5ResolutionScaleAuto'))) settings[key] = value;
   }
   return settings;
 }

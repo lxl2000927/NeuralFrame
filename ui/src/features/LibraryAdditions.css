@@ -1,0 +1,19 @@
+.component-recent-badge {
+  display: inline-block;
+  padding: 1px 5px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  color: var(--accent-text);
+  font-size: 10px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.component-detail-facts dd > .component-recent-badge,
+.component-located-release .component-recent-badge {
+  margin-inline: 4px;
+}
+
+.component-located-release {
+  overflow-wrap: anywhere;
+}

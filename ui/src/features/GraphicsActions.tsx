@@ -5,7 +5,7 @@ import type { applyPatch } from "../domain";
 import { t } from "../i18n";
 import { moveMenuFocus } from "../menuFocus";
 
-export function ActionMenu({ children }: { children: ReactNode }) {
+export function ActionMenu({ children, label = "更多操作" }: { children: ReactNode; label?: string }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -45,7 +45,7 @@ export function ActionMenu({ children }: { children: ReactNode }) {
       setOpen(true);
     }
   }}>
-    <button ref={trigger} type="button" className="icon-button" aria-label={t("更多操作")} title={t("更多操作")} aria-expanded={open}
+    <button ref={trigger} type="button" className="icon-button" aria-label={t(label)} title={t(label)} aria-expanded={open}
       onClick={() => {
         initialFocus.current = "Home";
         setOpen(!open);
@@ -61,27 +61,28 @@ export function ActionMenu({ children }: { children: ReactNode }) {
 }
 
 type Scope = NonNullable<Parameters<typeof applyPatch>[2]>;
-export function GraphicsActions({ draft, status, changed, busy, canRestore, undo, apply, restore, rescan, setupAction, setupBlocked, blocksApply }: {
+export function GraphicsActions({ draft, status, changed, busy, canRestore, undo, apply, restore, rescan, setupAction, setupBlocked, applyIssue }: {
   draft?: Draft | null; status?: Status; changed: boolean; busy: boolean; canRestore: boolean;
   undo: () => void; apply: (scope: Scope) => void; restore: () => void;
   rescan: () => void;
   setupAction?: () => void;
   setupBlocked: boolean;
-  blocksApply: (scope: Scope) => boolean;
+  applyIssue: (scope: Scope) => string | null | undefined;
 }) {
   const disabled = busy || !draft || !status?.ok;
   const enableBoth = !!status?.launcherProtected && !changed && draft?.neuralMode === "off" && draft.mfgMode === "off";
+  const issue = !setupAction && (changed || enableBoth) ? applyIssue(enableBoth ? "enableBoth" : "changed") : null;
   return <>
     <button disabled={!changed || busy} onClick={undo}>{t("撤销")}</button>
-    <button className="primary" disabled={setupAction ? busy || setupBlocked : disabled || (!changed && !enableBoth) || blocksApply(enableBoth ? "enableBoth" : "changed")}
+    <button className="primary" title={issue ? t(issue) : undefined} disabled={setupAction ? busy || setupBlocked : disabled || (!changed && !enableBoth) || !!issue}
       onClick={() => setupAction ? setupAction() : apply(enableBoth ? "enableBoth" : "changed")}>
       {t(setupAction ? "预览并应用安装方式" : enableBoth ? "一键启用神经渲染与补帧" : "预览并应用")}
     </button>
     <ActionMenu>
       <button disabled={busy} onClick={rescan}>{t("重新检测文件")}</button>
-      {status?.launcherProtected && !enableBoth && <button disabled={disabled || blocksApply("enableBoth")}
+      {status?.launcherProtected && !enableBoth && <button disabled={disabled || !!applyIssue("enableBoth")}
         onClick={() => apply("enableBoth")}>{t("一键启用神经渲染与补帧")}</button>}
-      <button disabled={disabled || blocksApply("both")} onClick={() => apply("both")}>{t("重新应用当前配置")}</button>
+      <button disabled={disabled || !!applyIssue("both")} onClick={() => apply("both")}>{t("重新应用当前配置")}</button>
       <button className="danger" disabled={busy || !canRestore} onClick={restore}><Undo2 size={15} />{t("一键卸载并恢复")}</button>
     </ActionMenu>
   </>;

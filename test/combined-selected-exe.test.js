@@ -33,6 +33,19 @@ for (const [feature, options, addon] of [
   for (const file of [unselectedAddon,selectedAddon]) writePe(file,{bitness:64,text:'addon'});
   const untouched = fs.readFileSync(unselectedAddon);
   assert.equal((await scanGame(game)).chosen.path, primary);
+  if (feature === 'MFG') {
+    // An older MFG-only installation, before per-file digests were recorded.
+    const engine = require('../src/core/mfg-manager').MFG_UNLOCKERS.renodxAddon;
+    fs.copyFileSync(path.join(require('./fixtures/payload').root,engine.relPath),selectedAddon);
+    const installed = apply.beginManifest(game,selected,'dxgi');
+    installed.added.push(path.relative(game,selectedAddon));
+    installed.mfg = {mode:'x3',backend:'renodx-mfgunlock'};
+    await apply.saveActiveManifest(game,installed);
+  } else {
+    fs.unlinkSync(selectedAddon);
+    const installed = apply.beginManifest(game,selected,'dxgi');
+    await apply.copyTracked(installed,game,unselectedAddon,selectedAddon,{kind:'addon'});
+  }
   t.mock.method(require('../src/core/install-guards'),'assertGameClosed',async()=>{});
   const result = await combined.applyCombinedConfiguration(game, {...options,exePath:selected,apiOverride:'d3d12',hardwareProfile:'rtx40_laptop',userDataDir:path.join(root,'profile')});
   assert.equal(result.ok,true);

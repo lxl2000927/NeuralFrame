@@ -63,6 +63,225 @@ test('disabling NR restores a core replaced by an earlier release and preserves 
   assert.deepEqual(fs.readFileSync(unrelated),otherCore);
 });
 
+test('an Off model preference keeps later game updates but cannot bypass a first disable', async t => {
+  const root=scratch(t), game=path.join(root,'Game'), exePath=writePe(path.join(game,'Game.exe'),{text:'D3D12CreateDevice'});
+  const sr=writePe(path.join(game,'nvngx_dlss.dll'),{version:'3.0.0.0',text:'nvngx_dlss.pdb'}), original=fs.readFileSync(sr);
+  const newer=writePe(path.join(root,'managed','nvngx_dlss.dll'),{version:'310.9.1.0',text:'nvngx_dlss.pdb'});
+  const apply=require('../src/core/apply'), backends=require('../src/core/backend-manager');
+  const manifest=apply.beginManifest(game,exePath,'dxgi');
+  manifest.neuralRendering={mode:'latest_compatible',modelId:'310.8.SF-v2'};
+  await apply.copyTracked(manifest,game,newer,sr,{kind:'runtime'});
+  await apply.saveActiveManifest(game,manifest);
+  const configure=patch=>require('../src/core/combined-manager').applyCombinedConfiguration(game,{
+    exePath,apiOverride:'d3d12',neuralMode:'off',rememberNeuralModelOnly:true,
+    payloadDir:path.join(root,'empty'),userDataDir:path.join(root,'profile'),...patch
+  });
+  await configure({neuralModelId:'310.8.SF-v2'});
+  assert.deepEqual(fs.readFileSync(sr),original);
+  writePe(sr,{version:'310.10.0.0',text:'nvngx_dlss.pdb game update'});
+  const updated=fs.readFileSync(sr);
+  for (const patch of [{neuralModelId:'310.8.SF'},{neuralModelId:'310.8.0-RTX40',mfgMode:'off'},
+    {neuralModelId:'310.8.SF-v2',rememberNeuralModelOnly:undefined}]) {
+    const result=await configure(patch);
+    assert.equal(result.neuralResult.preferenceOnly,true);
+    assert.equal(backends.readManifest(game).neuralRendering.rememberedModelId,patch.neuralModelId);
+    assert.deepEqual(fs.readFileSync(sr),updated);
+  }
+});
+
+test('saving an initial Off preference preserves an independently installed SR component', async t => {
+  const root=scratch(t), game=path.join(root,'Game'), exePath=writePe(path.join(game,'Game.exe'),{text:'D3D12CreateDevice'});
+  const sr=writePe(path.join(game,'nvngx_dlss.dll'),{version:'3.0.0.0',text:'nvngx_dlss.pdb'});
+  const source=writePe(path.join(root,'catalog','nvngx_dlss.dll'),{version:'3.8.0.0',text:'nvngx_dlss.pdb'});
+  const userDataDir=path.join(root,'profile');
+  const lib=new (require('../src/core/component-library').ComponentLibrary)(userDataDir);
+  const pkg=await lib.importPackage({component:'dlss-sr',files:{'nvngx_dlss.dll':source}});
+  await lib.apply(game,{'dlss-sr':pkg.id},{strict:true});
+  await lib.select(game,{'dlss-sr':pkg.id});
+  const manifest=()=>require('../src/core/backend-manager').readManifest(game);
+  assert.equal(manifest().neuralRendering,undefined);
+  assert.ok(manifest().replaced.some(row=>row.rel==='nvngx_dlss.dll'));
+  writePe(sr,{version:'3.9.0.0',text:'nvngx_dlss.pdb updated by the game'});
+  const before=fs.readFileSync(sr);
+  const config={exePath,apiOverride:'d3d12',neuralMode:'off',neuralModelId:'310.8.SF',rememberNeuralModelOnly:true};
+  const deploy=require('../src/core/component-deploy');
+  const resolved=deploy.resolveManagedSelection(lib,lib.profile(game).selected,{kind:'enhanced',config},game);
+  const result=await deploy.managed(lib,game,resolved.selection,()=>require('../src/core/combined-manager').applyCombinedConfiguration(game,{
+    ...resolved.request.config,payloadDir:path.join(root,'empty'),userDataDir
+  }));
+  assert.equal(result.neuralResult.preferenceOnly,true);
+  assert.equal(manifest().neuralRendering.rememberedModelId,'310.8.SF');
+  assert.deepEqual(fs.readFileSync(sr),before);
+  assert.equal(lib.profile(game).selected['dlss-sr'],pkg.id);
+});
+
+test('NR only releases SR bytes it installed and keeps independent component rollback usable', async t => {
+  for (const stackVersion of ['3.0.0.0','5.0.0.0']) {
+    const root=scratch(t), game=path.join(root,'game'), userDataDir=path.join(root,'profile');
+    const exePath=writePe(path.join(game,'game.exe'),{text:'D3D12CreateDevice'});
+    const makeSr=(dir,version)=>writePe(path.join(dir,'nvngx_dlss.dll'),{version,text:'nvngx_dlss.pdb'});
+    const target=makeSr(game,'2.0.0.0'), original=fs.readFileSync(target);
+    const component=makeSr(path.join(root,'component'),'4.0.0.0');
+    const payloadDir=path.join(root,'payload');
+    makeSr(path.join(payloadDir,'streamline'),stackVersion);
+    const lib=new (require('../src/core/component-library').ComponentLibrary)(userDataDir);
+    const pkg=await lib.importPackage({component:'dlss-sr',files:{'nvngx_dlss.dll':component}});
+    await lib.apply(game,{'dlss-sr':pkg.id},{strict:true});
+    const model=models.importNeuralModel(writeNr(path.join(root,'model','nvngx_dlssnr.dll')),userDataDir);
+    const select=mode=>models.applyNeuralModelSelection(game,{mode,modelId:model.id,exePath,payloadDir,userDataDir,gpuName:'RTX 4070'});
+    await select('latest_compatible');
+    assert.equal(require('../src/core/pe').getFileVersion(target),stackVersion==='3.0.0.0'?'4.0.0.0':stackVersion);
+    await select('off');
+    assert.deepEqual(fs.readFileSync(target),fs.readFileSync(component));
+    await lib.rollback(game,require('../src/core/backend-manager').readManifest(game).componentHistory.at(-1).id);
+    assert.deepEqual(fs.readFileSync(target),original);
+  }
+});
+
+test('NR Off releases missing and present model additions before a game update and full restore', async t => {
+  const root=scratch(t), game=path.join(root,'game'), userDataDir=path.join(root,'profile'), payloadDir=path.join(root,'payload');
+  const exePath=writePe(path.join(game,'game.exe'),{text:'D3D12CreateDevice'});
+  const nested=path.join(game,'Engine','Plugins');
+  for(const where of [nested,path.join(payloadDir,'streamline')])
+    writePe(path.join(where,'nvngx_dlss.dll'),{version:'3.0.0.0',text:'nvngx_dlss.pdb'});
+  const model=models.importNeuralModel(writeNr(path.join(root,'model','nvngx_dlssnr.dll')),userDataDir);
+  const select=mode=>models.applyNeuralModelSelection(game,{mode,modelId:model.id,exePath,payloadDir,userDataDir,gpuName:'RTX 4070'});
+  await select('latest_compatible');
+  const rels=['nvngx_dlssnr.dll',path.join('Engine','Plugins','nvngx_dlssnr.dll')];
+  fs.unlinkSync(path.join(game,rels[1]));
+  await select('off');
+  const manifest=require('../src/core/backend-manager').readManifest(game);
+  for(const rel of rels) {
+    assert.ok(!manifest.added.includes(rel),rel);
+    fs.writeFileSync(path.join(game,rel),'game update');
+  }
+  await select('off');
+  await require('../src/core/apply').restore(game);
+  for(const rel of rels) assert.equal(fs.readFileSync(path.join(game,rel),'utf8'),'game update');
+});
+
+test('a later component write takes over an active NR runtime, while an unknown model edit stops restore', async t=>{
+  const root=scratch(t), game=path.join(root,'game'), userDataDir=path.join(root,'profile'), payloadDir=path.join(root,'payload');
+  const exePath=writePe(path.join(game,'game.exe'),{text:'D3D12CreateDevice'});
+  const makeSr=(dir,version)=>writePe(path.join(dir,'nvngx_dlss.dll'),{version,text:'nvngx_dlss.pdb'});
+  const target=makeSr(game,'2.0.0.0'), original=fs.readFileSync(target);
+  makeSr(path.join(payloadDir,'streamline'),'3.0.0.0');
+  const model=models.importNeuralModel(writeNr(path.join(root,'model','nvngx_dlssnr.dll')),userDataDir);
+  const select=mode=>models.applyNeuralModelSelection(game,{mode,modelId:model.id,exePath,payloadDir,userDataDir,gpuName:'RTX 4070'});
+  await select('latest_compatible');
+  const nr=path.join(game,'nvngx_dlssnr.dll'), managed=fs.readFileSync(nr);
+  const lib=new (require('../src/core/component-library').ComponentLibrary)(userDataDir);
+  const component=makeSr(path.join(root,'component'),'4.0.0.0');
+  const pkg=await lib.importPackage({component:'dlss-sr',files:{'nvngx_dlss.dll':component}});
+  await lib.apply(game,{'dlss-sr':pkg.id},{strict:true});
+  fs.writeFileSync(nr,'external edit');
+  const apply=require('../src/core/apply');
+  await assert.rejects(select('off'),/模型已被其他工具更改/);
+  await assert.rejects(apply.restore(game),/模型已被其他工具更改/);
+  assert.equal(fs.readFileSync(nr,'utf8'),'external edit');
+  fs.writeFileSync(nr,managed);
+  await select('off');
+  assert.deepEqual(fs.readFileSync(target),fs.readFileSync(component));
+  await apply.restore(game);
+  assert.deepEqual(fs.readFileSync(target),original);
+});
+
+test('a legacy Off receipt preserves a replacement game model even on immediate uninstall',async t=>{
+  const root=scratch(t), game=path.join(root,'game'), exe=writePe(path.join(game,'game.exe'));
+  const apply=require('../src/core/apply'), manifest=apply.beginManifest(game,exe,'dxgi');
+  manifest.added.push('nvngx_dlssnr.dll');
+  manifest.neuralRendering={mode:'off',updatedAt:'2026-11-01T00:00:00Z'};
+  await apply.saveActiveManifest(game,manifest);
+  const supplied=path.join(game,'nvngx_dlssnr.dll');
+  fs.writeFileSync(supplied,'installed by game patch');
+  await apply.restore(game);
+  assert.equal(fs.readFileSync(supplied,'utf8'),'installed by game patch');
+});
+
+test('a previously replaced legacy model takes its new game original through re-enable and full restore',async t=>{
+  const root=scratch(t),game=path.join(root,'game'),userDataDir=path.join(root,'profile');
+  const exePath=writePe(path.join(game,'game.exe'),{text:'D3D12CreateDevice'});
+  const apply=require('../src/core/apply'),manifest=apply.beginManifest(game,exePath,'dxgi');
+  const target=writeNr(path.join(game,'nvngx_dlssnr.dll'),'310.8.0.0'), rel=path.basename(target);
+  const oldBackup=apply.originalPath(game,manifest,rel);
+  fs.mkdirSync(path.dirname(oldBackup),{recursive:true});fs.copyFileSync(target,oldBackup);
+  manifest.replaced.push({rel,kind:'runtime',oldVersion:'310.8.0.0'});
+  manifest.neuralRendering={mode:'off',updatedAt:'2026-11-01T00:00:00Z'};
+  await apply.saveActiveManifest(game,manifest);
+  writeNr(target,'310.9.1.0');
+  const original=fs.readFileSync(target);
+  const model=models.importNeuralModel(writeNr(path.join(root,'model',rel),'310.9.16.0'),userDataDir);
+  await models.applyNeuralModelSelection(game,{exePath,userDataDir,payloadDir:path.join(root,'empty'),modelId:model.id,gpuName:'RTX 4070'});
+  assert.notDeepEqual(fs.readFileSync(target),original);
+  await apply.restore(game);
+  assert.deepEqual(fs.readFileSync(target),original);
+});
+
+test('RenoDX fills baseline Streamline independently of the DLSS stack and retains the model after Off', async t => {
+  const root = scratch(t), game = path.join(root,'Game'), userDataDir = path.join(root,'profile');
+  const exePath = writePe(path.join(game,'Game.exe'),{text:'D3D12CreateDevice'});
+  const model = models.importNeuralModel(writeNr(path.join(root,'import/nvngx_dlssnr.dll')),userDataDir);
+  const options = {exePath,payloadDir,userDataDir,gpuName:'NVIDIA GeForce RTX 4070'};
+  const apply = require('../src/core/apply'), pe = require('../src/core/pe');
+  const manifest = apply.beginManifest(game,exePath,'dxgi');
+  manifest.route = 'renodx';
+  await apply.saveActiveManifest(game,manifest);
+  const select = patch => models.applyNeuralModelSelection(game,{...options,...patch});
+  await select({mode:'latest_compatible',modelId:model.id,runtimeStack:'oct2026-310.9.16'});
+  assert.equal(pe.getFileVersion(path.join(game,'nvngx_dlss.dll')),'310.9.16.0');
+  assert.equal(pe.getFileVersion(path.join(game,'sl.interposer.dll')),'2.13.0.0');
+  await select({mode:'off'});
+  await select({mode:'off'});
+  const status = await models.inspectGameNeuralStatus(game,options);
+  assert.equal(status.currentModel,null);
+  assert.equal(status.mode,'off');
+  assert.equal(status.rememberedModelId,model.id);
+  await select({mode:'latest_compatible',modelId:status.rememberedModelId});
+  assert.equal((await models.inspectGameNeuralStatus(game,options)).currentModel.sha256,model.sha256);
+});
+
+test('NR Off preserves external consumers, restores replacements and rechecks managed plugin bytes', async t => {
+  const root = scratch(t), game = path.join(root,'game');
+  const exePath = writePe(path.join(game,'Game.exe'),{text:'D3D12CreateDevice'});
+  const apply = require('../src/core/apply');
+  const manifest = apply.beginManifest(game,exePath,'dxgi');
+  const added = path.join(game,'dlss5-feed.addon64'), replaced = path.join(game,'renodx-dlss5.addon64');
+  const external = path.join(game,'renodx-dlss.addon64');
+  const source = writePe(path.join(root,'bundle','plugin.addon64'));
+  fs.writeFileSync(replaced,'original plugin');
+  fs.copyFileSync(source,external);
+  for (const target of [added,replaced]) await apply.copyTracked(manifest,game,source,target,{kind:'addon'});
+  const off = () => models.applyNeuralModelSelection(game,{mode:'off',exePath,payloadDir:path.join(root,'empty')});
+  fs.writeFileSync(added,'external edit');
+  await assert.rejects(off(),/其他工具更改/);
+  assert.equal(fs.readFileSync(added,'utf8'),'external edit');
+  fs.copyFileSync(source,added);
+  await off();
+  assert.equal(fs.existsSync(added),false);
+  assert.equal(fs.readFileSync(replaced,'utf8'),'original plugin');
+  assert.deepEqual(fs.readFileSync(external),fs.readFileSync(source));
+  fs.writeFileSync(added,'new owner after Off');
+  await apply.restore(game);
+  assert.equal(fs.readFileSync(added,'utf8'),'new owner after Off');
+});
+
+test('NR Off rechecks legacy consumers against the released plugin before deleting them', async t => {
+  const root = scratch(t), game = path.join(root,'game');
+  const exePath = writePe(path.join(game,'Game.exe'),{text:'D3D12CreateDevice'});
+  const apply = require('../src/core/apply');
+  const manifest = apply.beginManifest(game,exePath,'dxgi'), name = 'renodx-dlss5.addon64';
+  const target = path.join(game,name);
+  manifest.added.push(name);
+  await apply.saveActiveManifest(game,manifest);
+  const off = () => models.applyNeuralModelSelection(game,{mode:'off',exePath,payloadDir:path.join(root,'empty')});
+  fs.writeFileSync(target,'third-party update');
+  await assert.rejects(off(),/其他工具更改/);
+  assert.equal(fs.readFileSync(target,'utf8'),'third-party update');
+  fs.copyFileSync(path.join(payloadDir,name),target);
+  await off();
+  assert.equal(fs.existsSync(target),false);
+});
+
 test('a version-specific import rejects a different NR fingerprint before publishing any files', t => {
   const dir = scratch(t), user = path.join(dir, 'profile');
   const file = writeNr(path.join(dir, 'extracted', 'nvngx_dlssnr.dll'), '310.8.0.0');
@@ -72,6 +291,43 @@ test('a version-specific import rejects a different NR fingerprint before publis
   assert.equal(fs.existsSync(user), false);
   const imported = models.importNeuralModel(file, user);
   assert.equal(imported.id, models.inspectNeuralModelBinary(file).modelId);
+});
+
+test('an explicit game-only model can be reapplied offline and its original copy remains unowned', async t => {
+  const root=scratch(t), game=path.join(root,'Game'), deep=path.join(game,'Engine','Plugins');
+  const exePath=writePe(path.join(game,'Game.exe'),{text:'D3D12CreateDevice'});
+  const source=writeNr(path.join(deep,'nvngx_dlssnr.dll'));
+  const info=models.inspectNeuralModelBinary(source), bytes=fs.readFileSync(source);
+  const payload=path.join(root,'payload'), userDataDir=path.join(root,'profile');
+  for (const folder of [game,deep,path.join(payload,'streamline')])
+    writePe(path.join(folder,'nvngx_dlss.dll'),{version:'3.8.0.0',text:'nvngx_dlss.pdb'});
+  const options={mode:'latest_compatible',modelId:'custom-'+info.sha256.slice(0,8),exePath,
+    gpuName:'NVIDIA RTX 4070',payloadDir:payload,userDataDir};
+  const installed=path.join(game,'nvngx_dlssnr.dll');
+  assert.equal(models.listNeuralModels(options).some(model=>model.sha256===info.sha256),false);
+  await assert.rejects(models.applyNeuralModelSelection(game,{...options,expectedSha256:'0'.repeat(64)}),{code:'errModelNotOnDisk'});
+  assert.equal(fs.existsSync(installed),false);
+  for (let pass=0;pass<2;pass++) {
+    await models.applyNeuralModelSelection(game,options);
+    assert.deepEqual(fs.readFileSync(installed),bytes);
+    const manifest=require('../src/core/backend-manager').readManifest(game);
+    assert.equal(manifest.neuralRendering.sha256,info.sha256);
+    assert.ok(!manifest.replaced.some(row=>path.resolve(game,row.rel)===source));
+  }
+  await require('../src/core/apply').restore(game);
+  assert.equal(fs.existsSync(installed),false);
+  assert.deepEqual(fs.readFileSync(source),bytes);
+  await models.applyNeuralModelSelection(game,{...options,mode:'off',rememberNeuralModelOnly:true});
+  assert.equal((await models.inspectGameNeuralStatus(game,options)).rememberedModelId,info.modelId);
+
+  const apply=require('../src/core/apply'), copy=apply.copyTracked;
+  t.mock.method(apply,'copyTracked',async (manifest,dir,src,dest,meta)=>{
+    if (src===source && dest===installed) fs.appendFileSync(source,'game updated the model during this copy');
+    return copy(manifest,dir,src,dest,meta);
+  });
+  await assert.rejects(models.applyNeuralModelSelection(game,options),{code:'errInvalidNeuralModel'});
+  assert.equal(fs.existsSync(installed),false);
+  assert.deepEqual(fs.readFileSync(source),Buffer.concat([bytes,Buffer.from('game updated the model during this copy')]));
 });
 
 test('the component selection resolves catalog aliases by identity and leaves other components in the plan', () => {
@@ -87,6 +343,39 @@ test('the component selection resolves catalog aliases by identity and leaves ot
     assert.equal(request.config.neuralModelSha256,file.sha256);
   }
   assert.throws(()=>deploy.resolveManagedSelection(library,selected,{kind:'enhanced',config:{neuralMode:'legacy'}}),/不同/);
+  const replaced = deploy.resolveManagedSelection(library,selected,{kind:'enhanced',config:{
+    neuralMode:'latest_compatible', neuralModelId:'310.9.16', replaceComponentModel:true}});
+  assert.deepEqual(replaced.selection,{'dlss-sr':'saved-sr'});
+  assert.equal(replaced.clearComponentModel,'saved-model');
+  assert.equal(replaced.request.config.neuralModelId,'310.9.16');
+  assert.equal(Object.hasOwn(replaced.request.config,'replaceComponentModel'),false);
+  const pin = {'dlss-nr':'saved-model'};
+  const resolve = config => deploy.resolveManagedSelection(library,pin,{kind:'enhanced',config});
+  const replace = {replaceComponentModel:true,expectedComponentModel:'saved-model',neuralModelId:'310.9.16'};
+  const preinstall = {route:'encore',neuralMode:'off',encore:{runtimeFiles:['nr']}};
+  assert.equal(resolve(preinstall).request.config.neuralModelSha256,file.sha256);
+  assert.equal(resolve({...preinstall,...replace}).clearComponentModel,'saved-model');
+  assert.equal(resolve({...preinstall,...replace,encore:{runtimeFiles:[]}}).clearComponentModel,undefined);
+  assert.equal(resolve({...replace,neuralMode:'off'}).clearComponentModel,'saved-model');
+  assert.equal(resolve({...replace,route:'anr',graphics:{neural:true}}).clearComponentModel,'saved-model');
+  assert.equal(resolve({...replace,route:'anr',graphics:{neural:false}}).clearComponentModel,undefined);
+  assert.equal(resolve({...replace,route:'hud'}).clearComponentModel,undefined);
+  assert.deepEqual(deploy.resolveManagedSelection(library,selected,{kind:'enhanced',config:{
+    ...replace,neuralMode:'off',rememberNeuralModelOnly:true}}).selection,{});
+  assert.equal(resolve({...preinstall,...replace,neuralModelId:'310.9.16-oct2026'}).clearComponentModel,undefined);
+  assert.throws(()=>resolve({...preinstall,...replace,expectedComponentModel:'another'}),/已改变/);
+});
+
+test('a mode-only legacy request accepts the pinned Blackwell legacy model', t => {
+  const entry=models.MODEL_DATABASE.find(item=>item.id==='310.8.Lecram');
+  const file={rel:'nvngx_dlssnr.dll',sha256:entry.sha256};
+  const library={package:()=>({component:'dlss-nr',files:[file]}),directory:()=>scratch(t)};
+  t.mock.method(models,'inspectNeuralModelBinary',()=>({valid:true,sha256:entry.sha256,modelId:entry.id,knownModel:entry}));
+  const result=require('../src/core/component-deploy').resolveManagedSelection(library,{'dlss-nr':'legacy-model'},
+    {kind:'enhanced',config:{neuralMode:'legacy'}});
+  assert.equal(result.request.config.neuralModelId,entry.id);
+  assert.equal(result.request.config.neuralModelSha256,entry.sha256);
+  assert.equal(result.clearComponentModel,undefined);
 });
 
 test('graphics preview resolves one model for the executable, nested plugins and manifest', async t => {
@@ -147,6 +436,62 @@ test('graphics preview resolves one model for the executable, nested plugins and
   writeNr(source,'310.8.0.0');
   const replacement=await lib.importPackage({component:'dlss-nr',files:{'nvngx_dlssnr.dll':source}});
   const alt=models.inspectNeuralModelBinary(source);
+  const srFile=writePe(path.join(dir,'sr','nvngx_dlss.dll'),{version:[3,9,0,0],text:'nvngx_dlss.pdb'});
+  const sr=await lib.importPackage({component:'dlss-sr',files:{'nvngx_dlss.dll':srFile}});
+  const event={sender:{send(){}}};
+  const updateSr=token=>handlers.get('library-apply')(event,game,token,{'dlss-sr':sr.id},'patch');
+  const srPlan=await updateSr();
+  assert.ok(srPlan.preview,srPlan.message);
+  assert.equal((await updateSr(srPlan.preview.token)).ok,true);
+  const srRevision=backends.readManifest(game).componentHistory.at(-1);
+  assert.ok(srRevision.files.every(row=>path.basename(row.rel)==='nvngx_dlss.dll'));
+  const change={neuralMode:'latest_compatible',neuralModelId:alt.modelId,replaceComponentModel:true,expectedComponentModel:saved.id};
+  const changePlan=async()=>{const result=await run(change); assert.ok(result.preview,result.message); return result.preview;};
+  const first=await changePlan();
+  assert.ok(first.notices.some(notice=>notice.includes('神经渲染组件版本')));
+  assert.equal(lib.profile(game).selected['dlss-nr'],saved.id);
+  await lib.select(game,{'dlss-sr':sr.id,'dlss-nr':replacement.id});
+  assert.equal((await run(change,first.token)).ok,false);
+  assert.equal(lib.profile(game).selected['dlss-nr'],replacement.id);
+  await lib.select(game,{'dlss-sr':sr.id,'dlss-nr':saved.id});
+  const third=await lib.importPackage({component:'dlss-nr',files:{
+    'nvngx_dlssnr.dll':writeNr(path.join(dir,'third','nvngx_dlssnr.dll'),'310.8.0.0',86)
+  }});
+  const legacyClient={...change};
+  delete legacyClient.expectedComponentModel;
+  const legacyPreview=await run(legacyClient);
+  await lib.select(game,{'dlss-sr':sr.id,'dlss-nr':third.id});
+  assert.equal((await run(legacyClient,legacyPreview.preview.token)).code,'errPreviewExpired');
+  assert.equal(lib.profile(game).selected['dlss-nr'],third.id);
+  await lib.select(game,{'dlss-sr':sr.id,'dlss-nr':saved.id});
+  const lock=enabled=>handlers.get('component-lock')(event,game,enabled);
+  assert.equal((await lock(true)).ok,true);
+  const locked=await changePlan();
+  assert.equal((await run(change,locked.token)).code,'errVersionLocked');
+  assert.equal(lib.profile(game).selected['dlss-nr'],saved.id);
+  assert.equal((await lock(false)).ok,true);
+  const failed=await changePlan(), originalSave=lib.savePresetChoices;
+  const fault=t.mock.method(lib,'savePresetChoices',async function(...args) {
+    await originalSave.apply(this,args);
+    throw Error('cannot commit the model choice');
+  });
+  try { assert.match((await run(change,failed.token)).message,/cannot commit/); }
+  finally { fault.mock.restore(); }
+  assert.equal(new ComponentLibrary(user).profile(game).selected['dlss-nr'],saved.id);
+  for (const base of [game,nested]) assert.equal(models.inspectNeuralModelBinary(path.join(base,'nvngx_dlssnr.dll')).sha256,info.sha256);
+  const retry=await changePlan();
+  assert.equal((await run(change,retry.token)).ok,true);
+  assert.deepEqual(new ComponentLibrary(user).profile(game).selected,{'dlss-sr':sr.id});
+  for (const base of [game,nested]) assert.equal(models.inspectNeuralModelBinary(path.join(base,'nvngx_dlssnr.dll')).sha256,alt.sha256);
+  const undoSr=token=>handlers.get('library-rollback')(event,game,srRevision.id,token);
+  const undoPlan=await undoSr();
+  assert.ok(undoPlan.preview,undoPlan.message);
+  assert.equal((await undoSr(undoPlan.preview.token)).ok,true);
+  assert.deepEqual(lib.profile(game).selected,{});
+  assert.equal(backends.readManifest(game).neuralRendering.sha256,alt.sha256);
+  await lib.select(game,{'dlss-nr':saved.id});
+  const reset=await run(cfg);
+  assert.equal((await run(cfg,reset.preview.token)).ok,true);
   await lib.apply(game,{'dlss-nr':replacement.id});
   const manifest=backends.readManifest(game);
   assert.equal(manifest.neuralRendering.sha256,alt.sha256);
@@ -174,6 +519,15 @@ test('graphics preview resolves one model for the executable, nested plugins and
   assert.equal((await run(off,disable.preview.token)).ok,true);
   assert.equal(backends.readManifest(game).neuralRendering.mode,'off');
   assert.equal(fs.existsSync(path.join(game,'nvngx_dlssnr.dll')),false);
+  assert.equal(lib.profile(game).selected['dlss-nr'],saved.id);
+  const remember={...off,replaceComponentModel:true,expectedComponentModel:saved.id,rememberNeuralModelOnly:true};
+  const rememberPlan=await run(remember);
+  assert.ok(rememberPlan.preview,rememberPlan.message);
+  assert.equal((await run(remember,rememberPlan.preview.token)).ok,true);
+  assert.equal(backends.readManifest(game).neuralRendering.rememberedModelId,alt.modelId);
+  assert.equal(fs.existsSync(path.join(game,'nvngx_dlssnr.dll')),false);
+  assert.deepEqual(lib.profile(game).selected,{});
+  await lib.select(game,{'dlss-nr':saved.id});
 
   // A leftover consumer does not authorize reinstalling or replacing its NR model.
   const modelPath = path.join(game,'nvngx_dlssnr.dll');
@@ -292,6 +646,18 @@ test('game manifest cannot relabel a model file or fabricate an installed SR run
   assert.deepEqual(fs.readFileSync(manifest), before, 'inspection must not migrate files in the game');
 });
 
+test('an unrelated native SR version does not select the baseline runtime stack', async t => {
+  const dir = scratch(t);
+  writePe(path.join(dir, 'Game.exe'), {text:'D3D12CreateDevice'});
+  const sr = path.join(dir,'nvngx_dlss.dll');
+  for (const [version,stack] of [['3.8.0.0',null],['310.9.169.0',null],['310.9.1.0','baseline-310.9.1'],['310.9.16.0','oct2026-310.9.16']]) {
+    writePe(sr,{version,text:'nvngx_dlss.pdb'});
+    const status = await models.inspectGameNeuralStatus(dir,{payloadDir:path.join(dir,'empty')});
+    assert.equal(status.runtimeVersion,version);
+    assert.equal(status.runtimeStack,stack);
+  }
+});
+
 test('32-bit NR diagnostics require both sides of the Feeder bridge and respect each ReShade disable list', async t => {
   const game = scratch(t), host = path.join(game,'host64'), name = 'renodx-dlss5.addon64';
   const feeder = 'dlss5-feed.addon32', bridge = 'dlss5-feed-host64.exe';
@@ -388,4 +754,43 @@ test('automatic presets distinguish detected hardware, borrowed parameters and s
   assert.deepEqual(selectHardwareProfile({...saved, requestedProfile:'rtx40_laptop'}), {id:'rtx40_laptop',source:'selected'});
   assert.deepEqual(selectHardwareProfile({gpu, defaultProfile:'rtx40_desktop'}), {id:'rtx40_desktop',source:'default'});
   assert.equal(estimateVramBudget({hardwareProfile:'rtx50_desktop', resolution:'3840x2160'}).resolution, '1920x1080');
+});
+
+test('resource presets decouple VRAM working-resolution budget from physical GPU architecture', () => {
+  const { resolveResourcePreset, defaultRuntimeStackForGpu } = require('../src/core/hardware-profile');
+  const rtx5060Laptop = { name: 'NVIDIA GeForce RTX 5060 Laptop GPU', vramTotalMB: 8188 };
+  const rtx4080Laptop = { name: 'NVIDIA GeForce RTX 4080 Laptop GPU', vramTotalMB: 12288 };
+  const rtx4060Desktop = { name: 'NVIDIA GeForce RTX 4060', vramTotalMB: 8188 };
+  const rtx3080Ti = { name: 'NVIDIA GeForce RTX 3080 Ti', vramTotalMB: 12288 };
+
+  assert.equal(defaultRuntimeStackForGpu(rtx5060Laptop), 'oct2026-310.9.16');
+  assert.equal(defaultRuntimeStackForGpu(rtx4080Laptop), 'baseline-310.9.1');
+  assert.equal(defaultRuntimeStackForGpu(rtx3080Ti), 'baseline-310.9.1');
+
+  const auto50Laptop = resolveResourcePreset({ gpu: rtx5060Laptop });
+  assert.equal(auto50Laptop.preset, 'auto');
+  assert.equal(auto50Laptop.tier, 'saving');
+  assert.equal(auto50Laptop.scale, 0.75);
+  assert.equal(auto50Laptop.maxWorksets, 4);
+
+  const auto4080Laptop = resolveResourcePreset({ gpu: rtx4080Laptop });
+  assert.equal(auto4080Laptop.preset, 'auto');
+  assert.equal(auto4080Laptop.tier, 'full');
+  assert.equal(auto4080Laptop.scale, 1);
+  assert.equal(auto4080Laptop.maxWorksets, 8);
+
+  const auto4060Desktop = resolveResourcePreset({ gpu: rtx4060Desktop });
+  assert.equal(auto4060Desktop.tier, 'saving');
+
+  const auto3080Ti = resolveResourcePreset({ gpu: rtx3080Ti });
+  assert.equal(auto3080Ti.tier, 'full');
+
+  const forcedFull = resolveResourcePreset({ requestedPreset: 'full', gpu: rtx4060Desktop });
+  assert.equal(forcedFull.preset, 'full');
+  assert.equal(forcedFull.tier, 'full');
+  assert.equal(forcedFull.scale, 1);
+
+  const legacyOverride = resolveResourcePreset({ manifestProfile: 'rtx40_desktop', gpu: rtx4060Desktop });
+  assert.equal(legacyOverride.preset, 'full');
+  assert.equal(legacyOverride.tier, 'full');
 });

@@ -277,19 +277,27 @@ function collectInstallRegistry(gameDir, exeDir) {
   return [...values.values()];
 }
 
-function checkOwned(info, gameDir) {
+function checkOwned(info, gameDir, userData, manifest) {
   if (!info) return null;
-  if (info.version !== 1 || info.owned !== true || info.key !== namespace(gameDir)) {
+  let owner = gameDir;
+  if (info.key !== namespace(gameDir) && userData && manifest) {
+    const moves = require('./deployment-moves');
+    const prior = moves.registryOwner(moves.readMoves(userData), gameDir, manifest);
+    // A copied or edited game manifest may never claim a different live game's
+    // registry namespace. Only the profile's verified move authorizes the old key.
+    if (prior && !fs.existsSync(prior)) owner = prior;
+  }
+  if (info.version !== 1 || info.owned !== true || info.key !== namespace(owner)) {
     throw Object.assign(fail('兼容注册表归属与游戏目录不匹配'), { code: 'errUnsafeTarget' });
   }
   return info;
 }
 
-async function prepare(gameDir, exeDir, previous, runner = defaultRunner) {
-  checkOwned(previous, gameDir);
+async function prepare(gameDir, exeDir, previous, runner = defaultRunner, userData, manifest) {
+  checkOwned(previous, gameDir, userData, manifest);
   const values = collectInstallRegistry(gameDir, exeDir);
   if (!values.length) return { info: previous || null, commit: null };
-  const info = { version: 1, owned: true, key: namespace(gameDir) };
+  const info = previous || { version: 1, owned: true, key: namespace(gameDir) };
   // A deterministic, app-private namespace keeps games and real vendor keys
   // separate. The manifest is persisted before any external commit.
   const existing = await runner('reg.exe', ['query', info.key, '/reg:32']);
@@ -306,8 +314,8 @@ async function prepare(gameDir, exeDir, previous, runner = defaultRunner) {
   } };
 }
 
-async function detach(info, gameDir, runner = defaultRunner) {
-  if (!checkOwned(info, gameDir)) return;
+async function detach(info, gameDir, runner = defaultRunner, userData, manifest) {
+  if (!checkOwned(info, gameDir, userData, manifest)) return;
   const result = await run(['delete', info.key, '/f', '/reg:32'], runner);
   if (result.code !== 0 && !await registryKeyAbsent(info.key, runner))
     throw fail('兼容注册表清理失败，请重新尝试恢复');

@@ -145,7 +145,7 @@ test('production runtime rows resolve exact evidence through the actual UI wrapp
     ['mfg-universal', ['v1.7.2','v1.7.2']],
     ['xemfg-intel', ['v3.0.2','v1.7.2']],
     ['mfg-optiscaler-170', ['v1.7.0']],
-    ['encore', ['v2.5.0']], ['anr',['FG-V.B20']], ['anr-addon',['FG-V.B20']],
+    ['encore', ['v2.5.1']], ['anr',['FG-V.B20']], ['anr-addon',['FG-V.B20']],
     ['sm86',['0.4.2','sm86-10']], ['sm86-delta',['v4.3.42']],
     ['mfg-renodx', ['1.5.5']],
     ['sl-modern', ['v2.14.16']],

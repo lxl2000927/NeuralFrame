@@ -6,13 +6,16 @@ export function vramEstimateLevel(budget?: VramBudget) {
   return budget.level ?? (budget.usagePercent >= 92 ? "caution" : "safe");
 }
 // These are disk/configuration checks. None establishes successful GPU execution.
+export function diagnosticConflicts(diagnostics: StatusDiagnostics) {
+  return diagnostics.coExecution?.dllConflicts ?? diagnostics.dllConflicts;
+}
 export function diagnosticChecks(diagnostics: StatusDiagnostics): DiagnosticCheck[] {
   const d = diagnostics.coExecution || {};
-  const conflicts = d.dllConflicts ?? diagnostics.dllConflicts;
+  const conflicts = diagnosticConflicts(diagnostics);
   const level = vramEstimateLevel(d.vramBudget);
   return [
     { title: "模块 DLL 冲突检查", state: !conflicts ? "unknown" : conflicts.length ? "warn" : "pass",
-      message: !conflicts ? "尚无检查数据" : conflicts.length ? "发现冲突，请展开下方详情。" : "无 DLL 命名或 Hook 冲突" },
+      message: !conflicts ? "尚无检查数据" : conflicts.length ? "请查看「冲突与错误详情」。" : "无 DLL 命名或 Hook 冲突" },
     { title: "Streamline / NGX 注入链协同", state: !d.slChainCheck ? "unknown" : d.slChainCheck.ok ? "pass" : "warn",
       message: d.slChainCheck?.message || "尚无检查数据" },
     { title: "运动矢量与补帧质量保护", state: !d.motionVectorCheck ? "unknown" : !d.bothActive ? "idle" : d.motionVectorCheck.configurationSupported === false ? "unknown" : d.motionVectorCheck.mitigationActive ? "pass" : "warn",

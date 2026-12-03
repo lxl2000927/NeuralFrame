@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getBridge } from "./bridge";
+import { gamePathKey } from "./domain";
 import { locale, t } from "./i18n";
 
 const labels: Record<string, string> = {
@@ -60,11 +61,11 @@ export function useJobLog(gameDir?: string) {
   const [entries, setEntries] = useState<JobEntry[]>([]);
   const sequence = useRef(0);
   const language = locale();
-  const target = gameDir?.toLowerCase();
+  const target = gameDir && gamePathKey(gameDir);
   useEffect(
     () =>
       getBridge().onJob((event) => {
-        if (target && event.dir?.toLowerCase() !== target) return;
+        if (target && (!event.dir || gamePathKey(event.dir) !== target)) return;
         const value = event.params ?? event.data;
         const entry = { id: ++sequence.current, time: Date.now(), code: event.code, value };
         setEntries((previous) => [...previous.slice(1 - JOB_LOG_LIMIT), entry]);

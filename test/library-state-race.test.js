@@ -55,6 +55,41 @@ test('concurrent scans both survive in the saved library', async (t) => {
   assert.deepEqual(dirs, [fast, slow], 'both scan results must be in the file');
 });
 
+test('cold scan batches persist once per chunk, preserve newer writes and discard pre-reset results', async t => {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'nf-card-batch-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const main=path.resolve(__dirname,'../main.js'), realRequire=createRequire(main), handlers=new Map();
+  const electron={app:{setAppUserModelId(){},whenReady:()=>({then(){}}),on(){},getPath:()=>root},ipcMain:{handle:(key,fn)=>handlers.set(key,fn)}};
+  let wait, writes=0;
+  const file=path.join(root,'library.json');
+  const rename=fs.renameSync;
+  t.mock.method(fs,'renameSync',(from,to)=>{if(to===file)writes++;return rename(from,to);});
+  const inspection={run:async(_task,dir)=>{
+    await wait;
+    return {chosen:{path:path.join(dir,'game.exe'),rel:'game.exe',api:'dxgi',apiLabel:'DirectX 12',bitness:64},dlssFiles:[],reshade:{}};
+  }};
+  const ctx=vm.createContext({require:name=>name==='electron'?electron:realRequire(name),
+    inspection,__dirname:path.dirname(main),process,Buffer,console,setTimeout,clearTimeout});
+  vm.runInContext(fs.readFileSync(main,'utf8'),ctx,{filename:main});
+  vm.runInContext('gameInspection=inspection',ctx);
+  const dirs=Array.from({length:500},(_,i)=>path.join(root,'game'+i));
+  for(let i=0;i<dirs.length;i+=16)await handlers.get('scan-cards')({},dirs.slice(i,i+16));
+  assert.equal(writes,32);
+  const state=()=>JSON.parse(fs.readFileSync(file,'utf8'));
+  assert.equal(Object.keys(state().scans).length,500);
+  let finish;wait=new Promise(resolve=>{finish=resolve;});
+  const batch=handlers.get('scan-cards')({},[dirs[0],dirs[1]]);
+  await handlers.get('set-lang')({},'en');
+  vm.runInContext('loadState().scans[keyFor('+JSON.stringify(dirs[0])+')]={manual:true}',ctx);
+  finish();await batch;
+  assert.equal(state().lang,'en');
+  assert.ok(Object.values(state().scans).some(row=>row.manual));
+  wait=new Promise(resolve=>{finish=resolve;});
+  const stale=handlers.get('scan-cards')({},[dirs[0]]);
+  handlers.get('reset')();finish();await stale;
+  assert.equal(fs.existsSync(file),false);
+});
+
 test('a setting saved while a scan is in flight is not rolled back by it', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'swapper-state-setting-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

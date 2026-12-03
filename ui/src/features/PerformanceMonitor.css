@@ -3,7 +3,7 @@
   margin: 0 0 18px;
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: var(--radius-lg);
 }
 .monitor-heading {display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--border)}
 .monitor-heading > svg {color:var(--accent-text)}
@@ -45,9 +45,12 @@
 .monitor-export {border-top:1px solid var(--border);padding:0 18px}
 .monitor-export summary {display:flex;align-items:center;gap:7px;cursor:pointer;width:fit-content;padding:10px 0;font-size:12px;color:var(--muted);list-style:none}
 .monitor-export summary::-webkit-details-marker {display:none}
+.monitor-export summary svg:last-child {transition:transform var(--dur,180ms) var(--ease)}
 .monitor-export[open] summary svg:last-child {transform:rotate(180deg)}
 .monitor-files {display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:0 0 14px}
 .monitor-files small {color:var(--muted)}
+.monitor-files small[data-tone="ok"] {color:var(--accent-text)}
+.monitor-files small[data-tone="error"] {color:var(--danger-text)}
 @container monitor (max-width:540px) {
   .monitor-target,.monitor-editor {grid-template-columns:minmax(0,1fr);gap:12px}
   .monitor-screen {min-height:128px}

@@ -17,6 +17,118 @@ function fixture(t, renderer='D3D12CreateDevice') {
     payloadDir:payload.root,gpuName:'NVIDIA GeForce RTX 4070 Laptop GPU',encoreSettings:{...config.DEFAULTS,mfgMode:'x3'}};
   return {root,gameDir,exePath,options,reviews:new ComponentReview(path.join(root,'profile'))};
 }
+test('Cyberpunk reserves virtual mod proxy names before Encore previews or writes them',async t=>{
+  const f=fixture(t);
+  const exe=path.join(f.gameDir,'Cyberpunk2077.exe');
+  fs.renameSync(f.exePath, exe);
+  const options={...f.options,exePath:exe};
+  const work=async()=>({ok:true,manifest:await backends.install(options)});
+  const request={kind:'enhanced'};
+  const {preview}=await f.reviews.run(f.gameDir,request,work);
+  assert.ok(preview.notices.some(note=>note.includes('Cyber Engine Tweaks')));
+  assert.ok(preview.rows.some(row=>row.rel==='dinput8.dll' && row.action==='add'));
+  assert.ok((await f.reviews.run(f.gameDir,request,work,preview.token)).ok);
+  assert.ok(!fs.existsSync(path.join(f.gameDir,'version.dll')));
+  assert.equal(backends.readManifest(f.gameDir).encore.proxy,'dinput8.dll');
+  const fixed=async()=>{await require('../src/core/preview-fs').fs.promises.writeFile(path.join(f.gameDir,'winmm.dll'),'test');return {ok:true};};
+  const blocked=await f.reviews.run(f.gameDir,request,fixed);
+  assert.ok(blocked.preview.conflicts.some(note=>note.includes('RED4ext')));
+  await assert.rejects(f.reviews.run(f.gameDir,request,fixed,blocked.preview.token),/RED4ext/);
+});
+test('Encore presets deploy only their selected runtimes, retain identical originals and remove only owned files',async t=>{
+  const f=fixture(t), settings={...config.DEFAULTS,runtimeFiles:['sr']};
+  const source=encore.sourceFile(payload.root,'sr-modern','nvngx_dlss.dll');
+  const sr=path.join(f.gameDir,'nvngx_dlss.dll'),fg=path.join(f.gameDir,'nvngx_dlssg.dll');
+  fs.copyFileSync(source.source,sr);
+  async function applySelection(runtimeFiles) {
+    const encoreSettings={...settings,runtimeFiles}, request={kind:'enhanced',config:{route:'encore',encore:encoreSettings}};
+    const work=async()=>({ok:true,manifest:await backends.install({...f.options,encoreSettings})});
+    const {preview}=await f.reviews.run(f.gameDir,request,work);
+    await f.reviews.run(f.gameDir,request,work,preview.token);
+    return preview.rows;
+  }
+  const first=await applySelection(['sr']);
+  assert.equal(first.find(row=>row.rel==='nvngx_dlss.dll').purpose,'reuse');
+  assert.equal(first.find(row=>row.rel==='version.dll').purpose,'required');
+  assert.equal(backends.readManifest(f.gameDir).added.includes('nvngx_dlss.dll'),false);
+  assert.equal(fs.existsSync(fg),false);
+  const second=await applySelection(['fg','sr']);
+  assert.equal(second.find(row=>row.rel==='nvngx_dlssg.dll').purpose,'optional');
+  const patchOnly=await applySelection([]);
+  assert.equal(patchOnly.find(row=>row.rel==='nvngx_dlssg.dll').action,'remove');
+  assert.equal(fs.existsSync(fg),false);
+  assert.deepEqual(encore.inspect(f.gameDir,await scanGame(f.gameDir),backends.readManifest(f.gameDir)).settings.runtimeFiles,[]);
+  await backends.restore(f.gameDir);
+  assert.equal(hash(fs.readFileSync(sr)),source.sha256);
+});
+
+test('Encore preinstalls the pinned NR model with rendering off and clears only a reviewed replacement', async t=>{
+  const f=fixture(t), user=path.join(f.root,'profile');
+  const {ComponentLibrary}=require('../src/core/component-library');
+  const lib=new ComponentLibrary(user), models=require('../src/core/neural-models');
+  const guards=require('../src/core/install-guards');
+  t.mock.method(guards,'queryNvidiaSmi',async()=> 'NVIDIA GeForce RTX 4070, 600.10, 8192, 0, 8192, 100, 120');
+  await require('../src/core/combined-manager').detectHardwareEnvironment(true);
+  const model=async version=>{
+    const file=require('./fixtures/pe').writeNr(path.join(f.root,version,'nvngx_dlssnr.dll'),version);
+    const pkg=await lib.importPackage({component:'dlss-nr',files:{'nvngx_dlssnr.dll':file}});
+    return {pkg,info:models.inspectNeuralModelBinary(file)};
+  };
+  const first=await model('310.8.0.0'), second=await model('310.9.16.0');
+  await lib.select(f.gameDir,{'dlss-nr':first.pkg.id});
+  const main=path.resolve(__dirname,'../main.js'), realRequire=require('node:module').createRequire(main);
+  const handlers=new Map(), vm=require('node:vm');
+  const electron={app:{setAppUserModelId(){},whenReady:()=>({then(){}}),on(){},getPath:()=>user},
+    ipcMain:{handle:(name,handler)=>handlers.set(name,handler)}};
+  const ctx=vm.createContext({require:name=>name==='electron'?electron:realRequire(name),__dirname:path.dirname(main),
+    process,Buffer,console,lib,review:f.reviews,fixturePayload:payload.root});
+  vm.runInContext(fs.readFileSync(main,'utf8'),ctx,{filename:main});
+  vm.runInContext('unifiedComponents=lib;componentReview=review;resolvePayloadRoot=()=>fixturePayload;requireRuntime=async()=>{}',ctx);
+  const apply=(config,token)=>handlers.get('enhanced-apply')({sender:{send(){}}},f.gameDir,config,token);
+  const preinstall={route:'encore',exePath:f.exePath,neuralMode:'off',mfgMode:'off',encore:{runtimeFiles:['nr']}};
+  async function confirmed(config,hash) {
+    const plan=await apply(config);
+    assert.ok(plan.preview,plan.message);
+    assert.equal(plan.preview.rows.find(row=>row.rel==='nvngx_dlssnr.dll').after.sha256,hash);
+    assert.equal((await apply(config,plan.preview.token)).ok,true);
+    assert.equal(models.inspectNeuralModelBinary(path.join(f.gameDir,'nvngx_dlssnr.dll')).sha256,hash);
+  }
+  await confirmed(preinstall,first.info.sha256);
+  assert.equal(lib.profile(f.gameDir).selected['dlss-nr'],first.pkg.id);
+  // A partial reapply inherits the runtime selection of the installed route.
+  const replace={neuralModelId:second.info.modelId,replaceComponentModel:true,expectedComponentModel:first.pkg.id};
+  await confirmed(replace,second.info.sha256);
+  assert.deepEqual(lib.profile(f.gameDir).selected,{});
+  assert.equal(backends.readManifest(f.gameDir).neuralRendering.mode,'off');
+  fs.renameSync(lib.directory(second.pkg),path.join(f.root,'detached-model-cache'));
+  await confirmed({...preinstall,neuralModelId:second.info.modelId},second.info.sha256);
+  assert.equal(backends.readManifest(f.gameDir).encore.files['nvngx_dlssnr.dll'],second.info.sha256);
+});
+
+test('offline Encore reuses the verified game SR and checks it again at confirmation',async t=>{
+  const f=fixture(t), payloadDir=path.join(f.root,'engine-only');
+  fs.cpSync(path.join(payload.root,'enhanced/encore'),path.join(payloadDir,'enhanced/encore'),{recursive:true});
+  const sr=path.join(f.gameDir,'nvngx_dlss.dll');
+  fs.copyFileSync(encore.sourceFile(payload.root,'sr-modern','nvngx_dlss.dll').source,sr);
+  const encoreSettings={...config.DEFAULTS,runtimeFiles:['sr']};
+  const req={kind:'install',route:'encore',config:{encore:encoreSettings}};
+  const work=async()=>({ok:true,manifest:await backends.install({...f.options,payloadDir,encoreSettings})});
+  const packs=()=>require('../src/core/runtime-payload').requiredPacks({...req,reuseSr:!!encore.existingSr(f.gameDir,f.exePath)});
+  assert.deepEqual(packs(),['encore']);
+  const {preview}=await f.reviews.run(f.gameDir,req,work);
+  assert.equal(preview.rows.find(row=>row.rel==='nvngx_dlss.dll').purpose,'reuse');
+  fs.writeFileSync(sr,'changed after preview');
+  assert.ok(packs().includes('sr-modern'));
+  await assert.rejects(f.reviews.run(f.gameDir,req,work,preview.token));
+  assert.equal(fs.readFileSync(sr,'utf8'),'changed after preview');
+  assert.equal(fs.existsSync(path.join(f.gameDir,'version.dll')),false);
+  fs.copyFileSync(encore.sourceFile(payload.root,'sr-modern','nvngx_dlss.dll').source,sr);
+  const retry=await f.reviews.run(f.gameDir,req,work);
+  await f.reviews.run(f.gameDir,req,work,retry.preview.token);
+  await backends.restore(f.gameDir);
+  assert.ok(encore.existingSr(f.gameDir,f.exePath));
+});
+
 test('the verified 2.5 spatial-only installation works without DLSS, NR or FG runtime files',async t=>{
   const f=fixture(t),payloadDir=path.join(f.root,'spatial-only-payload');
   fs.cpSync(path.join(payload.root,'enhanced/encore'),path.join(payloadDir,'enhanced/encore'),{recursive:true});
@@ -27,7 +139,7 @@ test('the verified 2.5 spatial-only installation works without DLSS, NR or FG ru
   assert.equal(fs.existsSync(path.join(f.gameDir,'version.dll')),false);
   assert.equal((await f.reviews.run(f.gameDir,request,work,preview.preview.token)).ok,true);
   const scan=await scanGame(f.gameDir),actual=encore.inspect(f.gameDir,scan,backends.readManifest(f.gameDir));
-  assert.equal(actual.engine.version,'2.5.0');assert.equal(actual.engine.verified,true);
+  assert.equal(actual.engine.version,'2.5.1');assert.equal(actual.engine.verified,true);
   assert.equal(actual.settings.upscaling,'mwsr');assert.equal(actual.settings.spatialSharpness,48);assert.equal(actual.settings.spatialAa,'fxaa');
   assert.equal(hash(fs.readFileSync(path.join(f.gameDir,'RTX-Encore-NOTICES.md'))),'57ce4dda7399aa824025afa6eee08a13dd77151ef11680728764a38a207758c1');
   for(const unwanted of ['nvngx_dlssg.dll','sl.interposer.dll','nvngx_dlssnr.dll','nvngx_dlss.dll'])

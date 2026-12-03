@@ -153,6 +153,26 @@ test('a package that is not a junction is still listed, named from its package',
   assert.equal(games[0].name, 'Dave The Diver', 'the package name read as words');
 });
 
+test('Xbox search aliases use the root StoreId and keep package identity separate', t => {
+  const drive = tempRoot(t);
+  library.setRegistryRunner(() => '');
+  const dir = installGame(path.join(drive,'XboxGames'),'Crown Trick','Crown Trick','Example.Game');
+  fs.writeFileSync(path.join(drive,'.GamingRoot'),gamingRootMarker('XboxGames'));
+  const file = path.join(dir,'Content','MicrosoftGame.config');
+  const source = fs.readFileSync(file,'utf8');
+  const extra = '<!-- <StoreId>000000000000</StoreId> --><Related><StoreId>C3KN7PZXPP2M</StoreId></Related>';
+  const {searchAliases} = require('../src/core/game-search-aliases');
+  const read = tags => {
+    fs.writeFileSync(file,source.replace('</Game>',extra+tags+'</Game>'));
+    return library.xbox({drives:[drive]})[0];
+  };
+  assert.deepEqual(searchAliases(read('')),[]);
+  const game = read('<StoreId>9NGCpxqg3nlz</StoreId>');
+  assert.equal(game.storeId,'example.game');
+  assert.ok(searchAliases(game).includes('不思议的皇冠'));
+  assert.deepEqual(searchAliases(read('<StoreId>9ngcpxqg3nlz</StoreId><StoreId>C3KN7PZXPP2M</StoreId>')),[]);
+});
+
 test('no Xbox install means no games and no error', (t) => {
   const drive = tempRoot(t);
   library.setRegistryRunner(() => { throw new Error('ERROR: The system was unable to find the specified registry key or value.'); });

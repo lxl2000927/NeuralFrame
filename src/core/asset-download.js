@@ -187,7 +187,7 @@ async function downloadAssetCore({ url, size, sha256 }, { cacheRoot, destination
     await fs.promises.rm(destination, { force: true }).catch(() => {});
     const message = '组件下载 SHA-256 不匹配，请重试。';
     if (reusedRanges) throw new ResumedChecksumMismatch(message);
-    throw Error(message);
+    throw Object.assign(Error(message), {code:'componentChecksum'});
   }
   signal.throwIfAborted();
 }
@@ -238,10 +238,13 @@ async function sweepPartials(cacheRoot, { olderThanMs = 24 * 60 * 60 * 1000, kee
     if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name)) continue;
     if (retained.has(entry.name)) continue;
     const dir = path.join(root, entry.name);
-    let stamp;
-    try { stamp = (await fs.promises.stat(dir)).mtimeMs; } catch { continue; }
-    if (stamp > cutoff) continue;
     try {
+      if ((await fs.promises.stat(dir)).mtimeMs > cutoff) continue;
+      // Resuming an existing segment updates its mtime without touching the directory.
+      const segments = await fs.promises.readdir(dir, { withFileTypes: true });
+      if (!segments.every(segment => segment.isFile() && /^\d+-\d+\.part$/.test(segment.name))) continue;
+      const stats = await Promise.all(segments.map(segment => fs.promises.stat(path.join(dir, segment.name))));
+      if (stats.some(stat => stat.mtimeMs > cutoff)) continue;
       await fs.promises.rm(dir, { recursive: true, force: true });
       removed.push(entry.name);
     } catch { /* A busy file is retried on the next sweep. */ }

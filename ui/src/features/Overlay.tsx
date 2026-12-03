@@ -7,20 +7,23 @@ import {
   type CSSProperties,
 } from "react";
 import {
+  ArrowRight,
   Check,
+  ChevronRight,
   Code2,
   Keyboard,
-  MoreHorizontal,
   Plus,
   Trash2,
 } from "lucide-react";
 import { getBridge } from "../bridge";
 import { useWindowReturn } from "../useWindowReturn";
-import { Loading, Modal } from "../components";
-import { errorText } from "../domain";
+import { Loading, Modal, Switch } from "../components";
+import { ActionMenu } from "./GraphicsActions";
+import { errorText, gameContainingDirectory } from "../domain";
 import { t, useLanguage } from "../i18n";
 import { keyFromEvent, keyLabel } from "../overlay-hotkey";
 import type {
+  MessageFn,
   OverlayPrefs,
   OverlayLibrary,
   OverlayBridgeState,
@@ -102,11 +105,13 @@ export function Overlay({
   message,
   active = true,
   refreshToken = 0,
+  onOpenGame,
   monitor,
 }: {
-  message: (s: string) => void;
+  message: MessageFn;
   active?: boolean;
   refreshToken?: number;
+  onOpenGame?: (dir: string) => void;
   monitor: MonitorControls;
 }) {
   const [prefs, setPrefs] = useState<OverlayPrefs | null>(null);
@@ -232,12 +237,12 @@ export function Overlay({
         current && sameAppearance(current, result.value) ? null : current,
       );
       setPrefsError("");
-      message(t("叠加层设置已保存。"));
+      message(t("叠加层设置已保存。"), "ok");
       return true;
     } catch (e) {
       const text = errorText(e);
       setDialogError(text);
-      message(text);
+      message(text, "error");
       return false;
     } finally {
       locked.current = false;
@@ -256,12 +261,12 @@ export function Overlay({
       if (!result.ok) throw Error(result.error);
       // null is the native dialog's cancelled result, never an installation.
       if (result.value !== null && success) {
-        message(t(success));
+        message(t(success), "ok");
         await readLibrary();
         refreshBridge.current();
       }
     } catch (e) {
-      message(errorText(e));
+      message(errorText(e), "error");
     } finally {
       locked.current = false;
       setBusy(false);
@@ -322,10 +327,7 @@ export function Overlay({
     <div className="page-scroll overlay-page">
       <div className="overlay-intro">
         <p>{t("管理 NeuralFrame 游戏内面板的外观、快捷键与插件安装。")}</p>
-        <details className="overlay-more">
-          <summary aria-label={t("更多叠加层操作")}>
-            <MoreHorizontal size={18} />
-          </summary>
+        <ActionMenu label="更多叠加层操作">
           <button
             disabled={busy}
             onClick={() => void action(() => getBridge().overlaySource())}
@@ -333,7 +335,7 @@ export function Overlay({
             <Code2 size={14} />
             {t("开发者文件")}
           </button>
-        </details>
+        </ActionMenu>
       </div>
       <PerformanceMonitor {...monitor} active={active} refreshToken={refreshToken}/>
       <div className="overlay-health" role="group" aria-label={t("面板状态")}>
@@ -512,11 +514,10 @@ export function Overlay({
             </button>
           </div>
           <label className="check-label overlay-install-toggle">
-            <input
-              type="checkbox"
+            <Switch
               checked={prefs?.enabled ?? false}
               disabled={!prefs || busy}
-              onChange={(e) => void save({ enabled: e.target.checked })}
+              onChange={(checked) => void save({ enabled: checked })}
             />
             {t("随支持的安装路线添加内置面板")}
           </label>
@@ -591,6 +592,7 @@ export function Overlay({
               open={customEntries.length > 0}
             >
               <summary>
+                <ChevronRight size={14} aria-hidden="true" />
                 {t("自定义面板插件")}
                 <small>{customEntries.length}</small>
               </summary>
@@ -649,34 +651,49 @@ export function Overlay({
               open={library.installations.length > 0}
             >
               <summary>
+                <ChevronRight size={14} aria-hidden="true" />
                 {t("已有安装记录")}
                 <small>{library.installations.length}</small>
               </summary>
               {library.installations.length ? (
-                library.installations.map((entry) => (
-                  <article className="overlay-entry" key={entry.id}>
-                    <div>
-                      <strong>
-                        {entry.overlayId === "builtin"
-                          ? t("内置 F8 面板插件")
-                          : entry.name}
-                      </strong>
-                      <p className="path">{entry.directory}</p>
-                      <small>{t("安装记录不代表游戏当前已加载面板。")}</small>
-                    </div>
-                    <button
-                      disabled={busy}
-                      onClick={() =>
-                        void action(
-                          () => getBridge().overlayUninstall(entry.id),
-                          "已移除",
-                        )
-                      }
-                    >
-                      {t("仅移除叠加层")}
-                    </button>
-                  </article>
-                ))
+                library.installations.map((entry) => {
+                  const matchedGame = gameContainingDirectory(monitor.games, entry.directory);
+                  return (
+                    <article className="overlay-entry" key={entry.id}>
+                      <div>
+                        <strong>
+                          {entry.overlayId === "builtin"
+                            ? t("内置 F8 面板插件")
+                            : entry.name}
+                        </strong>
+                        <p className="path">{entry.directory}</p>
+                        <small>{t("安装记录不代表游戏当前已加载面板。")}</small>
+                      </div>
+                      <div className="inline-actions">
+                        {matchedGame && onOpenGame && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenGame(matchedGame.dir)}
+                          >
+                            <ArrowRight size={14} />
+                            {t("前往游戏配置")}
+                          </button>
+                        )}
+                        <button
+                          disabled={busy}
+                          onClick={() =>
+                            void action(
+                              () => getBridge().overlayUninstall(entry.id),
+                              "已移除",
+                            )
+                          }
+                        >
+                          {t("仅移除叠加层")}
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })
               ) : (
                 <p className="muted overlay-empty-note">
                   {t("暂无面板安装记录。")}

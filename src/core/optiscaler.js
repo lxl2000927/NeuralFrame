@@ -6,8 +6,9 @@ const path = require('path');
 const extractZip = require('extract-zip');
 const pe = require('./pe');
 const ini = require('./feeder-config');
-const { cached, fetchBytes, fetchVerified } = require('./runtime-components');
+const { cached, downloadRuntimeFile, fetchBytes, fetchVerified } = require('./runtime-components');
 const { safePath } = require('./file-journal');
+const distribution = require('./optiscaler-0997.json');
 // More than one pinned build, because upgrading one broke a game and there was
 // no way back: No Man's Sky runs on 0.1.1.5 and crashes on 0.2.0-patch1, and
 // the only cure anybody had was to keep an old copy of the whole app (#238).
@@ -44,6 +45,7 @@ const DIRECT = Object.freeze({
 const RELEASES = Object.freeze([
   Object.freeze({
     version: '0.2.0-patch1',
+    size: 130480693,
     nativeVulkanNr: true,
     host: {size:25863680, sha256:'114a1d18e79d90a011406b9467b4b6dc4d4948487c4b30289311def311174bce'},
     forwarder: {size:114688, sha256:'17cf51d25d142d0be15fcac945cc928c37849a1cb61011cb9c742d72df86647c'},
@@ -56,6 +58,7 @@ const RELEASES = Object.freeze([
   // The pre-SR multipass fork, pinned at the Feeder author's fixed build.
   Object.freeze({
     version: '0.8.92-presr',
+    size: 130482960,
     nativeVulkanNr: true,
     host: {size:26477568, sha256:'696308c0af61800124dcf59fb0cc131372024d275e2cdf8500e5b28dd9e494a7'},
     label: '0.8.92 - pre-SR multipass',
@@ -63,10 +66,18 @@ const RELEASES = Object.freeze([
     sha256: '9605352af2378eeb5ef96aedf69c648b36152eea40a388cb5413ca6a408bf728',
     layout: DIRECT
   }),
+  Object.freeze({
+    version:'0.9.97', label:'0.9.97 · NR / Pre-SR / MFG · 简体中文菜单',
+    url:'https://github.com/pandaligx/RTX-FG-Manager/releases/download/payloads/optiscaler-nr-0.9.97-base-78b7437958e2.zip',
+    sha256:'78b7437958e2493a613da09edfd73b9cff0cd165a78d939975fbf18361ede353',size:175575365,
+    host:distribution.files.find(file=>file.path==='dxgi.dll'), optionalModel:true,
+    layout:{files:[...distribution.files,...distribution.streamline.files],streamline:distribution.streamline}
+  }),
   // What 2.2.1 shipped. Same archive layout, so it satisfies the same
   // validation; kept for the titles the newer build regressed on.
   Object.freeze({
     version: '0.1.1.5-dlssnr',
+    size: 130410246,
     host: {size:25712640, sha256:'365fd117fdcceedc9a75311243c0a3ef06d54252420547947d5782595aa35294'},
     forwarder: {size:108032, sha256:'528591737f2c049d1c88b42aa0a48398e3795d92ee786be3325879c89aa4d3ae'},
     url: 'https://github.com/Dagherbou/OptiScaler_DLSSNR/releases/download/v0.1.1.5-dlssnr/OptiScaler-DLSSNR-v0.1.1.5-dlssnr.zip',
@@ -114,6 +125,8 @@ function hostConfig(exePath, api, receipt) {
     const legacy = receipt.version == null || receipt.version === '';
     const release = RELEASES.find(r => (legacy || r.version === receipt.version) && matches(host,r.host,cached));
     if (!release) return false;
+    if (release.layout.streamline && !release.layout.streamline.files.every(file =>
+      matches(safePath(dir,file.path),file,cached))) return false;
     const forwarder = safePath(dir,FORWARDED.forwarder);
     if (release.forwarder ? !matches(forwarder,release.forwarder,cached) : fs.existsSync(forwarder)) return false;
     const config = configText(safePath(dir,'OptiScaler.ini'),nrConfigKeys);
@@ -173,6 +186,10 @@ function assertNeuralTarget(scan, manifest) {
 function validatePayload(root, release = RELEASE) {
   const layout = release.layout;
   const {matches} = require('./xemfg-optiscaler'), cached = !require('./preview-fs').active();
+  if (layout.files) {
+    if (!layout.files.every(file => matches(safePath(root,file.path),file,cached))) throw fail('errOptiPayload');
+    return;
+  }
   if (!matches(safePath(root,'OptiScaler.dll'),release.host,cached) ||
       (release.forwarder && !matches(safePath(root,layout.forwarder),release.forwarder,cached))) throw fail('errOptiPayload');
   for (const name of LIBRARIES) {
@@ -183,39 +200,104 @@ function validatePayload(root, release = RELEASE) {
     if (!fs.existsSync(file) || !fs.statSync(file).isFile()) throw fail('errOptiPayload');
   }
 }
-async function ensureOptiScaler(cacheRoot, version, signal) {
+// Cache files live outside the simulated game tree. Reuse verification only
+// within this dry run; confirmation receives its own independent simulation.
+const verifiedPreviews = new WeakMap();
+async function verifyCache(base, release, mode) {
+  const state = require('./preview-fs').active();
+  const key = base + '/' + release.sha256;
+  if (state && verifiedPreviews.get(state)?.has(key)) return true;
+  const {Worker} = require('node:worker_threads');
+  const valid = await new Promise((resolve,reject) => {
+    const worker = new Worker(path.join(__dirname,'optiscaler-verify-worker.js'),{workerData:{base,version:release.version,mode}});
+    worker.once('message',result=>result.error ? reject(fail('errOptiPayload',result.error)) : resolve(result.valid));
+    worker.once('error',reject);
+    worker.once('exit',code=>reject(Error('OptiScaler verification worker exited: '+code)));
+  });
+  if (valid && state && mode === 'cache') {
+    if (!verifiedPreviews.has(state)) verifiedPreviews.set(state,new Set());
+    verifiedPreviews.get(state).add(key);
+  }
+  return valid;
+}
+async function ensureOptiScaler(cacheRoot, version, signal, options) {
   const release = releaseFor(version);
   const base = path.join(path.resolve(cacheRoot), 'components', `OptiScaler-${release.version}`);
   const archive = base + '.zip';
   if (require('./preview-fs').active()) {
-    try { if (cached(archive, release.sha256) && require('./cache-proof').valid(base, release.sha256)) { validatePayload(base, release); return base; } } catch {}
+    if (await verifyCache(base,release,'cache')) return base;
     require('./preview-fs').external('需要先准备 OptiScaler 缓存（不会修改游戏）', 'optiscaler:' + release.version);
   }
-  if (!cached(archive, release.sha256)) await fetchVerified(release.url, release.sha256, archive, {signal});
-  // Re-extract verified bytes on every install. The installer below copies an
+  if (!await verifyCache(base,release,'archive')) await downloadRuntimeFile(release, archive, cacheRoot, signal, options);
+  // Rebuild from the verified archive before deployment. Copy an
   // explicit file list, not unknown files that may have appeared in the cache.
   signal?.throwIfAborted();
   await extractZip(archive, { dir: base });
+  if (release.layout.streamline) {
+    const asset = release.layout.streamline, zip = safePath(base,'private-streamline.zip');
+    if (!cached(zip,asset.sha256)) await downloadRuntimeFile(asset,zip,cacheRoot,signal,options);
+    signal?.throwIfAborted();
+    await extractZip(zip,{dir:safePath(base,'OptiScaler/streamline')});
+  }
   // One build publishes its licence beside the archive; the other carries it
   // inside. Either way what reaches the game is verified bytes.
   if (release.licenseUrl) {
     const license = path.join(base, 'OptiScaler-GPL-3.0.txt');
     if (!cached(license, release.licenseHash)) {
       try {
-        await fetchVerified(release.licenseUrl, release.licenseHash, license, {signal, attempts:1});
+        await downloadRuntimeFile({url:release.licenseUrl, sha256:release.licenseHash, size:35149},
+          license, cacheRoot, signal, options);
       } catch (error) {
-        if (error.code !== 'componentNetwork') throw error;
+        signal?.throwIfAborted();
+        if (error.code && error.code !== 'componentNetwork') throw error;
         const api = 'https://api.github.com/repos/Dagherbou/OptiScaler_DLSSNR/contents/LICENSE?ref=393e070';
         await fetchVerified(api, release.licenseHash, license, {signal,
           fetchBytes:(url, abort) => fetchBytes(url, abort, {Accept:'application/vnd.github.raw+json'})});
       }
     }
   }
-  validatePayload(base, release);
-  require('./cache-proof').save(base, release.sha256);
+  await verifyCache(base,release,'prepare');
   return base;
 }
 function hookFor(api) { return api === 'vulkan' ? 'winmm.dll' : 'dxgi.dll'; }
+const sm86Config = distribution.files.find(file => file.path.endsWith('/dlssg_sm86.ini'));
+function sm86ConfigRel(manifest) {
+  return path.join(path.dirname(manifest.game.exe),sm86Config.path);
+}
+function preserveTunedConfig(gameDir, manifest, {checkingArchive = false} = {}) {
+  if (manifest.optiscaler?.version !== '0.9.97') return manifest;
+  const rel = sm86ConfigRel(manifest);
+  if (!manifest.added.includes(rel)) return manifest;
+  // An editable INI alone cannot prove a retired installation is still live,
+  // even if the user has since reset its contents to the distributed defaults.
+  if (!checkingArchive) {
+    const file = safePath(gameDir,rel);
+    if (!fs.existsSync(file) || cached(file,sm86Config.sha256)) return manifest;
+  }
+  return {...manifest, added:manifest.added.filter(item=>item!==rel)};
+}
+function checkForwarder(gameDir, exeDir, manifest, restoring = false) {
+  const file = safePath(gameDir,path.relative(gameDir,path.join(exeDir,FORWARDED.forwarder)));
+  if (!fs.existsSync(file)) return;
+  const rel = path.relative(gameDir,file);
+  const owned = manifest?.added?.includes(rel) || manifest?.replaced?.some(item=>item.rel===rel);
+  if (restoring && !owned) return;
+  const previous = RELEASES.find(build=>build.version===manifest?.optiscaler?.version);
+  if (!owned || !previous?.forwarder || !cached(file,previous.forwarder.sha256))
+    throw fail('errOptiConflict','OptiScaler 配套文件与所选构建不符：'+rel);
+}
+function assertOwnedFiles(gameDir, manifest) {
+  if (manifest.optiscaler)
+    checkForwarder(gameDir,path.dirname(safePath(gameDir,manifest.game.exe)),manifest,true);
+  const files = manifest.optiscaler?.fixedFiles;
+  if (!files) return;
+  const managed = new Set([...manifest.added,...manifest.replaced.map(row=>row.rel)]);
+  for (const [rel,sha256] of Object.entries(files)) {
+    if (!managed.has(rel) || rel === sm86ConfigRel(manifest)) continue;
+    const file = safePath(gameDir,rel);
+    if (fs.existsSync(file) && !cached(file,sha256)) throw fail('errOptiConflict','OptiScaler 配套文件已被修改：'+rel);
+  }
+}
 function configure(text, target) {
   let out = text;
   for (const [section, key, value] of [
@@ -235,6 +317,9 @@ function configure(text, target) {
 }
 function copyPlan(root, api, release = RELEASE) {
   const layout = release.layout;
+  if (layout.files) return layout.files.filter(file=>file.path!=='OptiScaler.ini').map(file=>({
+    from:safePath(root,file.path),to:file.path==='dxgi.dll' ? hookFor(api) : file.path, fingerprint:file
+  }));
   return [
     ['OptiScaler.dll', hookFor(api)],
     ...(layout.forwarder ? [[layout.forwarder, layout.forwarder]] : []),
@@ -244,11 +329,12 @@ function copyPlan(root, api, release = RELEASE) {
     [layout.notes, 'OptiScaler/README-DLSSNR.txt']
   ].map(([from, to]) => ({ from: safePath(root, from), to }));
 }
-function checkConflicts(gameDir, exePath, manifest, api) {
+function checkConflicts(gameDir, exePath, manifest, api, release = RELEASE) {
   // Inspect the baseline too: switching restores it before installing. Never
   // silently clobber another proxy, OptiScaler install or ASI loader.
   const { originalPath } = require('./apply');
   const exeDir = path.dirname(exePath);
+  checkForwarder(gameDir,exeDir,manifest);
   const added = new Set((manifest?.added || []).map(f => f.toLowerCase()));
   const replacements = new Map((manifest?.replaced || []).map(f => [f.rel.toLowerCase(), f]));
   const names = new Set([...fs.readdirSync(exeDir), 'dxgi.dll', 'winmm.dll', 'OptiScaler.ini']);
@@ -272,7 +358,7 @@ function checkConflicts(gameDir, exePath, manifest, api) {
   }
   const pluginDir = path.join(exeDir, 'OptiScaler', 'plugins');
   if (fs.existsSync(pluginDir) && fs.readdirSync(pluginDir).some(f => /\.(dll|asi)$/i.test(f) && !added.has(path.relative(gameDir, path.join(pluginDir, f)).toLowerCase()))) throw fail('errOptiConflict', 'Existing OptiScaler plugins need to be removed with their original installer first.');
-  for (const name of LIBRARIES) {
+  for (const name of release.layout.files ? [] : LIBRARIES) {
     const rel = path.relative(gameDir, path.join(exeDir, 'OptiScaler', name));
     if (!added.has(rel.toLowerCase()) && fs.existsSync(safePath(gameDir, rel))) throw fail('errOptiConflict', `Pre-existing OptiScaler component: ${rel}`);
   }
@@ -298,13 +384,14 @@ async function install(config, log) {
   // Which build this game asked for. #238 gave every game its own choice, and
   // the manifest recorded the default no matter what was installed.
   const release = releaseFor(config.optiVersion);
-  validatePayload(optiRoot, release);
+  await verifyCache(optiRoot,release,'payload');
   const manifest = beginManifest(gameDir, exePath, api);
+  assertOwnedFiles(gameDir,manifest);
   const exeDir = path.dirname(exePath), model = safePath(exeDir,'nvngx_dlssnr.dll');
   const file = safePath(exeDir,'OptiScaler.ini'), prior = config.profile?.[path.relative(gameDir, file)] ?? ini.readText(file);
   const currentEnabled = ini.getIni(prior,'DlssNr','Enabled');
   const neuralOff = currentEnabled == null
-    ? Boolean(prior) || (manifest.route === 'optiscaler' && manifest.neuralRendering?.mode === 'off')
+    ? !!release.optionalModel || Boolean(prior) || (manifest.route === 'optiscaler' && manifest.neuralRendering?.mode === 'off')
     : disabled(currentEnabled);
   const existing = fs.existsSync(model);
   let sourceModel;
@@ -317,19 +404,43 @@ async function install(config, log) {
       if (!validModel(sourceModel)) throw fail('errInvalidNeuralModel','选中的 nvngx_dlssnr.dll 不是有效的 x64 神经渲染模型。');
     }
   }
+  checkForwarder(gameDir,exeDir,manifest);
   manifest.route = 'optiscaler';
   manifest.game.bitness = 64;
   manifest.game.apiLabel = config.apiLabel;
   manifest.optiscaler = { version: release.version, hook: hookFor(api) };
+  if (release.layout.files) manifest.optiscaler.fixedFiles = {};
   if (!release.layout.forwarder) await retireForwarder(manifest, gameDir, exeDir, log);
   for (const item of copyPlan(optiRoot, api, release)) {
-    const rel = await copyTracked(manifest, gameDir, item.from, path.join(exeDir, item.to), { kind: 'optiscaler' });
+    const dest = safePath(exeDir,item.to);
+    if (item.to === sm86Config.path && fs.existsSync(dest)) {
+      if (!fs.statSync(dest).isFile()) throw fail('errOptiConflict',item.to);
+      continue;
+    }
+    if (item.fingerprint && item.to !== sm86Config.path) manifest.optiscaler.fixedFiles[path.relative(gameDir,dest)] = item.fingerprint.sha256;
+    if (item.fingerprint && fs.existsSync(dest) && item.to !== hookFor(api)) {
+      if (require('./xemfg-optiscaler').matches(dest,item.fingerprint,false)) {
+        const owned = manifest.added.includes(path.relative(gameDir,dest)) || manifest.replaced.some(row=>row.rel===path.relative(gameDir,dest));
+        require('./preview-fs').filePurpose(dest,owned ? 'required' : 'reuse');
+        continue;
+      }
+      throw fail('errOptiConflict','OptiScaler 配套文件与所选构建不符：'+item.to);
+    }
+    if (item.fingerprint) require('./preview-fs').filePurpose(dest,'required');
+    const rel = await copyTracked(manifest, gameDir, item.from, dest, { kind: 'optiscaler',fixedSource:!!item.fingerprint });
+    if (item.fingerprint && !require('./preview-fs').active() && !require('./xemfg-optiscaler').matches(dest,item.fingerprint,false)) throw fail('errOptiPayload');
     log({ code: 'added', params: { rel } });
   }
   // Players can have a different valid model for their hardware.
   if (!neuralOff && existing) {
+    if (release.optionalModel) {
+      const rel = path.relative(gameDir,model);
+      const owned = manifest.added.includes(rel) || manifest.replaced.some(row=>row.rel===rel);
+      require('./preview-fs').filePurpose(model,owned ? 'optional' : 'reuse');
+    }
     log({ code: 'neuralModelKept', params: { rel: path.relative(gameDir, model) } });
   } else if (sourceModel) {
+    if (release.optionalModel) require('./preview-fs').filePurpose(model,'optional');
     await copyTracked(manifest, gameDir, sourceModel, model, { kind: 'runtime' });
   }
   const keepAsi = manifest.mfg?.backend === 'mfg-unlocker-asi' && fs.existsSync(path.join(exeDir,'OptiScaler','plugins','MFGUnlocker.asi'));
@@ -337,4 +448,4 @@ async function install(config, log) {
   await saveActiveManifest(gameDir, manifest);
   return manifest;
 }
-module.exports = { RELEASE, RELEASES, releaseFor, LIBRARIES, ensureOptiScaler, validatePayload, configure, copyPlan, hookFor, checkConflicts, installed, assertNeuralTarget, install };
+module.exports = { RELEASE, RELEASES, releaseFor, LIBRARIES, ensureOptiScaler, validatePayload, configure, copyPlan, hookFor, checkConflicts, installed, assertNeuralTarget, assertOwnedFiles, preserveTunedConfig, install };

@@ -6,10 +6,26 @@ const native = require('fs');
 const path = require('path');
 const { AsyncLocalStorage } = require('async_hooks');
 const context = new AsyncLocalStorage();
+const confirmation = new AsyncLocalStorage();
 const key = p => path.resolve(String(p)).toLowerCase();
 const missing = p => Object.assign(new Error(`ENOENT: ${p}`), { code: 'ENOENT', path: p });
 const failure = message => { active()?.blocked.add(message); return Object.assign(new Error(message), { code: 'errPreviewUnsupported' }); };
 function active() { return context.getStore(); }
+function filePurpose(file, purpose) { active()?.purposes.set(path.resolve(file),purpose); }
+// A reviewed install must use the provider that produced its file list.
+function optionalFallback(dependency, available) {
+  const state = active();
+  if (state) {
+    if (!available) state.optionalDependencies.add(dependency);
+    return !available;
+  }
+  const fallbacks = confirmation.getStore();
+  if (!fallbacks) return false;
+  if (fallbacks.includes(dependency)) return true;
+  if (!available) throw Object.assign(new Error('组件缓存已变化，请重新预览。'), {code:'errPreviewChanged'});
+  return false;
+}
+function withReviewedFallbacks(dependencies, work) { return confirmation.run(dependencies, work); }
 function external(message, dependency) {
   if (active()) { active().blocked.add(message); if (dependency) active().dependencies.add(dependency); throw failure(message); }
 }
@@ -113,11 +129,11 @@ const fs = new Proxy({}, { get(_, name) {
   return () => { throw failure(`预览不支持文件操作：${String(name)}`); };
 }});
 async function simulate(work) {
-  const state = { entries: new Map(), touched: new Map(), fds: new Map(), nextFd: -1, blocked: new Set(), dependencies: new Set(), externalSteps: [] };
+  const state = { entries: new Map(), touched: new Map(), purposes:new Map(), notices:new Set(), fds: new Map(), nextFd: -1, blocked: new Set(), dependencies: new Set(), optionalDependencies: new Set(), externalSteps: [] };
   let result, cause;
   try { result = await context.run(state, work); } catch (error) { cause = error; }
   if (state.blocked.size) throw Object.assign(failure([...state.blocked].join('\n')), { dependencies: [...state.dependencies] });
   if (cause) throw cause;
   return { state, result };
 }
-module.exports = { fs, active, external, simulate, bytes, stats, readSource };
+module.exports = { fs, active, filePurpose, external, optionalFallback, withReviewedFallbacks, simulate, bytes, stats, readSource };

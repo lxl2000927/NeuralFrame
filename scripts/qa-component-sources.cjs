@@ -20,7 +20,9 @@ const snapshot={root:'QA',warnings:[],definitions:DEFINITIONS,packages:[],
   const catalog=p.locator('.component-catalog');
   await catalog.getByRole('button',{name:'筛选',exact:true}).click();
   const filter=catalog.getByRole('combobox',{name:'来源筛选'});
-  const options=await filter.locator('option').allTextContents();
+  await filter.click();
+  const options=await p.locator('.select-popup [role="option"]').allTextContents();
+  await p.keyboard.press('Escape');
   assert.ok(!options.includes('lxl2000927/NeuralFrame'));
   for(const [id,source] of [
    ['nr-3108','SmarterGamers/SmarterGamers-DLSS5-Swapper'],['sr-baseline','NVIDIA/DLSS'],
@@ -28,7 +30,7 @@ const snapshot={root:'QA',warnings:[],definitions:DEFINITIONS,packages:[],
    ['renodx-multipass','RankFTW/rhi-repo'],['feeder','jlrouzies-fr/DLSS5-Feeder'],
    ['reshade','crosire/reshade'],['mfg-renodx','mavismmg/MFGAdaUnlock-RenoDx'],
    ['mfg-universal','dashdogy/MFG-Unlocker'],['xemfg-intel','Intel XeSS SDK 3.0.2'],['encore','SilyNoMeta/rtx-encore']]){
-   assert.ok(options.includes(source),source+' filter');await filter.selectOption(source);
+   assert.ok(options.includes(source),source+' filter');await filter.click();await p.getByRole('option',{name:source,exact:true}).click();
    const row=catalog.locator(`[data-version-id="runtime:${id}"]`);
    await expect(row).toBeVisible();await expect(row.locator('.component-source')).toContainText(source);
    await row.locator('.component-status').click();const drawer=p.locator('.component-drawer');
@@ -45,7 +47,7 @@ const snapshot={root:'QA',warnings:[],definitions:DEFINITIONS,packages:[],
    if(output&&id==='renodx-nr')await p.screenshot({path:path.join(output,'upstream-details.png'),animations:'disabled'});
    await p.keyboard.press('Escape');await expect(drawer).toHaveCount(0);
   }
-  await filter.selectOption('all');await catalog.getByRole('button',{name:'筛选',exact:true}).click();
+  await filter.click();await p.locator('.select-popup [role="option"][data-value="all"]').click();await catalog.getByRole('button',{name:'筛选',exact:true}).click();
   assert.ok(!(await catalog.innerText()).includes('lxl2000927/NeuralFrame'));
   await catalog.locator('[data-version-id="runtime:sm86"]').locator('.component-status').click();
   const pipoNote=p.locator('.component-drawer .component-project-evidence');

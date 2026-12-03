@@ -12,7 +12,9 @@ const { RULES } = require('../src/art-cache');
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/YQAAAAASUVORK5CYII=', 'base64');
 const NOW = Date.UTC(2026, 10, 13, 12);
-const keyFor = dir => crypto.createHash('sha1').update(path.resolve(dir).toLowerCase()).digest('hex').slice(0, 16);
+const hashPath = dir => crypto.createHash('sha1').update(dir).digest('hex').slice(0, 16);
+const legacyKey = dir => hashPath(path.resolve(dir).toLowerCase());
+const keyFor = dir => process.platform === 'win32' ? legacyKey(dir) : 'p-' + hashPath(path.resolve(dir));
 function deferred() {
   let resolve, reject;
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
@@ -28,6 +30,21 @@ function saveImage(file, marker = '') {
   fs.writeFileSync(file, Buffer.concat([PNG, Buffer.from(marker)]));
   return file;
 }
+
+test('first discovery persists a move baseline across restart without rewriting unchanged scans', async t => {
+  const f = fixture(t), dest = path.join(f.root,'Moved Game');
+  fs.mkdirSync(f.game);
+  const games = [{dir:f.game,launcher:'Steam',id:123,name:'Game'}];
+  await load(f.root,{}, {games})('library');
+  assert.equal(JSON.parse(fs.readFileSync(f.state,'utf8')).knownGames[keyFor(f.game)].dir,f.game);
+  fs.utimesSync(f.state,new Date(100000),new Date(100000));
+  await load(f.root,{}, {games})('library');
+  assert.equal(fs.statSync(f.state).mtimeMs,100000);
+  fs.renameSync(f.game,dest);
+  const [found] = await load(f.root,{}, {games:[{...games[0],dir:dest}]})('library');
+  assert.equal(found.movedFrom,f.game);
+  assert.equal(JSON.parse(fs.readFileSync(f.state,'utf8')).knownGames[keyFor(dest)].dir,dest);
+});
 function hit(appid = 101) {
   return { appid, coverUrl:`fixture:${appid}:cover`, heroUrl:`fixture:${appid}:hero`, heroFallbackUrl:`fixture:${appid}:header` };
 }
@@ -46,7 +63,7 @@ function load(root, artwork, options = {}) {
   const realRequire = createRequire(main), handlers = new Map();
   const electron = {
     app:{ setAppUserModelId() {}, whenReady:() => ({ then() {} }), on() {}, getPath:() => root },
-    ipcMain:{ handle:(name, callback) => handlers.set(name, callback) }, shell:{}
+    ipcMain:{ handle:(name, callback) => handlers.set(name, callback) }, shell:{}, dialog:options.dialog
   };
   const host = Object.create(process);
   host.on = () => host;
@@ -54,7 +71,8 @@ function load(root, artwork, options = {}) {
     electron,
     './src/steamart':artwork,
     './src/core/game-inspection':{ GameInspection:class {
-      async run(task) {
+      async run(task, dir) {
+        if (task === 'scan' && options.scan) return options.scan(dir);
         assert.equal(task, 'discover');
         return { roots:[], games:options.games || [] };
       }
@@ -76,6 +94,68 @@ function load(root, artwork, options = {}) {
   vm.runInContext(fs.readFileSync(main, 'utf8'), context, { filename:main });
   return (name, ...args) => handlers.get(name)({}, ...args);
 }
+
+test('Linux library keeps case-distinct games and only reuses attributable legacy scans and artwork', async t => {
+  const f = fixture(t), root = fs.realpathSync.native(f.root);
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', {...originalPlatform, value:'linux'});
+  t.after(() => Object.defineProperty(process, 'platform', originalPlatform));
+  const upper = path.join(root, 'Arena'), lower = path.join(root, 'arena'), single = path.join(root, 'Solo');
+  for (const dir of [upper, lower, single]) fs.mkdirSync(dir, {recursive:true});
+  // NTFS may only expose one spelling. Supply the directory entries that a
+  // case-sensitive Linux filesystem returns while exercising the real lookup.
+  if (originalPlatform.value === 'win32') {
+    const read = fs.readdirSync;
+    t.mock.method(fs, 'readdirSync', (dir, ...opts) => {
+      const entries = read(dir, ...opts);
+      if (dir !== root || opts.length) return entries;
+      return [...new Set([...entries, 'Arena', 'arena'])];
+    });
+  }
+  const games = [upper, lower, single].map(dir => ({launcher:'Added by hand', name:path.basename(dir), dir}));
+  const custom = saveImage(path.join(root, 'posters', 'legacy.png'));
+  const legacyArt = pathToFileURL(saveImage(path.join(root, 'art', 'legacy.jpg'))).href;
+  const oldPair = legacyKey(upper), oldSingle = legacyKey(single);
+  const before = {posters:{[oldPair]:custom, [oldSingle]:custom}, scans:{
+    [oldPair]:{dir:upper,rules:12,reason:'original Arena'}, [oldSingle]:{rules:12,reason:'old Solo'}
+  }, art:{[oldPair]:{hero:legacyArt}, [oldSingle]:{hero:legacyArt}}};
+  fs.writeFileSync(f.state, JSON.stringify(before));
+  const options = {games, scan:dir => ({emptyReason:'fresh ' + path.basename(dir), reshade:{installed:false}}),
+    dialog:{showOpenDialog:async () => ({canceled:false,filePaths:[custom]})}};
+  const call = load(root, {}, options);
+  const listed = await call('library');
+  assert.equal(listed.length, 3);
+  assert.equal(new Set(listed.map(g => g.key)).size, 3);
+  const byDir = dir => listed.find(g => g.dir === dir);
+  assert.equal(byDir(upper).cached.reason, 'original Arena');
+  assert.equal(byDir(lower).cached, null);
+  for (const dir of [upper, lower]) {
+    assert.equal(byDir(dir).poster, null);
+    assert.equal(byDir(dir).hero, null);
+  }
+  assert.equal(byDir(single).cached.reason, 'old Solo');
+  assert.equal(fileURLToPath(byDir(single).poster.url), custom);
+  assert.equal(byDir(single).hero, legacyArt);
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.state, 'utf8')), before);
+
+  const covers = [];
+  for (const dir of [upper, lower]) {
+    covers.push(fileURLToPath(await call('set-poster', dir)));
+    assert.equal((await call('scan', dir)).reason, 'fresh ' + path.basename(dir));
+  }
+  assert.notEqual(covers[0], covers[1]);
+  const reopened = await load(root, {}, options)('library');
+  for (const [i, dir] of [upper, lower].entries()) {
+    const game = reopened.find(g => g.dir === dir);
+    assert.equal(fileURLToPath(game.poster.url), covers[i]);
+    assert.equal(game.cached.dir, dir);
+    assert.equal(game.cached.reason, 'fresh ' + path.basename(dir));
+  }
+  const saved = JSON.parse(fs.readFileSync(f.state, 'utf8'));
+  assert.equal(saved.posters[oldPair], custom);
+  assert.deepEqual(saved.scans[oldPair], before.scans[oldPair]);
+  assert.deepEqual(saved.art[oldPair], before.art[oldPair]);
+});
 
 for (const kind of ['cover','tile']) {
   for (const replacementId of [101,202]) {

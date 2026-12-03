@@ -230,3 +230,9 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Offline game search names
+
+The Chinese and English names and store identifiers in `src/core/game-search-names.json`
+come from the [RTX-FG-Manager game-name catalog](https://github.com/pandaligx/RTX-FG-Manager/blob/73820308b2fdc613355a8e8706e6fba631eb3c3f/docs/game-names.md),
+revision 202611300326, based on [Wikidata CC0 data](https://www.wikidata.org/wiki/Wikidata:Data_access).

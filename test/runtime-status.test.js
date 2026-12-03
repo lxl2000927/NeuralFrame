@@ -41,6 +41,21 @@ test('RTXMFG real schema: exact session, sampled output, pending request, errors
   assert.equal(parseMfgStatus(status({...good,applied:true,appliedFrameGenerationOn:false}),proc,now).state,'off');
   assert.equal(parseMfgStatus(status({...good,getStateSeen:false,actualFramesPresented:4}),proc,now).state,'waiting');
 });
+test('RTX 40 with an active 310.6 provider distinguishes the 2x ceiling from a recoverable restart',()=>{
+  const sample={processBirth:proc.processBirth,gpuFamily:1,mode:'fixed',multiplier:4,
+    activeProviderVersionMajor:310,activeProviderVersionMinor:6,activeProviderVersionBuild:0,
+    requestedMultiplierLimited:true,safeMaximumMultiplier:2,restartRequired:true,
+    getStateSeen:true,getStateResult:0,dlssgStatus:0,stateSampleAgeMs:16,actualFramesPresented:2};
+  const read=change=>parseMfgStatus(status({...sample,...change}),proc,now);
+  assert.equal(read({}).state,'limited');
+  assert.match(read({}).detail,/310\.6\.0/);
+  assert.equal(read({}).providerPresentations,2);
+  assert.equal(read({stateSampleAgeMs:60000}).providerPresentations,undefined);
+  for(const change of [{activeProviderVersionMinor:9},{gpuFamily:2},{requestedMultiplierLimited:false},{followGame:true}])
+    assert.equal(read(change).state,'restart');
+  assert.equal(read({getStateResult:1}).state,'error');
+  assert.equal(read({applied:true,appliedFrameGenerationOn:false}).state,'off');
+});
 test('logs must belong to this launch: old file writes cannot revive historical clock lines',()=>{
   const line=new Date(now).toTimeString().slice(0,8)+' [INFO] telemetry nr[evals=5]\n';
   const old={file:'ReShade.log',text:line,head:'old unrelated header',mtime:now,birth:now-86400000,size:Buffer.byteLength(line),offset:0};

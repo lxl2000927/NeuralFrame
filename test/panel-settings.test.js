@@ -169,6 +169,9 @@ test('default combined reset clears real temporary downloads and preserves recov
   const partial = path.join(profile, 'component-library-v1', 'partial-downloads', 'archive.part');
   fs.mkdirSync(path.dirname(partial), {recursive:true});
   fs.writeFileSync(partial, 'temporary');
+  const bridge = path.join(profile, 'components', 'dgVoodoo2-2.87.5.zip');
+  fs.mkdirSync(path.dirname(bridge), {recursive:true});
+  fs.writeFileSync(bridge, 'bridge');
   writePe(exe, {text:'D3D12CreateDevice'});
   const core = require('../src/core/apply'), manifest = core.beginManifest(game, exe, 'dxgi');
   manifest.added.push('owned.cfg');
@@ -178,7 +181,8 @@ test('default combined reset clears real temporary downloads and preserves recov
   const call = load(profile);
   const reset = await call('reset-with-cache');
   assert.equal(reset.ok, true, JSON.stringify(reset));
-  assert.ok(reset.removedBytes >= 9);
+  assert.ok(reset.removedBytes >= 15);
+  assert.equal(fs.existsSync(bridge), false);
   assert.equal(fs.existsSync(partial), false);
   assert.equal(fs.existsSync(path.join(profile, 'library.json')), false);
   assert.equal(fs.readFileSync(path.join(game, 'owned.cfg'), 'utf8'), 'installed');
@@ -215,8 +219,9 @@ test('full reset previews and restores tracked games and standalone overlays; pa
   const state = path.join(profile, 'library.json');
   fs.writeFileSync(state, JSON.stringify({manual:[good], hidden:[changed], theme:'dark'}));
   let cleaned = 0;
+  const {ComponentLibrary} = require('../src/core/component-library');
   const call = load(profile, {'./src/core/install-guards':{async assertGameClosed() {}},
-    './src/core/component-library':{ComponentLibrary:class {
+    './src/core/component-library':{ComponentLibrary:class extends ComponentLibrary {
       async init() {}
       async cleanCache() { cleaned++; return {ok:true, removedPackages:1, removedBytes:42}; }
     }}});
@@ -402,6 +407,39 @@ test('only confirmed component file changes enter history and survive rollback a
   assert.equal(updated.before, '2.0.0.0'); assert.equal(updated.after, '3.0.0.0');
   assert.equal(restored.before, updated.after); assert.equal(restored.after, updated.before);
   assert.equal(restored.afterHash, updated.beforeHash); assert.match(restored.afterHash, /^[a-f0-9]{64}$/);
+});
+
+test('a component draft merges with the current profile and cannot confirm across a later profile change', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nf-component-draft-'));
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const game = path.join(root, 'Game');
+  writePe(path.join(game, 'Game.exe'), {text:'D3D12CreateDevice'});
+  fs.writeFileSync(path.join(root, 'library.json'), JSON.stringify({manual:[game]}));
+  const { ComponentLibrary } = require('../src/core/component-library');
+  const library = new ComponentLibrary(root), call = load(root);
+  const sr = writePe(path.join(game,'nvngx_dlss.dll'), {version:'3.0.0.0', text:'nvngx_dlss.pdb'});
+  const addon = 'renodx-mfgunlock.addon64';
+  fs.copyFileSync(path.join(require('./fixtures/payload').root,'enhanced','mfg',addon), path.join(game,addon));
+  const saved = {'mfg-renodx':(await library.importPackage({
+    component:'mfg-renodx', files:{[addon]:path.join(game,addon)}, trustedAdapter:true
+  })).id};
+  await library.select(game, saved);
+  const patch = {'dlss-sr':(await library.importPackage({component:'dlss-sr', files:{'nvngx_dlss.dll':sr}})).id};
+  const imported = {...saved, ...patch};
+  const apply = (token, changes) => call('library-apply', game, token, changes, 'patch');
+  let plan = await apply(undefined, patch);
+  assert.ok(plan.preview);
+  assert.equal((await apply(plan.preview.token, patch)).ok, true);
+  assert.deepEqual(library.profile(game).selected, imported);
+  const clear = {'dlss-sr':''};
+  plan = await apply(undefined, clear);
+  await library.select(game, patch);
+  assert.equal((await apply(plan.preview.token, clear)).ok, false);
+  assert.deepEqual(library.profile(game).selected, patch);
+  await library.select(game, imported);
+  plan = await apply(undefined, clear);
+  assert.equal((await apply(plan.preview.token, clear)).ok, true);
+  assert.deepEqual(library.profile(game).selected, saved);
 });
 
 test('failed hardware detection does not invent an NVIDIA GPU, driver or monitor', async () => {

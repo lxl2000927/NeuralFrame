@@ -34,7 +34,8 @@ export const graphicsRouteReasons: Readonly<Record<"xemfg" | "xemfg-optiscaler" 
 export function xemfgReason(target?: RouteTarget | null): string | null;
 export function xemfgOptiReason(target?: RouteTarget | null): string | null;
 export function supportsPerformanceMonitor(target: RouteTarget): boolean;
-export function supportsMfg(target?: Pick<RouteTarget, "bitness" | "api" | "apiLabel"> | null): boolean;
+export function supportsMfg(target?: Partial<Pick<RouteTarget, "bitness" | "api" | "apiLabel">> | null): boolean;
+export function standaloneTargetIssue(target?: Pick<RouteTarget, "bitness" | "api" | "apiLabel"> | null): string | null;
 export const componentRoutes: readonly string[];
 export function anrGpuReason(gpuName?: string | null): string | null;
 export function afmfDriverMode(target: RouteTarget | null | undefined,
@@ -42,5 +43,11 @@ export function afmfDriverMode(target: RouteTarget | null | undefined,
 export function anrNeuralReason(target: Pick<RouteTarget, "hasNativeDlss"> | undefined, gpuSm?: string | null): string | null;
 export function componentRoutesFor(target: RouteTarget): ComponentRoute[];
 export function routesFor(target: RouteTarget, api?: string): string[];
+export function overlayRoutes(target?: Partial<Pick<RouteTarget, "bitness" | "api" | "apiLabel">> | null): string[];
+export function preferredAvailableRoute(routes: string[], preferred?: string | null): string;
+export function availableRecommendation(routes: string[], preferred?: string | null, reason?: string | null): {route:string; reason:string|null};
+export function platformAllowsRoute(linux: boolean, api: string, route: string): boolean;
+export function vulkanSwitchIssue(installedApi?: string, target?: RouteTarget | null): string | null;
+export function routeGpuReason(route: string, gpu?: {name?: string; nvidiaPresent?: boolean | null}): string | null;
 export function optiReason(target: RouteTarget, api?: string): string | null;
 export function encoreReason(target: RouteTarget, api?: string): string | null;

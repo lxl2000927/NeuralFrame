@@ -243,7 +243,25 @@ if (!source) {
   process.exit(1);
 }
 
+// The native add-ons and the 32-bit preloader are built locally. Recover
+// their pinned bytes before replacing the previous development payload.
+const localizationPack = require('../src/core/runtime-catalog.json').packs.find(pack => pack.id === 'localization');
+const localization = localizationPack.files.map(entry => {
+  for (const folder of [path.join(ROOT, 'dist/runtime-bootstrap'), PAYLOAD, source.dir]) {
+    const file = path.join(folder, entry.path);
+    if (!fs.existsSync(file) || fs.statSync(file).size !== entry.size) continue;
+    const bytes = fs.readFileSync(file);
+    if (crypto.createHash('sha256').update(bytes).digest('hex') === entry.sha256)
+      return {path:entry.path, bytes};
+  }
+  throw Error('Missing verified native bootstrap file: ' + entry.path + '. See docs/BUILDING.md.');
+});
 fs.rmSync(PAYLOAD, { recursive: true, force: true });
+for (const entry of localization) {
+  const target = path.join(PAYLOAD, entry.path);
+  fs.mkdirSync(path.dirname(target), {recursive:true});
+  fs.writeFileSync(target, entry.bytes);
+}
 console.log(`Source: ${source.streamline}`);
 
 for (const name of fs.readdirSync(source.streamline)) {

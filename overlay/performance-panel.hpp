@@ -32,6 +32,7 @@ PerformanceSamples *performance_state(reshade::api::effect_runtime *runtime) {
     return s;
 }
 void release_performance(reshade::api::effect_runtime *runtime) {
+    flush_tuner_settings(true);
     uint64_t handle = 0;
     runtime->get_private_data(performance_key, &handle);
     runtime->set_private_data(performance_key, 0);
@@ -213,6 +214,7 @@ void draw_performance(reshade::api::effect_runtime *runtime) {
     ImGui::End();
 }
 bool track_home(reshade::api::effect_runtime *runtime, bool open, reshade::api::input_source) {
+    if (!open) flush_tuner_settings(true);
     performance_state(runtime)->home_open = open;
     return false;
 }

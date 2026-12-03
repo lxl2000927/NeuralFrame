@@ -44,6 +44,14 @@ test('live language switching translates UI text and preserves opaque paths and 
   assert.equal(t('Settings'), '设置');
   assert.equal(t('Change cover: 鸣潮'), '更换封面：鸣潮');
 });
+test('software update errors translate integrity failures and preserve HTTP details', () => {
+  setLanguage('en');
+  try {
+    assert.equal(t('下载服务返回 HTTP 503'),'The download server returned HTTP 503.');
+    assert.equal(t('发布缺少 latest-linux.yml 校验元数据'),'The release is missing checksum metadata for latest-linux.yml.');
+    assert.equal(t('更新文件缺失或校验失败，请重新下载'),'The update file is missing or failed verification. Download it again.');
+  } finally { setLanguage('zh'); }
+});
 test('exact Chinese catalog keys bypass dynamic message pattern matching', () => {
   setLanguage('zh');
   const original = RegExp.prototype[Symbol.match];

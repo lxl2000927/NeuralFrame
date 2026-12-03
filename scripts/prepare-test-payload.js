@@ -27,7 +27,7 @@ async function main() {
   await runtime.prepare([...runtime.packs.keys()]);
   const opti = require('../src/core/optiscaler');
   const hostCache = path.resolve(__dirname, '../vendor/runtime-tests');
-  for (const version of ['0.2.0-patch1', '0.8.92-presr']) await opti.ensureOptiScaler(hostCache, version);
+  for (const version of ['0.2.0-patch1', '0.8.92-presr', '0.9.97']) await opti.ensureOptiScaler(hostCache, version);
   const archives = [
     ...[['full','ed70eef1dc92ba71685daad59f1d9ef1d9897b46df009f04b1dc51c4933cd300'],
       ['addon','6dfce1ce2240f6ce8d820a7eb66b4d7d349655e9238c30df820297d70b9963f3']].map(([kind, sha256]) => {

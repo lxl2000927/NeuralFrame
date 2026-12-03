@@ -154,6 +154,11 @@ function hostFile(exePath, cached = true) {
 function detectHost(exePath,cached=true) { return hostFile(exePath,cached)?.support || null; }
 
 function assertHostUnclaimed(gameDir, exePath, host) {
+  const yanyun = require('./rtxmanager-yanyun');
+  if (yanyun.isKitFile(host)) {
+    const owner = yanyun.readOwners(gameDir, [path.dirname(host)]).get(require('./path-key').pathKey(host));
+    if (owner) throw fail(owner + ' · ' + path.relative(gameDir, host));
+  }
   const receipt = safePath(path.dirname(host), '.rtx-fg-v3/mfg-optiscaler-host.json');
   const owners = require('./sm86-native').externalOwners(gameDir, exePath, [{path:host}]);
   if (fs.existsSync(receipt) || owners.has(path.normalize(host).toLowerCase()))

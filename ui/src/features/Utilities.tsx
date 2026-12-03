@@ -7,11 +7,11 @@ import {
   Copy,
 } from "lucide-react";
 import { getBridge } from "../bridge";
-import { Empty, Loading, Row, Select } from "../components";
+import { Empty, Loading, Row, Select, Switch } from "../components";
 import { errorText } from "../domain";
 import { HardwareSettings } from "./HardwareSettings";
 import { SoftwareUpdate, type UpdateProps } from "./SoftwareUpdate";
-import type { Settings as SettingsData } from "../types";
+import type { MessageFn, Settings as SettingsData } from "../types";
 import { StorageReset } from "./StorageReset";
 import "./Settings.css";
 
@@ -25,7 +25,7 @@ const categories = [
 ] as const;
 export type SettingsCategory = typeof categories[number]["id"];
 
-type Message = { message: (s: string) => void };
+type Message = { message: MessageFn };
 
 export function Settings({
   category,
@@ -93,7 +93,7 @@ export function Settings({
       await fn();
       refresh();
     } catch (e) {
-      message(errorText(e));
+      message(errorText(e), "error");
       refresh();
     } finally {
       actionLock.current = false; setSaving(false);
@@ -149,16 +149,14 @@ export function Settings({
               label={t("界面兼容模式")}
               hint={t("关闭界面硬件加速，用于修复显示残影；重启软件后生效。")}
             >
-              <input
-                type="checkbox"
+              <Switch
                 aria-label={t("界面兼容模式")}
                 checked={data.safeGraphics}
-                onChange={(e) => {
-                  const on = e.target.checked;
+                onChange={(on) => {
                   toggle("safeGraphics", on, async () => {
                     const r = await getBridge().setSafeGraphics(on);
                     if (!r.ok) throw Error(t("设置保存失败"));
-                    message(t("界面兼容模式已保存，重启软件后生效。"));
+                    message(t("界面兼容模式已保存，重启软件后生效。"), "ok");
                   });
                 }}
               />
@@ -169,12 +167,10 @@ export function Settings({
         return (
           <div className="settings-table">
             <Row label={t("关闭窗口时保留托盘")}>
-              <input
-                type="checkbox"
+              <Switch
                 aria-label={t("关闭窗口时保留托盘")}
                 checked={data.closeToTray}
-                onChange={(e) => {
-                  const on = e.target.checked;
+                onChange={(on) => {
                   toggle("closeToTray", on, () => getBridge().setCloseToTray(on));
                 }}
               />
@@ -183,12 +179,10 @@ export function Settings({
               label={t("记住窗口位置和大小")}
               hint={t("下次启动时恢复位置、尺寸和最大化状态。")}
             >
-              <input
-                type="checkbox"
+              <Switch
                 aria-label={t("记住窗口位置和大小")}
                 checked={data.rememberWindow || false}
-                onChange={(e) => {
-                  const on = e.target.checked;
+                onChange={(on) => {
                   toggle("rememberWindow", on, () =>
                     getBridge().setRememberWindow(on),
                   );
@@ -202,12 +196,10 @@ export function Settings({
           <>
             <div className="settings-table">
               <Row label={t("自动扫描其他磁盘")}>
-                <input
-                  type="checkbox"
+                <Switch
                   aria-label={t("自动扫描其他磁盘")}
                   checked={data.autoScanDrives}
-                  onChange={(e) => {
-                    const on = e.target.checked;
+                  onChange={(on) => {
                     toggle("autoScanDrives", on, async () => {
                       await getBridge().setAutoScanDrives(on);
                       await onLibraryChange();
@@ -219,12 +211,10 @@ export function Settings({
                 label={t("按游戏平台分组")}
                 hint={t("在首页和游戏列表中按平台分组。")}
               >
-                <input
-                  type="checkbox"
+                <Switch
                   aria-label={t("按游戏平台分组")}
                   checked={data.groupGamesByStore !== false}
-                  onChange={(e) => {
-                    const on = e.target.checked;
+                  onChange={(on) => {
                     toggle("groupGamesByStore", on, async () => {
                       await getBridge().setGroupGamesByStore(on);
                       onGroupingChange(on);
@@ -405,7 +395,7 @@ export function Settings({
                         return;
                       await getBridge().reset();
                       await onSettingsReset();
-                      message(t("设置已重置。界面硬件加速设置将在重启后生效。"));
+                      message(t("设置已重置。界面硬件加速设置将在重启后生效。"), "ok");
                     });
                   }}
                 >
@@ -429,8 +419,8 @@ export function Settings({
                 onClick={() => {
                   void getBridge()
                     .copyText(data.stateFile)
-                    .then((done) => message(done ? t("已复制路径") : t("复制失败")))
-                    .catch((e) => message(errorText(e)));
+                    .then((done) => message(done ? t("已复制路径") : t("复制失败"), done ? "ok" : "error"))
+                    .catch((e) => message(errorText(e), "error"));
                 }}
               >
                 <Copy size={14} />
@@ -473,7 +463,7 @@ export function Settings({
           role="tabpanel" aria-labelledby={"settings-tab-" + id} tabIndex={0} hidden={category !== id}>
           {id === "updates" ? <>
             <h2>{t(label)}</h2>
-            <SoftwareUpdate {...update} message={message} />
+            <SoftwareUpdate {...update} message={message} ask={ask} />
           </> : category === id && (id === "hardware" ?
             <HardwareSettings active={active} refreshToken={refreshToken} disabled={saving || operationBusy} /> :
             <>

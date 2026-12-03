@@ -1115,13 +1115,13 @@
       "files": [
         {
           "path": "enhanced/zh-cn/dlss5-zh-cn.addon32",
-          "size": 651776,
-          "sha256": "0fc240e292a582b8e9c54045e66cbe51a5f0926920ca25bcd9749424f9ed9195"
+          "size": 652288,
+          "sha256": "90c0dbb4f58e47ba4946bbf0465612d6de25433f9b1da5e8767a7869aaffdced"
         },
         {
           "path": "enhanced/zh-cn/dlss5-zh-cn.addon64",
           "size": 697856,
-          "sha256": "3005054c50b53af2443be40188f6954a0731e50195d9066fc69e278e8ce37c3e"
+          "sha256": "4cb6e50cf234d675621df4168b2f53e18f153fb1293a98451b12ff1c41d3b767"
         },
         {
           "path": "enhanced/zh-cn/winmm.dll",
@@ -1129,21 +1129,21 @@
           "sha256": "6bb30decb5a91b28ced9234350897f43748dbe9e0863243a4856d899692730fc"
         }
       ],
-      "contentId": "b38fb63a6ab78e9f87627ad3e356867f1b04c40f773dcd0a10c9325253084d2d"
+      "contentId": "8955cac1db6ff9da58ea336105aae22df1cceba0cf9479f5854091a5e7ced4f3"
     },
     {
       "id": "encore",
-      "name": "RTX Encore 2.5.0",
+      "name": "RTX Encore 2.5.1",
       "component": "encore",
-      "version": "2.5.0",
+      "version": "2.5.1",
       "bundled": false,
       "repository": "SilyNoMeta/rtx-encore",
       "files": [
         {
           "path": "enhanced/encore/rtx-encore.dll",
           "archivePath": "rtx-encore.dll",
-          "size": 47319040,
-          "sha256": "58fff4489e2222cb263e17142613693869acec458e0fa0b7ab260482fbf8c762"
+          "size": 47321600,
+          "sha256": "7701f6aec1561efada29e64aaedc9a7bf01721d481f29d333df0b682922b9758"
         },
         {
           "path": "enhanced/encore/THIRD-PARTY-NOTICES.md",
@@ -1152,11 +1152,11 @@
           "sha256": "57ce4dda7399aa824025afa6eee08a13dd77151ef11680728764a38a207758c1"
         }
       ],
-      "contentId": "2b4da1904da8ed236d3be8a7ebf47a5d558aa73087cdb552522e9f0ad05bece1",
-      "archive": "RTX-Encore-v2.5.0.zip",
-      "size": 193529067,
-      "sha256": "249a22ff63bbbeedc29d1509c1f7bb21570e18cf09a1ae3eeba775855beacbda",
-      "url": "https://github.com/SilyNoMeta/rtx-encore/releases/download/v2.5.0/RTX-Encore-v2.5.0.zip",
+      "contentId": "8d923be3aa309c2257ce2143ea6329cafcacf3d640488716d35fb5a2f18acb17",
+      "archive": "RTX-Encore-v2.5.1.zip",
+      "size": 193506800,
+      "sha256": "89bd4fa597276bb9c36a89f8bfad704d581cb8aa577ad1e6b47777933f151552",
+      "url": "https://github.com/SilyNoMeta/rtx-encore/releases/download/v2.5.1/RTX-Encore-v2.5.1.zip",
       "upstreams": [
         {
           "name": "SilyNoMeta/rtx-encore",

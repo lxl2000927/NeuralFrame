@@ -2,20 +2,27 @@
 
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
+const {readMoves, historicDirectory} = require('./deployment-moves');
 const { hasBackup } = require('./game-menu');
+const { componentRecordPath } = require('./component-record-path');
+const { pathKey } = require('./path-key');
 
 function deploymentLocations(userData, folders, history) {
   const known = new Map();
   function add(dir, name, at = 0, deployed = false) {
     if (typeof dir !== 'string' || !path.isAbsolute(dir)) return;
-    const absolute = path.resolve(dir), key = absolute.toLowerCase();
+    const absolute = path.resolve(dir), key = pathKey(dir);
     const previous = known.get(key);
     known.set(key, {dir:absolute, name:name || previous?.name || path.basename(absolute),
       at:Math.max(at, previous?.at || 0), deployed:at >= (previous?.at || 0) ? deployed : previous.deployed});
   }
   for (const {dir, name} of folders) add(dir, name);
-  for (const row of history) add(row.dir, row.name, Date.parse(row.date), !['restore', 'recovery'].includes(row.action));
+  const moves = readMoves(userData);
+  for (const row of history) {
+    if (typeof row.dir !== 'string' || !path.isAbsolute(row.dir)) continue;
+    const at = Date.parse(row.date);
+    add(historicDirectory(moves, row.dir, at), row.name, at, !['restore', 'recovery'].includes(row.action));
+  }
   // These records survive a cleared game index or operation history.
   for (const folder of ['component-management-v1', 'component-library-v1/games']) {
     const root = path.join(userData, folder);
@@ -26,7 +33,7 @@ function deploymentLocations(userData, folders, history) {
       if (!file.isFile() || !/^[a-f0-9]{64}\.json$/i.test(file.name)) continue;
       const record = JSON.parse(fs.readFileSync(path.join(root, file.name), 'utf8'));
       if (typeof record.dir !== 'string' || !path.isAbsolute(record.dir) ||
-          crypto.createHash('sha256').update(path.resolve(record.dir).toLowerCase()).digest('hex') + '.json' !== file.name.toLowerCase())
+          path.basename(componentRecordPath(root, record.dir)) !== file.name.toLowerCase())
         throw Error('无法核实游戏组件记录：' + file.name);
       const observed = Date.parse(record.backupObservedAt);
       if (Number.isFinite(observed)) add(record.dir, null, observed, true);
@@ -51,7 +58,7 @@ function deploymentCandidates(known, overlays) {
       return !rel || (row.gameFiles && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
     });
     if (!target) {
-      target = {dir:overlay.directory, name:known.get(overlay.directory.toLowerCase())?.name || path.basename(overlay.directory),
+      target = {dir:overlay.directory, name:known.get(pathKey(overlay.directory))?.name || path.basename(overlay.directory),
         gameFiles:false, overlays:[]};
       targets.push(target);
     }
@@ -101,10 +108,10 @@ class DeploymentReset {
         results.push({dir, name, restored:true, warning:result.recordWarning});
       } catch (error) { results.push({dir, name, error:error.message}); }
     }
-    const done = new Map(results.map(row => [row.dir.toLowerCase(), row]));
+    const done = new Map(results.map(row => [pathKey(row.dir), row]));
     try {
       for (const {dir, name} of this.discover()) {
-        const row = done.get(dir.toLowerCase());
+        const row = done.get(pathKey(dir));
         if (!row) results.push({dir, name, error:'发现预览之外的部署，请重新检查。'});
         else if (row.restored) row.warning ||= '还有部署记录需要核实，请重新检查。';
       }

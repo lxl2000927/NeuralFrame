@@ -17,6 +17,93 @@ const {simulate} = require('../src/core/preview-fs');
 const miles = require('../src/core/miles-profile');
 const hash = f=>createHash('sha256').update(fs.readFileSync(f)).digest('hex');
 const stock = name=>path.join(payloadDir,'streamline',name);
+const plugin = 'sl.dlss_nr.dll', model = 'nvngx_dlssnr.dll';
+
+test('native neural inventory pairs only unmanaged x64 model and plugin files from the same game directory', async t => {
+  const f = fixture(t), review = new ComponentReview(f.options.userDataDir);
+  const dll = (folder, name, options) => writePe(f.local(path.join(folder, name)), options);
+  for (const folder of ['Engine/Plugins/Streamline', 'extra', 'backup', 'dlssg_sm86', 'wrongBits', 'managed', 'other']) {
+    dll(folder, plugin);
+    dll(folder, model, folder === 'wrongBits' ? {bitness:32} : {});
+  }
+  dll('pluginOnly', plugin);
+  dll('modelOnly', model);
+  writePe(f.local('other/Other.exe'), {text:'D3D12CreateDevice'});
+  const apply = require('../src/core/apply');
+  const manifest = apply.beginManifest(f.gameDir, f.exePath, 'dxgi');
+  manifest.added.push(path.join('managed', model));
+  await apply.saveActiveManifest(f.gameDir, manifest);
+  const pairs = async () => (await review.inventory(f.gameDir)).rows.filter(row => row.nativeNeural)
+    .map(row => row.rel.split(path.sep).join('/')).sort();
+  const expected = folder => [folder + '/' + model, folder + '/' + plugin];
+  assert.deepEqual(await pairs(), [...expected('Engine/Plugins/Streamline'), ...expected('extra')].sort());
+  fs.unlinkSync(f.local('extra/' + plugin));
+  assert.deepEqual(await pairs(), expected('Engine/Plugins/Streamline'));
+});
+
+test('Where Winds Meet standalone ownership protects exact destinations during preview and confirmation', async t => {
+  const f = fixture(t), review = new ComponentReview(f.options.userDataDir);
+  const dir = path.join(f.gameDir, 'bin'), exe = writePe(path.join(dir, 'wwm.exe'), {text:'D3D12CreateDevice'});
+  const apply = require('../src/core/apply');
+  await apply.saveActiveManifest(f.gameDir, apply.beginManifest(f.gameDir, exe, 'dxgi'));
+  const dxgi = writePe(path.join(dir, 'dxgi.dll')), nr = writePe(path.join(dir, model));
+  writePe(path.join(dir, plugin));
+  const ini = path.join(dir, 'OptiScaler.ini');
+  fs.writeFileSync(ini, 'custom filter');
+  const record = path.join(dir, '.rtx-fg-runtimes/yanyun-nr/ownership.json');
+  fs.mkdirSync(path.dirname(record), {recursive:true});
+  const data = {schema:1, kind:'yanyun-nr', game:exe, directory:dir, complete:false,
+    entries:[dxgi, nr, ini].map(file => ({path:file, installed:hash(file), previous:null, original:null}))};
+  const save = value => fs.writeFileSync(record, JSON.stringify(value));
+  const disk = require('../src/core/preview-fs').fs;
+  const run = (work, token) => review.run(f.gameDir, {kind:'enhanced'}, async () => { await work(); return {ok:true}; }, token);
+  const modify = async () => {
+    await disk.promises.unlink(dxgi);
+    await disk.promises.writeFile(nr, 'replacement');
+    await disk.promises.writeFile(ini, 'new configuration');
+  };
+  const clearPlan = (await run(modify)).preview;
+  assert.deepEqual(clearPlan.conflicts, []);
+  if (process.platform === 'win32') {
+    const {withRtxDirectoryLock} = require('../src/core/wuthering-waves');
+    await withRtxDirectoryLock(dir, async () => {
+      const during = (await run(modify)).preview;
+      await assert.rejects(run(modify, during.token), /RTXManager 正在操作/);
+    }, message => Error(message));
+  }
+  save(data);
+  assert.throws(() => require('../src/core/xemfg-optiscaler').assertHostUnclaimed(f.gameDir, exe, dxgi), /燕云套件.*dxgi\.dll/);
+  const original = hash(nr);
+  fs.writeFileSync(ini, 'edited by user');
+  await assert.rejects(run(modify, clearPlan.token), {code:'errExternalOwnership'});
+  const plan = (await run(modify)).preview;
+  for (const file of [dxgi, nr, ini]) assert.ok(plan.conflicts.some(reason => reason.includes(path.relative(f.gameDir, file))));
+  await assert.rejects(run(modify, plan.token), {code:'errExternalOwnership'});
+  assert.equal(hash(nr), original);
+  assert.equal(fs.readFileSync(ini, 'utf8'), 'edited by user');
+  assert.ok(fs.existsSync(dxgi));
+  const inventory = await review.inventory(f.gameDir);
+  assert.deepEqual(inventory.rows.filter(row => row.externalOwner).map(row => row.name.toLowerCase()).sort(),
+    ['dxgi.dll', model, 'optiscaler.ini'].sort());
+  assert.ok(inventory.rows.every(row => !row.nativeNeural && (!row.externalOwner || !row.selectionTarget)));
+  const other = writePe(f.local('dxgi.dll'));
+  const editOther = () => disk.promises.writeFile(other, 'other folder');
+  const allowed = (await run(editOther)).preview;
+  assert.deepEqual(allowed.conflicts, []);
+  assert.ok((await run(editOther, allowed.token)).ok);
+  save({...data, entries:[data.entries[1]]});
+  fs.unlinkSync(nr);
+  const recreate = () => disk.promises.writeFile(nr, 'new');
+  const partial = (await run(recreate)).preview;
+  assert.equal(partial.conflicts.length, 1);
+  assert.deepEqual((await run(() => disk.promises.writeFile(ini, 'partial record'))).preview.conflicts, []);
+  for (const invalid of [{...data, directory:f.gameDir}, {...data, entries:[{...data.entries[0], path:other}]}, {...data, entries:[]}]) {
+    save(invalid);
+    assert.match((await run(recreate)).preview.conflicts[0], /归属记录待核对/);
+    assert.deepEqual((await run(editOther)).preview.conflicts, []);
+  }
+  assert.ok(!fs.existsSync(nr));
+});
 function fixture(t,title='Miles') {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'nf-r3-'));
   t.after(()=>fs.rmSync(root,{force:true,recursive:true}));
@@ -121,6 +208,32 @@ test('one NVIDIA title profile cannot be claimed by a second copy and an already
   assert.equal(state.externalSteps.length,1);assert.equal(a.state.value,5);
   await miles.detach(a.gameDir,a.milesDriver);
   assert.equal(a.state.value,2);
+});
+
+test('sm86 previews and updates the SDK without taking ownership of compatible game NR and Late Warp plugins', async t=>{
+  const f=fixture(t), plugins=['sl.dlss_nr.dll','sl.latewarp.dll'];
+  for (const name of ['nvngx_dlssg.dll','sl.dlss_g.dll','sl.common.dll']) fs.copyFileSync(stock(name),f.local(name));
+  const review=new ComponentReview(f.options.userDataDir);
+  const work=()=>backend.install({...f.options,route:'sm86',graphics:{nativeRuntimes:['streamline']}});
+  const run=token=>review.run(f.gameDir,{kind:'enhanced'},work,token);
+  const original=plugins.map(name=>hash(writePe(f.local(name),{version:'2.14.16.0',text:name})));
+  let plan=(await run()).preview;
+  assert.deepEqual(plan.rows.filter(row=>plugins.includes(row.rel)).map(row=>row.action),['keep','keep']);
+  for (const [name, version, bitness] of [[plugins[0],'2.14.15.0',64],[plugins[1],'2.14.16.1',64],[plugins[1],'2.14.16.0',32]]) {
+    writePe(f.local(name),{version,bitness,text:name});
+    await assert.rejects(run(),/Streamline 插件不在匹配组内/);
+    writePe(f.local(name),{version:'2.14.16.0',text:name});
+  }
+  plan=(await run()).preview;
+  await run(plan.token);
+  const manifest=backend.readManifest(f.gameDir);
+  for (const name of plugins) {
+    assert.ok(!manifest.added.includes(name) && !manifest.replaced.some(row=>row.rel===name));
+    assert.ok(!Object.hasOwn(manifest.graphicsRoute.nativeFiles,name));
+  }
+  assert.deepEqual(plugins.map(name=>hash(f.local(name))), original);
+  await backend.restore(f.gameDir);
+  assert.deepEqual(plugins.map(name=>hash(f.local(name))), original);
 });
 
 test('sm86 selects scoped stock NGX files and plug-ins independently and restores original bytes',async t=>{

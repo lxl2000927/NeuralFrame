@@ -11,10 +11,17 @@ const DEFAULT_LABELS = {
   restoreHint: 'Close the game first. Files installed by Swapper will be removed and backed-up originals restored.'
 };
 
-function hasBackup(dir) {
-  return ['manifest.json', 'pending-switch.json'].some(name => {
-    try { return fs.statSync(path.join(dir, '_DLSS5_Backup', name)).isFile(); } catch { return false; }
-  }) || Boolean(require('./apply').recoverableManifest(dir));
+function hasBackup(dir, { reportReadErrors = false } = {}) {
+  let readError;
+  const onReadError = error => {
+    if (error.code !== 'ENOENT') readError ??= error;
+  };
+  const found = ['manifest.json', 'pending-switch.json'].some(name => {
+    try { return fs.statSync(path.join(dir, '_DLSS5_Backup', name)).isFile(); }
+    catch (error) { onReadError(error); return false; }
+  }) || Boolean(require('./apply').recoverableManifest(dir, reportReadErrors ? onReadError : undefined));
+  if (!found && reportReadErrors && readError) throw readError;
+  return found;
 }
 
 function labelsFor(input = {}) {

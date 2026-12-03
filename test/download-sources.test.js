@@ -39,6 +39,17 @@ test('a failed mirror falls back to the official bytes and reports the active so
   assert.deepEqual(fs.readFileSync(path.join(root, 'a.dll')), bytes);
 });
 
+test('model media and source archives honour both priorities and exclude unrelated origins', () => {
+  const mirror = 'https://mirror.example/';
+  for (const url of ['https://media.githubusercontent.com/media/SmarterGamers/DLSS-NR/v2/model.dll',
+    'https://codeload.github.com/umar-afzaal/LumeniteFX/zip/commit', 'https://raw.githubusercontent.com/owner/repo/rev/LICENSE']) {
+    assert.deepEqual(sourceUrls(url, mirror), [mirror + url, url]);
+    assert.deepEqual(sourceUrls(url, mirror, 'official'), [url, mirror + url]);
+  }
+  for (const url of ['https://example.org/repo.zip','https://media.githubusercontent.com.example.org/a',
+    'https://user@github.com/repo/file','http://codeload.github.com/repo']) assert.deepEqual(sourceUrls(url, mirror), [url]);
+});
+
 test('invalid mirror content is removed before the official fallback', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nf-sources-'));
   t.after(() => fs.rmSync(root, {recursive:true, force:true}));

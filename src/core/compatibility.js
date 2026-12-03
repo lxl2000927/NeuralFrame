@@ -38,6 +38,9 @@ function antiCheatDetails(gameDir, exePath, directoryCache = new Map()) {
 function hasAntiCheat(gameDir, exePath) {
   return antiCheatDetails(gameDir, exePath).antiCheatWarning;
 }
+function assertBatchUpdateAllowed(gameDir, exePath) {
+  if (hasAntiCheat(gameDir, exePath)) throw problem('errBatchAntiCheat','检测到反作弊组件，请在单游戏页单独确认。');
+}
 function targetIssue(gameDir, exePath) {
   // Anti-cheat is a user-acknowledged risk, not a compatibility hard block.
   // Keep independent mod-manager/file-conflict protections in place.
@@ -112,4 +115,4 @@ function assertLoaderCompatible(config, manifest) {
     throw problem('errLoaderConflict', path.relative(gameDir, file));
   }
 }
-module.exports = { targetIssue, antiCheatDetails, hasAntiCheat, oldShaderCompiler, assertSafeTarget, assertAntiCheatConsent, assertLoaderCompatible, managedModRoot };
+module.exports = { targetIssue, antiCheatDetails, hasAntiCheat, assertBatchUpdateAllowed, oldShaderCompiler, assertSafeTarget, assertAntiCheatConsent, assertLoaderCompatible, managedModRoot };

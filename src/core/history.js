@@ -6,7 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const key = dir => path.resolve(dir).toLowerCase();
+const { pathKey: key } = require('./path-key');
 const count = value => Array.isArray(value) ? value.length : Number.isSafeInteger(value) && value >= 0 ? value : 0;
 const validDate = value => typeof value === 'string' && Number.isFinite(Date.parse(value));
 const fingerprint = row => `${key(row.dir)}|${row.manifestDate}|${row.action}`;
@@ -47,7 +47,7 @@ function operation(dir, manifest = {}, action = 'install', name) {
       ...(Array.isArray(manifest.added) ? manifest.added : []).map(f => ({ rel: typeof f === 'string' ? f : f.rel, action: action === 'restore' ? 'remove' : 'add' }))
     ].filter(f => typeof f.rel === 'string'),
     configuration: {
-      hardwareProfile: manifest.hardwareProfile || null,
+      ...(manifest.resourcePreset ? { resourcePreset: manifest.resourcePreset } : { hardwareProfile: manifest.hardwareProfile || null }),
       neuralMode: manifest.neuralRendering?.mode || null,
       neuralModelId: manifest.neuralRendering?.modelId || null,
       mfgMode: manifest.mfg?.mode || null,
@@ -101,7 +101,10 @@ function fromManifests(folders, onWarning = () => {}) {
         // Older backups only contain a snapshot, not every historic click.
         row.imported = true;
         row.date = match[2] ? new Date(Number(match[2])).toISOString() : manifest.date;
-        row.id = 'backup:' + crypto.createHash('sha256').update(fingerprint(row)).digest('hex');
+        // Legacy IDs used a lower-cased directory on every platform. Keep them
+        // separate from new case-sensitive IDs when two backups share a date.
+        const idPrefix = process.platform === 'win32' ? 'backup:' : 'backup:posix:';
+        row.id = idPrefix + crypto.createHash('sha256').update(fingerprint(row)).digest('hex');
         if (validRecord(row)) rows.push(row);
         else onWarning(new Error('Unreadable backup record'));
       } catch (error) { onWarning(error); }

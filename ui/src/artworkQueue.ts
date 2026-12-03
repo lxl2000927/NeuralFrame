@@ -1,4 +1,5 @@
 import type { Game } from "./types";
+import { gamePathKey } from "./domain.ts";
 
 export type ArtworkKind = "cover" | "tile" | "hero";
 export type ArtworkOptions = { retry?: boolean; invalidUrl?: string };
@@ -10,7 +11,7 @@ type Lease = { priority: number };
 type Task = { game: Target; kind: ArtworkKind; epoch: number; options?: ArtworkOptions; leases: Set<Lease>; state: "queued" | "running" | "done" };
 const kinds: ArtworkKind[] = ["cover", "tile", "hero"];
 export const artworkIdentity = (game: Target) => JSON.stringify([
-  game.dir.replace(/\\/g, "/").toLowerCase(), game.appid || "", game.name,
+  gamePathKey(game.dir), game.appid || "", game.name,
 ]);
 
 // Artwork has its own small store: a completed image only renders the Artwork

@@ -43,22 +43,35 @@ const id = value => typeof value==='string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,15
 const packageId = value => value==='' || id(value);
 const neuralMode = oneOf('off','legacy','latest_compatible');
 const mfgMode = oneOf('off','x2','x3','x4','x5','x6','dynamic','follow');
-const draftFields = {neuralMode,mfgMode,neuralModelId:id,hardwareProfile:oneOf('rtx40_laptop','rtx40_desktop','rtx50_desktop'),
+const draftFields = {neuralMode,mfgMode,neuralModelId:id,
+  resourcePreset:oneOf('auto','saving','full'),
+  hardwareProfile:oneOf('rtx40_laptop','rtx40_desktop','rtx50_desktop'),
   runtimeStack:oneOf('baseline-310.9.1','oct2026-310.9.16'),hdrCompatibility:bool};
 const placement = oneOf('inherit','before-sr','after-sr','present');
-const encoreFields = {neuralMode,neuralModelId:id,mfgMode:oneOf('off','x2','x3','x4','x5','x6'),upscaling:oneOf('off','dlss','mwsr','nis','fsr1'),
+const encoreFields = {neuralMode,neuralModelId:id,runtimeFiles:require('../shared/encore-runtimes').valid,mfgMode:oneOf('off','x2','x3','x4','x5','x6'),upscaling:oneOf('off','dlss','mwsr','nis','fsr1'),
   spatialSharpness:number(0,100,true),spatialAa:oneOf('off','smaa','fxaa'),spatialAaPlacement:oneOf('before','after'),spatialAaQuality:oneOf('low','medium','high','ultra'),
   motion:oneOf('game','encore','shader','quality','fast'),nrResolution:oneOf('render','output','quality','balanced','performance','ultra-performance','custom'),
   nrScale:number(33,100,true),nrPasses:number(1,4,true),nrPass1Placement:placement,nrPass2Placement:placement,nrPass3Placement:placement,nrPass4Placement:placement,
   dlssRenderScale:oneOf('game','dlaa','ultra','quality','balanced','performance','ultra-performance','custom'),dlssCustomScale:number(33,100,true)};
 const advancedFields = {model:number(0,2,true),structure:number(0,2),tone:number(0,2),character:number(-1,2),characterMask:bool};
 function record(value) { return value && typeof value==='object' && !Array.isArray(value); }
+function normalizePresetModel(input, pinned = false) {
+  const next = {...input};
+  if (next.neuralMode === 'oct2026_faster') {
+    next.neuralMode = 'latest_compatible';
+    if (!pinned && next.neuralModelId === undefined) next.neuralModelId = '310.8.SF-v2';
+  }
+  if (next.neuralModelId === '310.9.16-oct2026') next.neuralModelId = '310.8.SF-v2';
+  if (!pinned && next.neuralMode === 'legacy' && next.neuralModelId === undefined) next.neuralModelId = '310.8.0-RTX40';
+  return next;
+}
 function checked(key,value,validate) {
   if (!validate(value)) fail('预设参数无效：'+key);
   return value;
 }
-function fields(key,value,schema) {
+function fields(key,value,schema,pinned = false) {
   checked(key,value,record);
+  if (key === 'draft' || key === 'encore') value = normalizePresetModel(value,pinned);
   const result = {};
   for (const [name,validate] of Object.entries(schema)) {
     if (Object.hasOwn(value,name)) result[name]=checked(key+'.'+name,value[name],validate);
@@ -75,14 +88,20 @@ function settings(route,value, imported = false) {
   // Version 1 used to store draft fields for inactive routes alongside the
   // selected engine. Keep only parameters owned by the selected route.
   if (classicRoutes.includes(route) || route==='streamline' || route==='wuwa-proxy') {
-    if (source.draft !== undefined) result.draft=fields('draft',source.draft,draftFields);
+    if (source.draft !== undefined) {
+      result.draft=fields('draft',source.draft,draftFields,!!source.components?.['dlss-nr']);
+      if (route === 'wuwa-proxy' || route === 'optiscaler') {
+        delete result.draft.runtimeStack;
+        delete result.draft.hdrCompatibility;
+      }
+    }
     if (source.resetNeuralTuning !== undefined) result.resetNeuralTuning=checked('resetNeuralTuning',source.resetNeuralTuning,bool);
     if (route==='wuwa-proxy' || route==='streamline') {
       if (source.mfgAdvanced !== undefined) result.mfgAdvanced=fields('mfgAdvanced',source.mfgAdvanced,advancedFields);
       if (source.mfgPackageId !== undefined) result.mfgPackageId=checked('mfgPackageId',source.mfgPackageId,packageId);
     }
   } else if (route==='encore') {
-    if (source.encore !== undefined) result.encore=fields('encore',source.encore,encoreFields);
+    if (source.encore !== undefined) result.encore=fields('encore',source.encore,encoreFields,!!source.components?.['dlss-nr']);
     if (source.encorePackageId !== undefined) result.encorePackageId=checked('encorePackageId',source.encorePackageId,packageId);
   } else if (source.graphics !== undefined && !['optifg','xemfg-optiscaler'].includes(route)) {
     const graphicsFields = {multiplier:number(route==='sm86-delta' ? 1 : 2,6,true)};
@@ -140,4 +159,4 @@ function parsePreset(encoded) {
     settings:settings(route,value.settings, true),
   };
 }
-module.exports = {SCHEMA, VERSION, createPreset, parsePreset, presetMatches};
+module.exports = {SCHEMA, VERSION, createPreset, parsePreset, presetMatches, normalizePresetModel};

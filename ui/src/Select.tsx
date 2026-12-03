@@ -9,17 +9,20 @@ export function Select({
   onChange,
   options,
   disabled = false,
+  disabledValues = [],
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   options: string[][];
   disabled?: boolean;
+  disabledValues?: string[];
 }) {
   const rawItems = options.some(([id]) => id === value)
     ? options
     : [[value, t("{0}（当前配置）", [value])], ...options];
   const items = rawItems.map(([id, text]) => [id, t(text)]);
+  const enabledIndices = items.flatMap(([key], index) => disabledValues.includes(key) ? [] : [index]);
   const selected = Math.max(
     0,
     items.findIndex(([id]) => id === value),
@@ -40,7 +43,8 @@ export function Select({
   const visible = open && !disabled;
   const choose = (index: number) => {
     const item = items[index];
-    if (item && item[0] !== value) onChange(item[0]);
+    if (!item || disabledValues.includes(item[0])) return;
+    if (item[0] !== value) onChange(item[0]);
     setOpen(false);
     trigger.current?.focus({ preventScroll: true });
   };
@@ -126,7 +130,7 @@ export function Select({
         disabled={disabled}
         title={items[selected]?.[1]}
         onClick={() => {
-          setActive(selected);
+          setActive(enabledIndices.includes(selected) ? selected : enabledIndices[0] ?? selected);
           setOpen(!open);
         }}
         onBlur={() => setOpen(false)}
@@ -146,22 +150,23 @@ export function Select({
           }
           if (["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) {
             event.preventDefault();
+            if (!enabledIndices.length) return;
+            const current = enabledIndices.indexOf(active);
             setActive(
               key === "Home"
-                ? 0
+                ? enabledIndices[0]
                 : key === "End"
-                  ? items.length - 1
+                  ? enabledIndices[enabledIndices.length - 1]
                   : !visible
-                    ? selected
-                    : (active + (key === "ArrowDown" ? 1 : -1) + items.length) %
-                      items.length,
+                    ? (enabledIndices.includes(selected) ? selected : enabledIndices[0])
+                    : enabledIndices[(current + (key === "ArrowDown" ? 1 : -1) + enabledIndices.length) % enabledIndices.length],
             );
             setOpen(true);
           } else if (key === "Enter" || key === " ") {
             event.preventDefault();
             if (visible) choose(active);
             else {
-              setActive(selected);
+              setActive(enabledIndices.includes(selected) ? selected : enabledIndices[0] ?? selected);
               setOpen(true);
             }
           } else if (
@@ -177,8 +182,8 @@ export function Select({
                 key.toLowerCase(),
               at: now,
             };
-            const index = items.findIndex(([, text]) =>
-              text.toLowerCase().startsWith(search.current.text),
+            const index = items.findIndex(([key, text]) =>
+              !disabledValues.includes(key) && text.toLowerCase().startsWith(search.current.text),
             );
             if (index >= 0) {
               event.preventDefault();
@@ -207,10 +212,12 @@ export function Select({
                 id={`${id}-${index}`}
                 role="option"
                 aria-selected={key === value}
+                aria-disabled={disabledValues.includes(key) || undefined}
+                data-value={key}
                 data-index={index}
                 data-active={index === active}
                 className="select-option"
-                onPointerMove={() => setActive(index)}
+                onPointerMove={() => { if (!disabledValues.includes(key)) setActive(index); }}
                 onPointerDown={(event) => event.preventDefault()}
                 onClick={() => choose(index)}
               >

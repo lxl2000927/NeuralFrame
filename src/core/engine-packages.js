@@ -21,8 +21,12 @@ const ENGINES = Object.freeze({
       capabilities:{neuralStrengths:true, neuralPresets:false, dx11NeuralRendering:false, diagnosticLogging:false}}
   ])}),
   encore:Object.freeze({name:'rtx-encore.dll', marker:'RTX Encore', notice:NOTICE, versions:Object.freeze([
+    {version:'2.5.1', size:47321600, sha256:'7701f6aec1561efada29e64aaedc9a7bf01721d481f29d333df0b682922b9758',
+      archiveSha256:'89bd4fa597276bb9c36a89f8bfad704d581cb8aa577ad1e6b47777933f151552', recommended:true,
+      notice:Object.freeze({name:NOTICE.name,size:29109,sha256:'57ce4dda7399aa824025afa6eee08a13dd77151ef11680728764a38a207758c1'}),
+      capabilities:{nrPassPlacement:true, dlssCustomScale:true, dlssCustomScaleMin:33, spatialUpscaling:true}},
     {version:'2.5.0', size:47319040, sha256:'58fff4489e2222cb263e17142613693869acec458e0fa0b7ab260482fbf8c762',
-      archiveSha256:'249a22ff63bbbeedc29d1509c1f7bb21570e18cf09a1ae3eeba775855beacbda', recommended:true,
+      archiveSha256:'249a22ff63bbbeedc29d1509c1f7bb21570e18cf09a1ae3eeba775855beacbda', recommended:false,
       notice:Object.freeze({name:NOTICE.name,size:29109,sha256:'57ce4dda7399aa824025afa6eee08a13dd77151ef11680728764a38a207758c1'}),
       capabilities:{nrPassPlacement:true, dlssCustomScale:true, dlssCustomScaleMin:33, spatialUpscaling:true}},
     {version:'2.4.2', size:46874112, sha256:'13ab03f79d56743c5c2f4481c91adde549ddb57e2e8b1003ca864d6b5be83c82',

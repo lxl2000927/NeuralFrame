@@ -429,6 +429,10 @@ test('Vulkan/Proton and ANR GPU requirements narrow the batch component list', (
   const result = assess(input);
   assert.deepEqual(result.routes, ['xemfg']);
   assert.equal(assess({...input, linux:true, proton:false}).status, 'verify');
+  const needsRestore = assess({...input,scan:{...input.scan,install:{api:'dxgi'}}});
+  assert.equal(needsRestore.status,'verify');
+  assert.match(needsRestore.message,/恢复原始文件/);
+  assert.equal(needsRestore.recommendedRoute,undefined);
   assert.deepEqual(assess({...input, linux:true, proton:true, hardware:{gpu:{name:'NVIDIA GeForce RTX 4080', nvidiaPresent:true}}}).routes, ['xemfg']);
   const newer = assess({...input, hardware:{gpu:{name:'AMD Radeon RX 6800', nvidiaPresent:false}}});
   assert.ok(newer.routes.includes('anr'));

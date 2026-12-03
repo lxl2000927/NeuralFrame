@@ -27,6 +27,12 @@ test('install/restore IPC records all backends, not failures/cancels, and valida
     require('../src/shared/anti-cheat-warning').dialogOptions(language, game, target.path).title);
   let menuItems;
   const stubs = {
+    './src/core/game-inspection': { GameInspection: class {
+      run(task, dir, options) {
+        assert.equal(task, 'scan');
+        return stubs['./src/core/scan.js'].scanGame(dir, options.preferredExe);
+      }
+    } },
     './src/overlay-preferences': { read: () => ({ enabled: false }) },
     // Fake installers here mutate test counters rather than files; isolate
     // them from filesystem simulation. The real review flow is tested separately.

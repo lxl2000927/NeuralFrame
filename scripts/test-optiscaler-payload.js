@@ -31,6 +31,8 @@ async function prepareBuild(root, release) {
   const local = path.join(cache,'components',name);
   fs.mkdirSync(local,{recursive:true});
   if (fs.existsSync(fixture+'.zip')) fs.copyFileSync(fixture+'.zip',local+'.zip');
+  const companion=path.join(fixture,'private-streamline.zip');
+  if (release.layout.streamline && fs.existsSync(companion)) fs.copyFileSync(companion,path.join(local,'private-streamline.zip'));
   const license = 'OptiScaler-GPL-3.0.txt';
   if (release.licenseHash && fs.existsSync(path.join(fixture,license)))
     fs.copyFileSync(path.join(fixture,license),path.join(local,license));
@@ -41,6 +43,105 @@ async function prepareBuild(root, release) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'opti-payload-test-'));
   try {
     const source = scanSource(require('../test/fixtures/payload').root);
+    {
+      const release = opti.releaseFor('0.9.97'), bundle = await prepareBuild(root,release);
+      const {simulate}=require('../src/core/preview-fs');
+      const verify=()=>simulate(()=>opti.ensureOptiScaler(path.join(root,'cache'),release.version));
+      let heartbeats=0;
+      const tick=setInterval(()=>heartbeats++,5);
+      const read=fs.readFileSync;
+      fs.readFileSync=function(file,...args) {
+        if (file===bundle+'.zip') throw Error('full archive read on the main thread');
+        return read.call(this,file,...args);
+      };
+      try { await verify(); } finally { clearInterval(tick); fs.readFileSync=read; }
+      assert.ok(heartbeats>0,'the event loop must advance during archive verification');
+      const cacheIni=path.join(bundle,'OptiScaler.ini'), cachedIni=fs.readFileSync(cacheIni);
+      fs.appendFileSync(cacheIni,'; modified after preview');
+      await assert.rejects(verify(),error=>error.dependencies?.includes('optiscaler:'+release.version));
+      fs.writeFileSync(cacheIni,cachedIni);
+      const dir=path.join(root,'chinese-menu'), exePath=path.join(dir,'Game.exe');
+      fs.mkdirSync(dir);fakeExe(exePath);
+      const options={gameDir:dir,exePath,api:'dxgi',apiLabel:'DirectX 12',bitness:64,route:'optiscaler',
+        source:{payload:[]},optiVersion:release.version,optiRoot:bundle};
+      const privateRel='OptiScaler/streamline/sl.interposer.dll', original=path.join(dir,privateRel);
+      const foreign = path.join(dir,'nvngx.dll_dlssnr.dll');
+      fs.writeFileSync(foreign,'another tool');
+      await assert.rejects(manager.install(options), {code:'errOptiConflict'});
+      assert.equal(fs.readFileSync(foreign,'utf8'),'another tool');
+      assert.equal(manager.readManifest(dir),null);
+      fs.unlinkSync(foreign);
+      fs.mkdirSync(path.dirname(original),{recursive:true});
+      fs.writeFileSync(original,'foreign');
+      await assert.rejects(manager.install(options),/配套文件与所选构建不符/);
+      assert.equal(fs.readFileSync(original,'utf8'),'foreign');
+      assert.equal(fs.existsSync(path.join(dir,'dxgi.dll')),false);
+      fs.copyFileSync(path.join(bundle,privateRel),original);
+      const reviews=new (require('../src/core/component-review').ComponentReview)(path.join(root,'review'));
+      const request={kind:'install',route:'optiscaler'},work=async()=>({ok:true,manifest:await manager.install(options)});
+      const {preview}=await reviews.run(dir,request,work);
+      assert.equal(preview.rows.find(row=>row.rel===path.normalize(privateRel)).purpose,'reuse');
+      await reviews.run(dir,request,work,preview.token);
+      assert.equal(ini.getIni(ini.readText(path.join(dir,'OptiScaler.ini')),'DlssNr','Enabled'),'false');
+      assert.equal(fs.existsSync(path.join(dir,'nvngx_dlssnr.dll')),false);
+      assert.equal(fs.existsSync(path.join(dir,'sl.interposer.dll')),false);
+      assert.ok(opti.installed(exePath,'dxgi',manager.readManifest(dir).optiscaler));
+      const sr=source.payload.find(file=>file.name==='nvngx_dlss.dll');
+      const nr=source.payload.find(file=>file.name==='nvngx_dlssnr.dll');
+      fs.copyFileSync(sr.path,path.join(dir,sr.name));
+      const gameModel=path.join(dir,nr.name);
+      fs.copyFileSync(nr.path,gameModel);
+      const neural=require('../src/core/neural-models');
+      const activate=mode=>neural.applyNeuralModelSelection(dir,{exePath,mode,payloadDir:require('../test/fixtures/payload').root,
+        userDataDir:root,gpuName:'NVIDIA GeForce RTX 4070 Laptop GPU'});
+      const modelRequest={kind:'enhanced',neuralMode:'latest_compatible'};
+      const modelPreview=(await reviews.run(dir,modelRequest,()=>activate('latest_compatible'))).preview;
+      assert.equal(modelPreview.rows.find(row=>row.rel===nr.name)?.purpose,'reuse');
+      await reviews.run(dir,modelRequest,()=>activate('latest_compatible'),modelPreview.token);
+      const receipt=manager.readManifest(dir);
+      assert.ok(!receipt.added.includes(nr.name) && !receipt.replaced.some(file=>file.rel===nr.name));
+      await activate('off');
+      assert.equal(digest(gameModel),digest(nr.path));
+      const tuned = path.join(dir,'OptiScaler/dlssg_sm86/dlssg_sm86.ini');
+      fs.appendFileSync(tuned,'\n; custom settings\n');
+      const tunedBytes = fs.readFileSync(tuned);
+      await manager.install(options);
+      assert.deepEqual(fs.readFileSync(tuned),tunedBytes);
+      const owned=path.join(dir,'OptiScaler/streamline/sl.common.dll');
+      fs.writeFileSync(owned,'external replacement');
+      await assert.rejects(manager.restore(dir),/已被修改/);
+      assert.equal(fs.readFileSync(owned,'utf8'),'external replacement');
+      fs.copyFileSync(path.join(bundle,'OptiScaler/streamline/sl.common.dll'),owned);
+      await manager.restore(dir);
+      assert.deepEqual(fs.readFileSync(tuned),tunedBytes);
+      const menu = require('../src/core/game-menu');
+      assert.equal(menu.hasBackup(dir),false);
+      const backupRoot = require('../src/core/apply').backupRoot(dir);
+      const archive = path.join(backupRoot, fs.readdirSync(backupRoot).find(name => name.startsWith('manifest.json.done')));
+      const archived = JSON.parse(fs.readFileSync(archive,'utf8'));
+      assert.ok(!archived.added.includes(path.relative(dir,tuned)));
+      archived.added.push(path.relative(dir,tuned));
+      fs.writeFileSync(archive,JSON.stringify(archived));
+      assert.equal(menu.hasBackup(dir),false,'older archives must ignore a retained custom INI too');
+      assert.equal(await manager.restore(dir),false);
+      fs.copyFileSync(path.join(bundle,path.relative(dir,tuned)),tuned);
+      assert.equal(menu.hasBackup(dir),false,'resetting the INI alone cannot resurrect a retired installation');
+      assert.equal(digest(original),digest(path.join(bundle,privateRel)));
+      assert.equal(fs.existsSync(owned),false);
+      // Also cover switching away with a receipt from before INIs were editable.
+      fs.unlinkSync(tuned);
+      await manager.install(options);
+      const legacy=manager.readManifest(dir), rel=path.relative(dir,tuned);
+      legacy.optiscaler.fixedFiles[rel]=digest(tuned);
+      await require('../src/core/apply').saveActiveManifest(dir,legacy);
+      fs.writeFileSync(tuned,tunedBytes);
+      const fork=opti.releaseFor('0.8.92-presr');
+      await manager.install({...options,source,optiVersion:fork.version,optiRoot:await prepareBuild(root,fork)});
+      assert.deepEqual(fs.readFileSync(tuned),tunedBytes);
+      await manager.restore(dir);
+      assert.deepEqual(fs.readFileSync(tuned),tunedBytes);
+      console.log('PASS: Chinese 0.9.97 private Streamline bundle, optional NR, reviewed reuse, conflict and restore');
+    }
     const optiRoot = await prepareBuild(root,opti.RELEASE);
     for (const route of ['native', 'feeder']) {
       const dir = path.join(root, route);
@@ -128,6 +229,12 @@ async function prepareBuild(root, release) {
       await manager.install({ ...base, optiRoot });
       assert.equal(fs.existsSync(path.join(dir, 'nvngx.dll_dlssnr.dll')), true);
       assert.equal(manager.readManifest(dir).optiscaler.version, opti.RELEASE.version);
+      const ownedForwarder=path.join(dir,'nvngx.dll_dlssnr.dll');
+      const forwarderBytes=fs.readFileSync(ownedForwarder);
+      fs.writeFileSync(ownedForwarder,'replaced by another tool');
+      await assert.rejects(manager.install({...base,optiRoot:forkRoot,optiVersion:presr.version}), {code:'errOptiConflict'});
+      assert.equal(fs.readFileSync(ownedForwarder,'utf8'),'replaced by another tool');
+      fs.writeFileSync(ownedForwarder,forwarderBytes);
       // Then the fork over it.
       await manager.install({ ...base, optiRoot: forkRoot, optiVersion: presr.version });
       const manifest = manager.readManifest(dir);
@@ -154,6 +261,11 @@ async function prepareBuild(root, release) {
       await manager.install({...base,optiRoot:forkRoot,optiVersion:presr.version});
       assert.equal(ini.getIni(ini.readText(path.join(dir,'OptiScaler.ini')),'DlssNr','Enabled'),'false');
       assert.equal(fs.existsSync(model),false,'reinstall preserves an explicitly disabled model');
+      // A retired path can subsequently be reused by a different tool.
+      fs.writeFileSync(ownedForwarder,'new owner after migration');
+      await assert.rejects(manager.restore(dir),{code:'errOptiConflict'});
+      assert.equal(fs.readFileSync(ownedForwarder,'utf8'),'new owner after migration');
+      fs.unlinkSync(ownedForwarder);
       await manager.restore(dir);
       for (const [name, hash] of Object.entries(originals)) assert.equal(digest(path.join(dir, name)), hash, name);
       assert.equal(fs.existsSync(path.join(dir, 'OptiScaler')), false);

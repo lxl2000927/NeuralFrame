@@ -74,7 +74,7 @@ npm run overlay:build
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-zh-cn-addon.ps1
 ~~~
 
-- overlay:prepare 下载固定版本的 Zig、ReShade SDK 与 ImGui 头文件到 tools/，并校验 Zig 归档。
+- overlay:prepare 下载固定修订的 ReShade 和 ImGui 头文件到 tools/。可以将 `NEURALFRAME_ZIG` 指向现有 Zig 0.14.1。缺少编译器时，脚本会下载并校验便携工具链。
 - overlay:build 生成 dist/overlay/dlss5-lab-overlay.addon64 及配套许可证。
 - build-zh-cn-addon.ps1 生成 payload/enhanced/zh-cn/dlss5-zh-cn.addon32 与 .addon64。
 - 这套脚本使用便携工具链；无需仅为这些构建额外安装完整 Visual Studio IDE。

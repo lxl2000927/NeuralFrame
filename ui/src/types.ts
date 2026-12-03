@@ -1,13 +1,34 @@
+export type NoticeTone = "ok" | "error" | "info";
+export type NoticeAction = { label: string; detail?: string; onClick: () => void };
+export type MessageFn = (text: string, tone?: NoticeTone, actions?: NoticeAction[]) => void;
 export type Game = {
+  searchAliases?: string[];
   key: string;
   name: string;
   dir: string;
   launcher: string;
   poster: string | { url: string; custom?: boolean; tall?: boolean } | null;
   appid?: string | null;
+  storeId?: string | null;
+  favorite?: boolean;
+  movedFrom?: string;
   hero?: string | null;
   tile?: string | null;
   cached?: { api?: string | null; apiLabel?: string; ok?: boolean; installable?: boolean; dx12?: boolean; reason?: string; dlss?: string | null; hasDlss?: boolean; addon?: boolean; optiscaler?: boolean; managed?: boolean } | null;
+};
+export type ForeignInstallInfo = {
+  id: string;
+  tool: string;
+  route?: string | null;
+  exe?: string | null;
+  date?: string | null;
+  filesCount?: number;
+  summary: string;
+};
+export type ReShadeEarlyLoadInfo = {
+  needed: boolean;
+  addons: string[];
+  targets?: { iniRel: string; addons: string[] }[];
 };
 export type Model = {
   id: string;
@@ -50,21 +71,28 @@ export type VramBudget = {
   mfgOverheadMB?: number;
   summary?: string;
 };
+export type ResourcePreset = "auto" | "saving" | "full";
+export type ResourceTier = "saving" | "full";
 export type StatusDiagnostics = {
   gameName?: string;
   graphicsApi?: string;
   hardwareProfile?: string;
   hardwareProfileLabel?: string;
+  resourcePreset?: ResourcePreset;
+  resourceTier?: ResourceTier;
+  resourceLabel?: string;
   neuralStatus?: string;
   mfgStatus?: string;
   dllConflicts?: { severity?: string; message?: string; code?: string }[];
   errorLogs?: string[];
+  foreignInstalls?: ForeignInstallInfo[];
+  reshadeEarlyLoad?: ReShadeEarlyLoadInfo;
   backupStatus?: string;
   combinedStatus?: string;
   combinedBadge?: string;
   coExecution?: {
     bothActive?: boolean;
-    dllConflicts?: unknown[];
+    dllConflicts?: StatusDiagnostics["dllConflicts"];
     slChainCheck?: CoCheck;
     motionVectorCheck?: CoCheck;
     hudFlickerCheck?: CoCheck;
@@ -113,6 +141,7 @@ export type Status = {
     streamline?: NativeRuntimeFile;
   } | null;
   configuredRuntimeStack?: string | null;
+  configuredRuntimeStacks?: { neural?: string; mfg?: string };
   ok: boolean;
   message?: string;
   exePath?: string;
@@ -121,24 +150,29 @@ export type Status = {
   hardwareProfileSource?: HardwareProfileSource;
   hardwareProfileInfo?: HardwareProfile;
   hardwareProfiles?: Record<string, HardwareProfile>;
+  resourcePreset?: ResourcePreset;
+  resourceTier?: ResourceTier;
+  autoResourceTier?: ResourceTier;
+  defaultRuntimeStack?: string;
   gameName?: string;
   bitness?: number;
   diagnostics?: StatusDiagnostics;
-  hardware?: { os?:string; gpu?: { name?: string; nvidiaPresent?: boolean | null; architecture?: { family?: string; sm?: string | null } } };
+  hardware?: { os?:string; gpu?: { name?: string; nvidiaPresent?: boolean | null; vramTotalMB?: number | null; architecture?: { family?: string; sm?: string | null } } };
   neural?: {
     installed?: boolean;
     runtimeVersion?: string;
     overallStatus?: string;
     overallBadge?: string;
-    dependencies?: { hasNeuralDll?: boolean; hasConsumer?: boolean };
+    dependencies?: { hasNeuralDll?: boolean; hasConsumer?: boolean; hasDlssSrDll?: boolean; hasFeeder?: boolean; feederFileVersion?: string | null };
     gpuCompatibility?: { compatible?: boolean; status?: string; reason?: string; badge?: string };
     mode?: string;
     currentModel?: Model;
+    rememberedModelId?: string | null;
     latestCompatibleModel?: Model | null;
     availableModels?: Model[];
     configuredRuntimeStack?: string;
     runtimeStacks?: RuntimeStack[];
-    runtimeStack?: string;
+    runtimeStack?: string | null;
   };
   mfg?: {
     engine?: EngineInfo; advanced?: MfgAdvanced; version?: string; packageId?: string;
@@ -154,6 +188,8 @@ export type Status = {
 };
 export type Details = {
   ok: boolean;
+  linux?: boolean;
+  protonRequired?: boolean;
   launcherProtected?: boolean;
   currentDlss?: { rel: string; version?: string | null; bitness?: number } | null;
   newDlss?: string | null;
@@ -170,13 +206,17 @@ export type Details = {
   installedRoute?: string;
   installedExe?: string;
   installedApi?: string;
+  installedApiLabel?: string;
+  installedReShadeProxy?: "dxgi" | "d3d11";
+  preferredOptiVersion?: string;
   antiCheatWarning?: boolean;
   antiCheatComponents?: string[];
+  foreignInstalls?: ForeignInstallInfo[];
 };
 export type GameExecutable = {
   performanceMonitor?: {installed:boolean; mode?:number; corner?:number};
   path: string; rel: string; api: string; apiLabel: string; bitness: number; size: number;
-  recommendedRoute?: string | null; launcherProtected?: boolean;
+  recommendedRoute?: string | null; recommendationReason?: string | null; launcherProtected?: boolean;
   apiOverride?: string; reshadeProxy?: string; hasNativeDlss?: boolean; hasNativeUpscaler?: boolean;
   hasXeMfgDx12Upscaler?: boolean;
   hasXeMfgVkUpscaler?: boolean;
@@ -193,6 +233,7 @@ export type GameExecutable = {
   sm86NativeKinds?: NativeRuntimeKind[];
   hasAnrAddonHost?: boolean;
   classicMfgIssue?: string | null;
+  classicMfgBackend?: string;
   emulator?: { name: string; system?: string; hint?: string }; installIssue?: string;
   antiCheatWarning?: boolean;
   antiCheatComponents?: string[];
@@ -201,11 +242,12 @@ export type Draft = {
   neuralMode: string;
   neuralModelId: string;
   mfgMode: string;
-  hardwareProfile: string;
+  resourcePreset: ResourcePreset;
   runtimeStack: string;
   hdrCompatibility: boolean;
 };
 export type EncoreSettings = {
+  runtimeFiles?: import("../../src/shared/encore-runtimes.js").EncoreRuntime[];
   mfgMode:string; neuralMode:string; neuralModelId:string; upscaling:string; motion:string;
   nrResolution:string; nrScale:number; nrPasses:number;
   nrPass1Placement?:string; nrPass2Placement?:string; nrPass3Placement?:string; nrPass4Placement?:string;
@@ -251,8 +293,11 @@ export type FileRow = {
   scope?: 'game' | 'shared';
   selectionTarget?: boolean;
   featureMismatch?: boolean;
+  nativeNeural?: boolean;
+  externalOwner?: string;
   bitness?: number | null;
   routeSha256?: string;
+  proxyRoute?: string;
   recordedVersion?: string;
   name: string;
   rel: string;
@@ -271,14 +316,20 @@ export type Inventory = {
   lock?: { at: string } | null;
 };
 export type Preview = {
+  notices?: string[];
+  lock?: Inventory["lock"];
+  clearedSelections?: number;
+  optionalDependencies?: string[];
+  backupBytes?: number;
   token: string;
   dir: string;
   kind: string;
   rows: {
     rel: string;
     action: string;
-    before?: { version?: string | null; sha256?: string } | null;
-    after?: { version?: string | null; sha256?: string } | null;
+    purpose?: 'reuse' | 'optional' | 'required';
+    before?: { version?: string | null; sha256?: string; size?: number } | null;
+    after?: { version?: string | null; sha256?: string; size?: number } | null;
     source?: string;
     backup?: { version?: string | null; create?: boolean } | null;
   }[];
@@ -286,6 +337,28 @@ export type Preview = {
   antiCheat?: { components: string[] };
   externalSteps?: { file: string; args: string[] }[];
 };
+export type ManagedUpdateChange = {
+  rel: string;
+  action: string;
+  beforeVersion?: string | null;
+  afterVersion?: string | null;
+  size?: number;
+};
+export type ManagedUpdateGame = {
+  dir: string;
+  name: string;
+  route?: string;
+  status?: "ready" | "up-to-date" | "skipped";
+  files?: number;
+  bytes?: number;
+  reason?: string;
+  changes?: ManagedUpdateChange[];
+  updated?: boolean;
+  error?: string;
+  warning?: string;
+};
+export type ManagedUpdateProgress = { dir: string; name?: string; index: number; total: number };
+export type ManagedUpdateResult = Result & { token?: string; games?: ManagedUpdateGame[]; updatedCount?: number };
 export type ResetGame = {dir:string; name:string; files?:number; restored?:boolean; error?:string; warning?:string};
 export type ResetProgress = {dir:string; index:number; total:number};
 export type ResetResult = Result & {games?:ResetGame[]; removedPackages?:number; removedBytes?:number};
@@ -294,6 +367,7 @@ export type Result = {
   message?: string;
   code?: string;
   cancelled?: boolean;
+  discarded?: boolean;
   preview?: Preview;
   dependencies?: string[];
   downloads?: { name: string; size: number }[];
@@ -315,11 +389,12 @@ export type BatchScanTask = {
   finishedAt:string|null;
   currentGame:string|null;
   rows:CompatibilityReport["rows"];
+  rowDirs?:string[];
   report?:CompatibilityReport;
   message?:string;
 };
 export type BatchScanProgress =
-  | {taskId:string;status:"running";total:number;index:number;currentGame:string|null;row?:CompatibilityReport["rows"][number]}
+  | {taskId:string;status:"running";total:number;index:number;currentGame:string|null;row?:CompatibilityReport["rows"][number];dir?:string}
   | {taskId:string;status:Exclude<BatchScanTaskStatus, "running">;task:BatchScanTask};
 export type GamePreset = {
   schema: "neuralframe-game-preset";
@@ -331,9 +406,11 @@ export type GamePreset = {
   settings: Record<string, unknown>;
 };
 export type DownloadSourceOptions = {mirror:string;priority:"mirror"|"official"};
+export type DownloadCancelOptions = {discard:true; discardToken:string} | {discard?:false};
 export type Progress = {
   name: string;
   stage: string;
+  discardToken?: string;
   loaded?: number;
   total?: number;
   index?: number;
@@ -400,7 +477,14 @@ export type Library = {
     packages: {id:string;component:string;version:string;source:string;at?:string|null;lastUsedAt?:string|null;size:number;removable:boolean;selected:boolean;bundled:boolean;protectedReason:string}[];
   };
 };
+export type ComponentAddition = { component: string; repo: string; tag: string; version: string; assetName?: string; assetUrl?: string };
+export type ComponentAdditions = { checkedAt: string; items: ComponentAddition[] };
 export type Updates = {
+  initialCheck?: boolean;
+  freshAdditions?: ComponentAddition[];
+  recentAdditions?: ComponentAdditions;
+  recentModelAdditions?: ComponentAdditions;
+  withdrawn?: {provider:string; component:string; tag:string; packageId:string}[];
   publishedCheck?: {at:string;checked:number;total:number};
   checkedAt: string | null;
   nextCheckAt?: number;
@@ -410,6 +494,7 @@ export type Updates = {
     component: string;
     tag: string;
     name: string;
+    url?: string;
     size: number;
     repo: string;
     version?: string;
@@ -477,11 +562,14 @@ export interface Lab {
     theme: string;
     lang?: string;
     safeGraphics?: boolean;
+    maximized?: boolean;
     groupGamesByStore?: boolean;
   }>;
-  window(action: string): Promise<void>;
+  window(action: string): Promise<{ maximized?: boolean } | void>;
   onWindowFocus?(fn: (focused: boolean) => void): () => void;
+  onWindowMaximized?(fn: (maximized: boolean) => void): () => void;
   library(): Promise<Game[]>;
+  bundledDlssVersion?(): Promise<string | null>;
   artFetch(
     dir: string,
     name: string,
@@ -489,35 +577,36 @@ export interface Lab {
     kind?: "tile" | "cover" | "hero",
     options?: { retry?: boolean; invalidUrl?: string },
   ): Promise<{ cover?: string; hero?: string; tile?: string; error?: string }>;
+  scanCards(dirs: string[]): Promise<NonNullable<Game["cached"]>[]>;
   scan(dir: string): Promise<NonNullable<Game["cached"]>>;
   details(dir: string, priority?: "selection"): Promise<Details>;
   enhancedStatus(dir: string, profileId?: string, priority?: "selection"): Promise<Status>;
   enhancedApply(
     dir: string,
-    config: Partial<Draft> & {route?: "encore" | import("../../src/shared/install-routes.js").ComponentRoute; performanceMonitor?:number | {install?:true;mode?:number;corner?:number}; graphics?:GraphicsRouteSettings; exePath?: string; apiOverride?: string; encore?: Partial<EncoreSettings>;
-      encorePackageId?:string; mfgPackageId?:string; mfgAdvanced?:MfgAdvanced; resetNeuralTuning?:boolean},
+    config: Partial<Draft> & {hardwareProfile?: string; route?: "encore" | import("../../src/shared/install-routes.js").ComponentRoute; performanceMonitor?:number | {install?:true;mode?:number;corner?:number}; graphics?:GraphicsRouteSettings; exePath?: string; apiOverride?: string; encore?: Partial<EncoreSettings>;
+      encorePackageId?:string; mfgPackageId?:string; mfgAdvanced?:MfgAdvanced; resetNeuralTuning?:boolean; replaceComponentModel?:boolean; expectedComponentModel?:string; rememberNeuralModelOnly?:boolean},
     token?: string,
   ): Promise<Result>;
   componentInventory(dir: string): Promise<Inventory>;
   componentRuntime(dir: string): Promise<Runtime>;
   componentLock(dir: string, on: boolean): Promise<Result>;
   componentPrepare(ids: string[], source?: DownloadSourceOptions | string): Promise<Result>;
-  componentCancelPrepare(options?:{discard?:boolean}): Promise<void>;
+  componentCancelPrepare(options?:DownloadCancelOptions): Promise<Result>;
   onComponentProgress(fn: (p: Progress) => void): () => void;
   onJob(fn: (event: { dir?: string; code: string; params?: unknown; data?: unknown }) => void): () => void;
   restoreGame(dir: string, token?: string): Promise<Result>;
   restoreStatus(dir: string): Promise<{ canRestore: boolean }>;
   libraryComponents(dir?: string): Promise<Library>;
-  librarySelection(dir: string): Promise<Result & {selected?: Record<string,string>}>;
+  librarySelection(dir: string, includePresetRollback?: boolean): Promise<Result & {selected?: Record<string,string>; presetRollback?: {id:string; name:string; files:number}}>;
   libraryCheck(manual?:boolean): Promise<Updates & Result>;
   libraryDownload(id: string, source?: DownloadSourceOptions | string): Promise<Result>;
-  libraryCancel(options?:{discard?:boolean}): Promise<unknown>;
+  libraryCancel(options?:DownloadCancelOptions): Promise<Result>;
   onLibraryProgress(fn: (p: Progress) => void): () => void;
   librarySelect(
     dir: string,
     selection: Record<string, string>,
   ): Promise<Result>;
-  libraryApply(dir: string, token?: string, selection?: Record<string, string>): Promise<Result>;
+  libraryApply(dir: string, token?: string, selection?: Record<string, string>, mode?: "patch", presetName?:string): Promise<Result>;
   libraryCheckRuntime(id: string): Promise<Result>;
   libraryRollback(dir: string, id: string, token?: string): Promise<Result>;
   libraryImport(component: string): Promise<Result>;
@@ -529,6 +618,13 @@ export interface Lab {
   unhide(dir: string): Promise<boolean>;
   removeFolder(dir: string): Promise<unknown>;
   launchGame(dir: string): Promise<Result>;
+  launchGameExe?(dir: string, exePath?: string): Promise<Result>;
+  toggleFavorite(dir: string, on?: boolean): Promise<Result & { favorite?: boolean }>;
+  acknowledgePresetMoves(dirs: string[]): Promise<Result>;
+  reshadeEarlyLoad(dir: string, token?: string): Promise<Result & { addons?: string[] }>;
+  previewManagedUpdates(): Promise<ManagedUpdateResult>;
+  applyManagedUpdates(token: string, selectedDirs: string[]): Promise<ManagedUpdateResult>;
+  onManagedUpdatesProgress(fn: (progress: ManagedUpdateProgress) => void): () => void;
   open(dir: string): Promise<unknown>;
   openComponentFolder(dir: string, rel: string, scope: 'game' | 'shared'): Promise<Result>;
   openProject(dest: string | {componentSource: string}): Promise<unknown>;

@@ -22,6 +22,8 @@ const cases = [
   ['DX12 native DLSS RR', {hasXeMfgDlssRrDx12:true},true],
   ['DX12 generic DLSS modules without suitable exports', {hasNativeDlss:true,hasNativeDlssFg:true}, false],
   ['Vulkan native DLSS SR', { api:'vulkan', apiLabel:'Vulkan', hasNativeDlss:true, hasXeMfgDlssSrVk:true }, true],
+  ['Proton Vulkan recommends XeMFG on RTX', {api:'vulkan',apiLabel:'Vulkan',hasNativeDlss:true,hasXeMfgDlssSrVk:true}, true,false,
+    {os:'Linux 6.17 (x64)',gpu:'NVIDIA GeForce RTX 3070',nvidia:true}],
   ['Vulkan native DLSS RR', {api:'vulkan',apiLabel:'Vulkan',hasXeMfgDlssRrVk:true},true],
   ['Vulkan OptiScaler 10 host with only DLSS RR', {api:'vulkan',apiLabel:'Vulkan',xeMfgOptiHost:'dx12-vulkan',hasXeMfgDlssRrVk:true},false],
   ['Vulkan generic DLSS without Vulkan exports', {api:'vulkan',apiLabel:'Vulkan',hasNativeDlss:true},false],
@@ -53,13 +55,15 @@ const cases = [
   ['AFMF absent for DirectX 9', {api:'d3d9',apiLabel:'DirectX 9'}, false, false, {afmf:false}],
 ];
 
-async function verifyOptiFg(page, setup, backend, targetDir, input, fullCheck) {
-  await setup.getByRole('button',{name:'查看 ' + optiFgName + ' 设置',exact:true}).click();
+async function verifyOptiFg(page, setup, scheme, targetDir, input, fullCheck) {
+  await expect(scheme.locator('[data-route="optifg"]')).toBeChecked();
+  await scheme.locator('[data-route="optifg"]').click();
   const panel = page.getByRole('region',{name:optiFgName,exact:true});
-  await expect(backend).toHaveAttribute('data-value','optifg');
-  await expect(panel.getByRole('radio',{name:/OptiFG · FSR 帧生成/})).toBeFocused();
+  await expect(scheme).toHaveAttribute('data-value','optifg');
+  await expect(scheme.getByRole('radio',{name:/OptiFG · FSR 帧生成/})).toBeFocused();
   await expect(panel.getByText('OptiScaler · AMD FidelityFX',{exact:true})).toBeVisible();
-  await expect(panel.getByRole('radio',{name:/NVIDIA DLSS 帧生成/})).toContainText('需要 NVIDIA 显卡');
+  await expect(scheme.getByRole('radio',{name:/Feeder \+ ReShade/})).toContainText('需 N 卡');
+  await expect(scheme.getByRole('radio',{name:/Feeder \+ ReShade/})).toBeDisabled();
   await expect(panel.getByText(/Upscaler 输入和 FSR FG 输出/)).toBeVisible();
   await expect(panel.getByText(/已启用的 DLSS 神经渲染/)).toBeVisible();
   await expect(panel.getByText(/FG Active 和 HUD Fix/)).toBeVisible();
@@ -75,11 +79,11 @@ async function verifyOptiFg(page, setup, backend, targetDir, input, fullCheck) {
   await exe.click();
   await page.getByRole('option',{name:/^Alt\\game.exe/}).click();
   await expect(panel).toHaveCount(0);
-  await expect(backend).toHaveAttribute('data-value','reshade');
+  await expect(scheme).toHaveAttribute('data-value','');
   await exe.click();
   await page.getByRole('option',{name:/^game.exe/}).click();
-  await setup.getByRole('button',{name:'查看 ' + optiFgName + ' 设置',exact:true}).click();
-  await expect(panel.getByRole('radio',{name:/OptiFG · FSR 帧生成/})).toBeFocused();
+  await scheme.locator('[data-route="optifg"]').click();
+  await expect(scheme.getByRole('radio',{name:/OptiFG · FSR 帧生成/})).toBeFocused();
   const preview = panel.getByRole('button',{name:'预览帧生成设置'});
   await preview.click();
   await page.getByRole('heading',{name:'应用前变更预览'}).waitFor();
@@ -128,22 +132,20 @@ async function runCase(label, input, eligible, pluginEligible, machine = {}) {
     }, {dir:targetDir, input: {...base, ...input}, optiFg:machine.optiFg, catalog: {
       profiles: HARDWARE_PROFILES, models: MODEL_DATABASE, stacks: RUNTIME_STACKS, neuralMode: 'latest_compatible',
       os: machine.os || 'Windows_NT 10.0.26100 (x64)',
-      gpu: {name: machine.gpu || 'AMD Radeon RX 7800 XT', nvidiaPresent: !!machine.gameSwitch, architecture: {sm: machine.gameSwitch?'sm_86':null}},
+      gpu: {name: machine.gpu || 'AMD Radeon RX 7800 XT', nvidiaPresent: !!(machine.gameSwitch || machine.nvidia), architecture: {sm: machine.gameSwitch || machine.nvidia ? 'sm_86' : null}},
     }});
     await page.getByRole('navigation').getByRole('button', {name: '游戏', exact: true}).click();
     if (machine.multiExe) await page.locator('.game-list').getByRole('button',{name:/Unconfigured game/}).click();
     const setup = page.getByRole('region', {name: '安装与运行环境'});
-    const backend = setup.getByRole('combobox', {name: '渲染后端', exact: true});
-    await backend.click();
-    await expect(page.getByRole('option', {name: routeName, exact: true})).toHaveCount(eligible ? 1 : 0);
-    await expect(page.getByRole('option', {name: pluginName, exact: true})).toHaveCount(pluginEligible ? 1 : 0);
-    await expect(page.getByRole('option', {name: optiFgName, exact: true})).toHaveCount(machine.optiFg ? 1 : 0);
-    await page.keyboard.press('Escape');
-    const engine = page.getByRole('radio', {name: /XeMFG 独立帧生成/});
+    const scheme = setup.getByRole('radiogroup', {name: '实现方案', exact: true});
+    await expect(scheme.getByRole('radio', {name: new RegExp(routeName)})).toHaveCount(eligible ? 1 : 0);
+    await expect(scheme.getByRole('radio', {name: new RegExp(pluginName)})).toHaveCount(pluginEligible ? 1 : 0);
+    await expect(scheme.getByRole('radio', {name: new RegExp(optiFgName)})).toHaveCount(machine.optiFg ? 1 : 0);
+    const engine = scheme.getByRole('radio', {name: /XeMFG 独立帧生成/});
     const afmf = setup.getByRole('button', {name:'查看 AMD 官方 AFMF 说明'});
     if (eligible || pluginEligible || machine.optiFg || machine.afmf === false) await expect(afmf).toHaveCount(0);
     if (machine.optiFg) {
-      await verifyOptiFg(page,setup,backend,targetDir,{...base,...input},machine.multiExe);
+      await verifyOptiFg(page,setup,scheme,targetDir,{...base,...input},machine.multiExe);
       if (machine.english) {
         const nav = page.getByRole('navigation');
         await nav.getByRole('button',{name:'设置',exact:true}).click();
@@ -151,13 +153,14 @@ async function runCase(label, input, eligible, pluginEligible, machine = {}) {
         await page.getByRole('option',{name:'English',exact:true}).click();
         await nav.getByRole('button',{name:'Games',exact:true}).click();
         const englishPanel=page.getByRole('region',{name:'OptiFG · FSR Frame Generation',exact:true});
-        if (!await englishPanel.count()) await page.getByRole('button',{name:'View OptiFG · FSR Frame Generation settings',exact:true}).click();
         await expect(englishPanel.getByText('Detected game upscaler inputs · FSR 3',{exact:true})).toBeVisible();
         await expect(englishPanel.getByText(/changes an Auto or DLSS upscaling backend to FidelityFX/)).toBeVisible();
       }
       return;
     }
     if (machine.afmf) {
+      await expect(scheme.locator('button:enabled')).toHaveCount(0);
+      await expect(scheme).toHaveAttribute('data-value','');
       await expect(setup.getByText(/RX 6000 系列需要独占全屏/)).toHaveCount(machine.exclusive ? 1 : 0);
       await afmf.click();
       assert.equal(await page.evaluate(()=>window.qa.audit().projectLink),'amd-afmf');
@@ -165,11 +168,12 @@ async function runCase(label, input, eligible, pluginEligible, machine = {}) {
     }
     if (pluginEligible) {
       await expect(engine).toHaveCount(0);
-      await setup.getByRole('button', {name: '查看 ' + pluginName + ' 设置', exact: true}).click();
+      await expect(scheme.locator('[data-route="xemfg-optiscaler"]')).toBeChecked();
+      await scheme.locator('[data-route="xemfg-optiscaler"]').click();
       const plugin = page.getByRole('region', {name: pluginName, exact:true});
-      await expect(backend).toHaveAttribute('data-value', 'xemfg-optiscaler');
+      await expect(scheme).toHaveAttribute('data-value', 'xemfg-optiscaler');
       await expect(plugin.getByText(/Upscaler 输入和 XeFG 输出/)).toBeVisible();
-      await expect(plugin.getByRole('radio',{name:/XeMFG · OptiScaler 插件/})).toBeFocused();
+      await expect(scheme.getByRole('radio',{name:/XeMFG · OptiScaler 插件/})).toBeFocused();
       await expect(plugin.getByRole('combobox')).toHaveCount(0);
       const upgrade=plugin.getByRole('checkbox',{name:/同步更新已识别的 OptiScaler 宿主/});
       await expect(upgrade).not.toBeChecked();
@@ -194,15 +198,45 @@ async function runCase(label, input, eligible, pluginEligible, machine = {}) {
       return;
     }
     await expect(engine).toBeVisible();
-    if (machine.gameSwitch) await engine.click();
-    else await setup.getByRole('button', {name: '查看 ' + routeName + ' 设置', exact: true}).click();
-    await expect(backend).toHaveAttribute('data-value', 'xemfg');
+    if (machine.gameSwitch) {
+      const nvidia = scheme.getByRole('radio', {name:/Feeder \+ ReShade/});
+      const anr = scheme.getByRole('radio', {name:/^ANR FG B20/});
+      for (const choice of [anr, engine, nvidia, engine, anr, nvidia]) {
+        await choice.click();
+        await expect(choice).toBeChecked();
+        if (choice === engine) {
+          await expect(page.getByRole('region', {name:routeName, exact:true})).toBeVisible();
+        } else {
+          await expect(page.getByRole('region', {name:'神经渲染配置', exact:true})).toBeVisible();
+          await expect(page.getByRole('region', {name:'多帧生成配置', exact:true})).toBeVisible();
+        }
+      }
+      await engine.click();
+    } else {
+      await expect(engine).toBeChecked();
+      await expect(engine).toContainText('推荐');
+      await expect(scheme.locator('[data-route="feeder"]')).toBeDisabled();
+      if (machine.nvidia) await expect(scheme.locator('[data-route="feeder"]')).toHaveAttribute('title',/Proton/);
+      const alternate = scheme.locator('[data-route="anr"]:enabled');
+      if (await alternate.count()) {
+        await alternate.click();
+        await expect(engine).toContainText('推荐');
+        await setup.getByRole('button',{name:'恢复推荐方案'}).click();
+        await expect(engine).toBeChecked();
+      }
+      await engine.click();
+    }
+    await expect(scheme).toHaveAttribute('data-value', 'xemfg');
     const panel = page.getByRole('region', {name: routeName, exact: true});
-    await expect(panel.getByRole('radio',{name:/XeMFG 独立帧生成/})).toBeFocused();
+    await expect(scheme.getByRole('radio',{name:/XeMFG 独立帧生成/})).toBeFocused();
     assert.equal(await panel.evaluate(node=>node.scrollWidth <= node.clientWidth+1), true);
     if(label === cases[0][0] && process.env.NEURALFRAME_QA_OUT)
       await panel.screenshot({path:path.join(process.env.NEURALFRAME_QA_OUT,'xemfg-960.png')});
     const multiplier = panel.getByRole('combobox', {name: 'XeMFG 固定倍率', exact: true});
+    async function chooseMultiplier(value) {
+      await multiplier.click();
+      await page.getByRole('option', {name: value + '×', exact: true}).click();
+    }
     await expect(multiplier).toHaveAttribute('data-value', '2');
     const gameSwitch=panel.getByRole('combobox',{name:'XeMFG 接入方式',exact:true});
     if (machine.gameSwitch) {
@@ -216,11 +250,18 @@ async function runCase(label, input, eligible, pluginEligible, machine = {}) {
       await page.getByRole('heading',{name:'应用前变更预览'}).waitFor();
       const patch=await page.evaluate(()=>window.qa.audit().requests.at(-1).patch);
       assert.deepEqual(patch.graphics,{multiplier:2,xeMode:'compatibility'});
+      await page.getByRole('button', {name:'确认应用', exact:true}).click();
+      await expect(panel.getByText('已保存的固定倍率').locator('+ dd')).toHaveText('2×');
+      await gameSwitch.click();
+      await page.getByRole('option', {name:/^自动/}).click();
+      await chooseMultiplier(3);
+      await chooseMultiplier(2);
+      assert.deepEqual((await preview()).graphics, {xeMode:'auto'}, 'Reverting only the multiplier keeps the integration mode change');
       return;
     }
     await expect(gameSwitch).toHaveCount(0);
     await expect(panel.getByText(input.api === 'vulkan' ? /Vulkan 下需在游戏中启用原生 DLSS 超分/ : /AMD 显卡优先选择 XeSS/)).toBeVisible();
-    await expect(page.getByRole('combobox', {name: /同时启用 DLSS 神经渲染|神经渲染模型|补帧引擎/})).toHaveCount(0);
+    await expect(page.getByRole('combobox', {name: /同时启用 DLSS 神经渲染|神经渲染模型|补帧算法|补帧引擎/})).toHaveCount(0);
     if (label !== cases[0][0]) return;
 
     async function preview() {
@@ -235,9 +276,29 @@ async function runCase(label, input, eligible, pluginEligible, machine = {}) {
     await multiplier.click();
     await expect(page.getByRole('option')).toHaveCount(5);
     await page.getByRole('option', {name: '5×', exact: true}).click();
+    await expect(panel.locator('.pending-setting')).toHaveText('尚未配置 → 待应用 5×');
     assert.deepEqual((await preview()).graphics, {multiplier: 5});
     await page.getByRole('button', {name: '确认应用', exact: true}).click();
     await expect(panel.getByText('已保存的固定倍率').locator('+ dd')).toHaveText('5×');
+    const gameRow = page.locator('.game-list').getByRole('button', {name:/Workflow test/});
+    const dirtyDot = gameRow.getByLabel('有待应用的修改');
+    const applyBar = page.locator('.apply-bar');
+    await chooseMultiplier(3);
+    await expect(dirtyDot).toBeVisible();
+    await expect(panel.locator('.pending-setting')).toHaveText('已保存 5× → 待应用 3×');
+    await expect(applyBar).toContainText('配置待应用');
+    await chooseMultiplier(5);
+    await expect(dirtyDot).toHaveCount(0);
+    await expect(panel.locator('.pending-setting')).toHaveCount(0);
+    await expect(applyBar).toContainText('配置已读取');
+    await expect(applyBar.getByRole('button', {name:'撤销',exact:true})).toBeDisabled();
+    await page.locator('.game-list').getByRole('button', {name:/Unconfigured game/}).click();
+    await expect(dirtyDot).toHaveCount(0);
+    await gameRow.click();
+    await expect(multiplier).toHaveAttribute('data-value','5');
+    assert.equal((await preview()).graphics, undefined, 'Reverting to the saved fixed multiplier leaves no write in the preview');
+    await cancel();
+    await expect(page.locator('.installed-hotkeys')).toHaveText(/Backspace\s*XeMFG/);
     const more = page.locator('.apply-bar').getByRole('button', {name: '更多操作', exact: true});
     async function refresh() {
       await more.click();
@@ -258,8 +319,16 @@ async function runCase(label, input, eligible, pluginEligible, machine = {}) {
     await expect(gamePreset.locator('.preset-row').filter({hasText:'Game-controlled mode'})).toHaveCount(0);
     await gamePreset.getByRole('button',{name:'关闭',exact:true}).click();
     await panel.getByRole('button', {name: '切换为固定 3×'}).click();
+    await expect(dirtyDot).toBeVisible();
+    await expect(panel.locator('.pending-setting')).toHaveText('已保存 关闭 → 待应用 3×');
     assert.deepEqual((await preview()).graphics, {multiplier: 3});
     await cancel();
+    await applyBar.getByRole('button',{name:'撤销',exact:true}).click();
+    await page.evaluate(dir => window.qa.setGraphicsOnDisk(dir, {dynamic:true, enabled:true, multiplier:3}), dir);
+    await refresh();
+    await expect(panel.getByText('已保存的 XeMFG 开关').locator('+ dd')).toHaveText('开启');
+    await panel.getByRole('button',{name:'切换为固定 3×'}).click();
+    await expect(panel.locator('.pending-setting')).toHaveText('已保存 动态 → 待应用 3×');
     await page.getByRole('tab', {name: '运行诊断', exact: true}).click();
     const readout = page.getByRole('region', {name: 'XeMFG 磁盘配置'});
     await expect(readout).toContainText('没有 XeMFG 专用的实时帧率或倍率读数');

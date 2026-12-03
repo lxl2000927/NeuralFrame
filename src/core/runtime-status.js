@@ -142,7 +142,16 @@ function parseMfgStatus(log, proc, now) {
     requestedMode:s.followGame ? 'follow' : s.mode, appliedMode:s.appliedMode,
     dynamicSupported:s.dynamicMfgSupportKnown === true ? s.dynamicMfgSupported === true : null,
     evidence:`PID=${s.pid}; getStateResult=${s.getStateResult}; dlssgStatus=${s.dlssgStatus}; actualFramesPresented=${s.actualFramesPresented}; stateSampleAgeMs=${s.stateSampleAgeMs}`};
-  if(s.restartRequired || s.streamlineRebuildRequired)return state('restart','需要重启游戏','插件明确报告重建或重启请求。',extra);
+  // MFG Unlocker 1.7.2 holds Ada at 2x for 310.1–310.6 providers.
+  // Use the provider selected by this process, not an installed or requested DLL.
+  const limited = s.gpuFamily === 1 && s.activeProviderVersionMajor === 310 &&
+    Number.isInteger(s.activeProviderVersionMinor) && s.activeProviderVersionMinor >= 1 && s.activeProviderVersionMinor <= 6 &&
+    Number.isInteger(s.activeProviderVersionBuild) && s.activeProviderVersionBuild >= 0 &&
+    s.safeMaximumMultiplier === 2 && s.requestedMultiplierLimited === true &&
+    s.mode === 'fixed' && !s.followGame && extra.requestedMultiplier > 2;
+  const limitState = () => state('limited','当前 DLSS-G 运行库上限为 2×',
+    `RTX 40 使用 DLSS-G 310.${s.activeProviderVersionMinor}.${s.activeProviderVersionBuild} 时，独立加载器最多支持 2×。已请求 ${extra.requestedMultiplier}×，重启并继续使用该运行库仍受此限制。`,extra);
+  if(!limited && (s.restartRequired || s.streamlineRebuildRequired))return state('restart','需要重启游戏','插件明确报告重建或重启请求。',extra);
   if(s.getStateSeen && (s.getStateResult!==0 || s.dlssgStatus!==0))return state('error','帧生成报告错误','DLSS-G 状态调用或运行状态返回错误。',extra);
   if(s.applied===true && s.appliedFrameGenerationOn===false)return state('off','帧生成已关闭','插件确认当前应用的帧生成开关为关闭。',extra);
   const sampleAt = log.mtime - s.stateSampleAgeMs;
@@ -162,9 +171,10 @@ function parseMfgStatus(log, proc, now) {
         extra.sourceFps=s.realFpsMilli/1000;extra.reportedOutputFps=s.dlssFpsMilli/1000;
       }
     }
+    if (limited) return limitState();
     return state(count>=2?'active':'idle',count>=2?`帧生成生效 · 提供程序 ${count} 帧`:'当前未观察到补帧',`${s.appliedMode === 'dynamic' ? '已应用动态补帧' : `已应用请求 ${s.appliedMultiplier || '—'}×`}；提供程序呈现 ${count} 帧${s.pending?'，新请求仍在等待应用':''}。`,extra);
   }
-  return state('waiting','插件在线，等待输出采样','已读到当前游戏的状态文件；尚无新鲜、成功的 DLSS-G 输出状态。',extra);
+  return limited ? limitState() : state('waiting','插件在线，等待输出采样','已读到当前游戏的状态文件；尚无新鲜、成功的 DLSS-G 输出状态。',extra);
 }
 function moduleState(runtime, file) {
   if(!/\.(dll|addon32|addon64|asi|exe)$/i.test(file))return state('resource','配置 / 资源','此类文件不作为进程模块加载。');
@@ -192,7 +202,13 @@ class RuntimeStatus {
     let scan=this.scans.get(key(dir));
     if(!scan || this.clock()-scan.at>30000){scan={value:await this.scan(dir),at:this.clock()};this.scans.set(key(dir),scan);if(this.scans.size>32)this.scans.delete(this.scans.keys().next().value);}
     const helper = /crash(?:report|handler|pad_handler)|(?:launcher|helper)(?:32|64)?\.exe$|^(?:unins|dlss5-feed-host)/i;
-    const candidates=[scan.value.chosen,...(scan.value.exeCandidates||[])].filter(x=>x && !helper.test(path.basename(x.path)));
+    const wuwa = require('./wuthering-waves');
+    const protectedRoot = wuwa.gameRoot(dir, scan.value.chosen?.path);
+    const client = protectedRoot && path.join(protectedRoot, wuwa.CLIENT);
+    const scanned = [scan.value.chosen, ...(scan.value.exeCandidates || [])].filter(Boolean);
+    // The WuWa launcher and SDK helper can both stay alive alongside the client.
+    const candidates = client ? [scanned.find(x => key(x.path) === key(client)) || {path:client, bitness:64}]
+      : scanned.filter(x => !helper.test(path.basename(x.path)));
     const executables=[...new Set(candidates.map(x=>x.path))];
     if(!executables.length)return this.empty('unreadable','未定位游戏可执行文件','请检查所选游戏目录或手动指定实际游戏 EXE；启动器不用于判断游戏运行状态。');
     let answer;try{answer=await this.query(executables);}catch{return this.empty('unreadable','进程检测失败','进程查询超时或被系统拒绝；可稍后刷新。');}

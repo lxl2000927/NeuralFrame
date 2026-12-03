@@ -19,10 +19,8 @@ function relativeExe(value) {
 // The optional engines have their own hardware policy. Use the same preflight
 // that applies them and avoid evaluating component files or preparing assets.
 function routeAvailable(route, dir, scan, target, gpu) {
-  if (gpu?.nvidiaPresent === false && ['native', 'feeder', 'renodx', 'optiscaler'].includes(route)) return false;
-  if ((route === 'anr' || route === 'anr-addon') && installRoutes.anrGpuReason(gpu?.name)) return false;
+  if (installRoutes.routeGpuReason(route, gpu)) return false;
   if (route === 'encore' || route.startsWith('sm86')) {
-    if (gpu?.nvidiaPresent === false) return false;
     try {
       if (route === 'encore') require('./encore').assertTarget(dir, scan, target, gpu?.name);
       else require('./optional-graphics').validateTarget({
@@ -48,6 +46,8 @@ function assess({name, dir, scan, target, hardware, antiCheat, installIssue, lin
   });
   if (installIssue) return {...common, status: 'unsupported', message: '此目录由模组管理器管理。'};
   if (linux && !proton) return {...common, status: 'verify', message: '请在 Steam 中用 Proton 启动一次并确认兼容环境。'};
+  const switchIssue = installRoutes.vulkanSwitchIssue(scan.install?.api,target);
+  if (switchIssue) return {...common, status:'verify', message:switchIssue};
   let routes;
   if (target.launcherProtected) {
     const client = /(?:^|[\\/])Client[\\/]Binaries[\\/]Win64[\\/]Client-Win64-Shipping\.exe$/i.test(target.path);
@@ -58,7 +58,7 @@ function assess({name, dir, scan, target, hardware, antiCheat, installIssue, lin
     routes = [...installRoutes.routesFor(target), ...installRoutes.componentRoutesFor(target)]
       .filter(route => routeAvailable(route, dir, scan, target, gpu));
   }
-  if (linux && target.api === 'vulkan') routes = routes.filter(route => ['xemfg', 'xemfg-optiscaler'].includes(route));
+  routes = routes.filter(route => installRoutes.platformAllowsRoute(linux, target.api, route));
   const uncertainGpu = gpu?.nvidiaPresent == null;
   const ambiguousApi = !target.api || target.apiLabel === 'DirectX 11/12';
   const needsReview = antiCheat || ambiguousApi || uncertainGpu || (!routes.length && candidateCount > 1);
@@ -69,8 +69,7 @@ function assess({name, dir, scan, target, hardware, antiCheat, installIssue, lin
   else if (uncertainGpu) message = '显卡识别尚未完成，请在游戏详情中确认。';
   else if (!routes.length) message = '当前程序、图形 API 与显卡没有匹配的安装路线。';
   const preferred = installRoutes.recommendedRoute(scan, target);
-  const recommendedRoute = routes.includes(preferred) ? preferred :
-    ['xemfg-optiscaler', 'optifg', 'xemfg', 'anr'].find(route => routes.includes(route)) || routes[0] || '';
+  const recommendedRoute = installRoutes.preferredAvailableRoute(routes, preferred);
   const driverHint = !routes.length && installRoutes.routesFor(target).includes('feeder')
     ? installRoutes.afmfDriverMode(target, hardware) : null;
   return {...common, status, routes, recommendedRoute, driverHint, message};

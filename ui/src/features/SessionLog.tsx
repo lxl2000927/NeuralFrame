@@ -67,6 +67,15 @@ function LogItem({ row }: { row: JobRow }) {
   ) : <div className="session-log-row">{body}</div>}</li>;
 }
 
+export function SessionLogList({ rows }: { rows: JobRow[] }) {
+  return (
+    <div className="session-log-scroll" tabIndex={0} role="region" aria-label={t("日志记录，最新在前")}>
+      <div className="session-log-columns" aria-hidden="true"><span>{t("时间")} ↓</span><span>{t("操作")}</span><span>{t("内容")}</span></div>
+      <ul>{rows.slice().reverse().map(row => <LogItem key={row.id} row={row} />)}</ul>
+    </div>
+  );
+}
+
 export function SessionLog({ rows, clear }: { rows: JobRow[]; clear: () => void }) {
   const [open, setOpen] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; detail?: string } | null>(null);
@@ -108,10 +117,7 @@ export function SessionLog({ rows, clear }: { rows: JobRow[]; clear: () => void 
         </div>
       </div>
       <div id={id} hidden={!open}>
-        {open && (rows.length ? <div className="session-log-scroll" tabIndex={0} role="region" aria-label={t("日志记录，最新在前")}>
-          <div className="session-log-columns" aria-hidden="true"><span>{t("时间")} ↓</span><span>{t("操作")}</span><span>{t("内容")}</span></div>
-          <ul>{rows.slice().reverse().map(row => <LogItem key={row.id} row={row} />)}</ul>
-        </div> : <p className="session-log-empty">{t("暂无操作记录。")}</p>)}
+        {open && (rows.length ? <SessionLogList rows={rows} /> : <p className="session-log-empty">{t("暂无操作记录。")}</p>)}
       </div>
     </section>
   );

@@ -11,7 +11,9 @@ const {isSteamMiles} = require('./steam-identity');
 
 const packIds = Object.freeze({sr:'sm86-native-sr', rr:'rr-modern', fg:'sm86-native-fg', streamline:'sm86-native-streamline'});
 const coreNames = {'nvngx_dlss.dll':'sr','nvngx_dlssd.dll':'rr','nvngx_dlssg.dll':'fg'};
-const slNames = new Set(packs.find(p=>p.id===packIds.streamline).files
+const streamlinePack = packs.find(p=>p.id===packIds.streamline);
+const gamePlugins = new Set(['sl.dlss_nr.dll', 'sl.latewarp.dll']);
+const slNames = new Set(streamlinePack.files
   .map(file=>path.basename(file.path).toLowerCase()).filter(name=>name.startsWith('sl.') && name.endsWith('.dll')));
 const hash = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const key = rel => path.normalize(rel).toLowerCase();
@@ -37,7 +39,7 @@ function available(scan) {
   }
   const sl=(scan.streamlineFiles || []).filter(native);
   const folders=new Set(sl.filter(f=>/^sl\.(?:dlss(?:_[gd])?|common)\.dll$/i.test(f.name)).map(f=>key(path.dirname(f.rel))));
-  result.streamline=sl.filter(f=>folders.has(key(path.dirname(f.rel))) && parts(f.version)[0]===2);
+  result.streamline=sl.filter(f=>folders.has(key(path.dirname(f.rel))) && parts(f.version)[0]===2 && !gamePlugins.has(f.name.toLowerCase()));
   return result;
 }
 
@@ -69,8 +71,15 @@ function streamlineTargets(scan,targets,byName) {
   const companions=[];
   for (const dir of new Set(targets.map(f=>path.dirname(f.path)))) {
     const present=new Map(fs.readdirSync(dir).map(name=>[name.toLowerCase(),name]));
-    const unsupported=[...present.keys()].find(n=>/^sl\..+\.dll$/i.test(n) && !slNames.has(n));
-    const incompatible=scan.streamlineFiles.find(f=>key(path.dirname(f.path))===key(dir) && f.name.toLowerCase()!=='sl.interposer.dll' &&
+    const plugins=scan.streamlineFiles.filter(f=>key(path.dirname(f.path))===key(dir));
+    // Game-owned companions may coexist with this SDK but never enter the write plan.
+    const unsupported=[...present.keys()].find(name=>{
+      if (!/^sl\..+\.dll$/i.test(name) || slNames.has(name)) return false;
+      const file=plugins.find(f=>f.name.toLowerCase()===name);
+      return !gamePlugins.has(name) || file?.bitness!==64 || !file.version ||
+        apply.compareVersions(file.version,streamlinePack.version)!==0;
+    });
+    const incompatible=plugins.find(f=>f.name.toLowerCase()!=='sl.interposer.dll' &&
       (!f.version || parts(f.version)[0]!==2 || f.bitness!==64));
     if (unsupported || incompatible) throw Error('已有 Streamline 插件不在匹配组内：'+(unsupported || incompatible.rel));
     const required=['RTXFG-Streamline-LICENSE.txt'];

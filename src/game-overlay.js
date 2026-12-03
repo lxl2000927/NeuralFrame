@@ -4,11 +4,7 @@ const {readNative}=require('./overlays');
 const journal = require('./core/file-journal');
 // Refuse unsupported routes BEFORE the game installer changes files. OptiScaler
 // and the x86 helper architecture are deliberately not advertised as supported.
-// The routes the panel can attach to. It rides on ReShade's Direct3D path, so
-// what matters is that ReShade is installed under dxgi - which is true of the
-// DLSS Tool route as much as of native and Feeder. Leaving it off this list is
-// why a game installed that way got no overlay file at all, silently.
-function routes(target){return target?.bitness===64&&target.api==='dxgi'&&target.apiLabel!=='DirectX 10'?['native','feeder']:[];}
+const {overlayRoutes: routes} = require('./shared/install-routes');
 function prepare({library,target,route}){
   if(!routes(target).includes(route))throw Error('The in-game overlay currently supports 64-bit DX11/DX12 only.');
   const entry=library.resolve('builtin');

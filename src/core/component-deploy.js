@@ -8,6 +8,10 @@ function digest(file) {
   return Buffer.isBuffer(source) ? crypto.createHash('sha256').update(source).digest('hex') : diskDigest(source);
 }
 const same=(a,b)=>path.resolve(a).toLowerCase()===path.resolve(b).toLowerCase();
+function updateMfgFingerprint(manifest, rel, before, after) {
+  const owned = manifest.mfg?.files?.[rel];
+  if (owned?.installed === before) owned.installed = after;
+}
 function executableStamp(file) {
   try {
     const stat = fs.lstatSync(file);
@@ -17,42 +21,108 @@ function executableStamp(file) {
     throw error;
   }
 }
-function resolveManagedSelection(lib, selected, request) {
-  if (request.config?.performanceMonitor !== undefined || request.config?.route === 'hud' ||
-      require('./optional-graphics').isRoute(request.config?.route || request.requestedRoute))
-    return {selection:{}, request};
-  if ((request.requestedRoute === 'encore' || request.route === 'encore' || request.config?.route === 'encore') && Object.keys(selected).some(id => id !== 'dlss-nr'))
+function encoreUsesModel(dir, config) {
+  let settings = config.encore || {};
+  if (dir && settings.runtimeFiles === undefined) {
+    const manifest = require('./backend-manager').readManifest(dir);
+    if (manifest?.route === 'encore') {
+      const exe = journal.safePath(dir, manifest.game.exe);
+      if (!config.exePath || same(config.exePath, exe)) {
+        if (manifest.encore?.runtimeFiles !== undefined) settings = {...settings, runtimeFiles:manifest.encore.runtimeFiles};
+        else if (config.neuralMode === undefined && settings.neuralMode === undefined) {
+          const current = require('./encore').inspect(dir, {chosen:{path:exe}}, manifest);
+          if (current.error) throw fail(current.error);
+          settings = {...current.settings, ...settings};
+        }
+      }
+    }
+  }
+  return require('../shared/encore-runtimes').selected({...settings, neuralMode:config.neuralMode ?? settings.neuralMode}).includes('nr');
+}
+function resolveManagedSelection(lib, selected, request, dir) {
+  const config = request.config || {};
+  const {replaceComponentModel, expectedComponentModel, ...cleanConfig} = config;
+  const cleanRequest = replaceComponentModel === undefined && expectedComponentModel === undefined ? request : {...request, config:cleanConfig};
+  const route = config.route || request.requestedRoute || request.route;
+  const anrNeural = route === 'anr' && config.graphics?.neural === true;
+  if (request.kind === 'enhanced' && route !== 'encore' &&
+      config.neuralMode === 'off' && (!config.mfgMode || config.mfgMode === 'off')) {
+    // A saved preference must not reapply a pinned SR DLL over a subsequent game update.
+    const preference = config.rememberNeuralModelOnly === true || (dir && config.neuralModelId &&
+      Object.keys(selected).some(key=>key!=='dlss-nr') && require('./backend-manager').readManifest(dir)?.neuralRendering?.mode === 'off');
+    if (preference) selected = selected['dlss-nr'] ? {'dlss-nr':selected['dlss-nr']} : {};
+  }
+  if (config.performanceMonitor !== undefined || route === 'hud') return {selection:{}, request:cleanRequest};
+  if (require('./optional-graphics').isRoute(route)) {
+    if (!anrNeural) return {selection:{}, request:cleanRequest};
+    selected = selected['dlss-nr'] ? {'dlss-nr':selected['dlss-nr']} : {};
+  }
+  if (route === 'encore' && Object.keys(selected).some(id => id !== 'dlss-nr'))
     throw fail('Encore 使用固定配套运行库，请先在组件与版本中清除其他组件的版本覆盖；原选择不会自动删除。');
-  if (request.kind !== 'enhanced' || !selected['dlss-nr']) return { selection: selected, request };
+  if (request.kind !== 'enhanced') {
+    if (route === 'encore' && !encoreUsesModel(dir,{...config,exePath:request.exePath || config.exePath})) selected = {};
+    return {selection:selected, request:cleanRequest};
+  }
   // The graphics installer owns its model, including every deep copy and the
   // manifest identity. Never let the generic component pass overwrite it later.
   const { 'dlss-nr': packageId, ...selection } = selected;
-  const config = request.config || {};
-  if (!config.neuralMode || config.neuralMode === 'off') return { selection, request };
+  if (!packageId && expectedComponentModel === undefined) return {selection, request:cleanRequest};
+  const usesModel = route === 'encore' ? encoreUsesModel(dir, config) : anrNeural || (config.neuralMode && config.neuralMode !== 'off');
+  const rememberChoice = route !== 'encore' && !anrNeural && cleanConfig.neuralMode === 'off' &&
+    replaceComponentModel === true && typeof cleanConfig.neuralModelId === 'string' && !!cleanConfig.neuralModelId;
+  if (!usesModel && !rememberChoice) {
+    return { selection, request: cleanRequest };
+  }
+  if (expectedComponentModel !== undefined && expectedComponentModel !== packageId)
+    throw fail('此游戏的组件模型选择已改变，请刷新后重新预览。');
+  if (!packageId) return {selection, request:cleanRequest};
 
   const models = require('./neural-models');
-  const pkg = lib.package(packageId);
+  const id = models.normalizeModelId(cleanConfig.neuralModelId || (route === 'encore' && cleanConfig.encore?.neuralModelId));
+  const replacing = replaceComponentModel === true && typeof id === 'string' && !!id;
+  let pkg;
+  try { pkg = lib.package(packageId); }
+  catch (error) {
+    if (replacing && !lib.catalog().packages.some(item=>item.id===packageId))
+      return {selection, clearComponentModel:packageId, request:cleanRequest};
+    throw error;
+  }
   const file = pkg.files.find(entry => entry.rel === 'nvngx_dlssnr.dll');
   if (pkg.component !== 'dlss-nr' || !file) throw fail('所选组件不包含神经渲染模型');
+  if (replacing) {
+    // The reviewed old package identity comes from the catalog. Switching away
+    // from it does not need its old cached bytes to still be present.
+    const identity = {id:models.MODEL_DATABASE.find(model=>model.sha256===file.sha256)?.id, sha256:file.sha256};
+    if (!models.matchesModelId(identity,id) || (cleanConfig.neuralModelSha256 && cleanConfig.neuralModelSha256 !== file.sha256))
+      return {selection, clearComponentModel:packageId, request:cleanRequest};
+  }
+  if (!usesModel) return {selection, request:cleanRequest};
   const info = models.inspectNeuralModelBinary(safe(lib.directory(pkg), file.rel));
   if (!info.valid || info.sha256 !== file.sha256) throw fail('组件库中的神经渲染模型已变化或缺失，请重新导入');
-  const id = models.normalizeModelId(config.neuralModelId);
-  const matches = id ? models.matchesModelId(info, id) : config.neuralMode !== 'legacy' || info.knownModel?.role === 'legacy';
-  if (!matches) {
-    throw fail(`档位选择的神经模型（${id || config.neuralMode}）与此游戏在组件库中选择的模型（${info.modelId}）不同。请将两处设为同一模型，或在组件库清除此游戏的模型选择。`);
+  const matches = id ? models.matchesModelId(info, id) : cleanConfig.neuralMode !== 'legacy' || models.isLegacyModel(info.knownModel);
+  if (!matches || (cleanConfig.neuralModelSha256 && cleanConfig.neuralModelSha256 !== info.sha256)) {
+    throw fail(`档位选择的神经模型（${id || cleanConfig.neuralMode}）与此游戏在组件库中选择的模型（${info.modelId}）不同。请将两处设为同一模型，或在组件库清除此游戏的模型选择。`);
   }
   return {
     selection,
-    request: { ...request, config: { ...config, neuralModelId: info.modelId, neuralModelSha256: info.sha256 } }
+    request: { ...request, config: { ...cleanConfig, neuralModelId: info.modelId, neuralModelSha256: info.sha256 } }
   };
 }
 function claimGraphicsModel(dir, config) {
   const owner = context.getStore();
   if (!owner || !same(owner.dir, dir) || !owner.selected['dlss-nr']) return config;
-  const resolved = resolveManagedSelection(owner.lib, owner.selected, {kind:'enhanced',config});
+  const resolved = resolveManagedSelection(owner.lib, owner.selected, {kind:'enhanced',config}, dir);
   owner.packages = owner.packages.filter(pkg => pkg.component !== 'dlss-nr');
   owner.remaining = resolved.selection;
   return resolved.request.config;
+}
+// Classic MFG consumes these overrides at its checked destinations. A second
+// generic pass would rewrite a newer provider or one just restored by Off.
+function claimClassicMfgFiles(dir) {
+  const owner = context.getStore();
+  if (!owner || !same(owner.dir, dir)) return;
+  owner.remaining = {...owner.remaining};
+  for (const component of ['dlss-fg','mfg-renodx','mfg-universal']) delete owner.remaining[component];
 }
 async function prepare(lib,selection){
   const packages=[];
@@ -91,7 +161,7 @@ async function managed(lib,dir,selection,work){
   return result&&typeof result==='object'?{...result,componentUpdate:applied}:result;
 }
 function routeFileHashes(manifest) {
-  return new Map(Object.entries({...manifest?.encore?.files, ...manifest?.graphicsRoute?.files, ...manifest?.performanceMonitor?.files})
+  return new Map(Object.entries({...manifest?.encore?.files,...manifest?.encore?.reusedFiles,...manifest?.optiscaler?.fixedFiles, ...manifest?.graphicsRoute?.files, ...manifest?.performanceMonitor?.files})
     .map(([rel, sha256]) => [path.normalize(rel).toLowerCase(), sha256]));
 }
 function candidateFiles(dir, scan, manifest, acceptsName) {
@@ -153,7 +223,19 @@ function updateModelIdentity(dir, manifest, paths) {
   if (changed) Object.assign(manifest.neuralRendering, identity);
   return changed;
 }
-async function applySelection(lib,dir,selection,{strict=false,previousSelection}={}){
+function patchSelection(current, changes) {
+  return Object.fromEntries(Object.entries({...current,...changes}).filter(([, id]) => id));
+}
+function undoSelection(current, previous, choices, preset = true) {
+  const restore = {};
+  for (const [component, expected] of Object.entries(choices)) {
+    if ((current?.[component] || '') !== expected && (preset || current?.[component] !== previous?.[component]))
+      throw fail(preset ? '预设应用后组件版本选择已改变，请查看组件清单。' : '组件更新后版本选择已改变，请查看组件清单。');
+    restore[component] = previous?.[component] || '';
+  }
+  return patchSelection(current, restore);
+}
+async function applySelection(lib,dir,selection,{strict=false,previousSelection,upgradeOnly=false,preset,profileChoices={}}={}){
   const packages=await prepare(lib,selection),{scan,manifest,rows,pinnedPackages,protectedPackages,mismatchedPackages}=await targets(dir,packages);
   const missing=packages.filter(p=>!rows.some(r=>r.p.id===p.id));
   if (strict && missing.some(p=>protectedPackages.has(p.id))) throw fail('当前组件受游戏启动器保护，请通过游戏页管理。');
@@ -164,7 +246,8 @@ async function applySelection(lib,dir,selection,{strict=false,previousSelection}
   const manifestBefore = JSON.stringify(manifest);
   const observed = [];
   for (const row of rows) observed.push({...row, beforeHash: await digest(row.file)});
-  const changed = observed.filter(row => row.beforeHash !== row.f.sha256);
+  const changed = observed.filter(row => row.beforeHash !== row.f.sha256 &&
+    (!upgradeOnly || require('./apply').compareVersions(row.f.version, pe.getFileVersion(row.file)) > 0));
   const sources = new Map(changed.map(row => [safe(lib.directory(row.p), row.f.rel), row.f.sha256]));
   const verifyInputs = async () => {
     for (const row of observed) {
@@ -178,9 +261,10 @@ async function applySelection(lib,dir,selection,{strict=false,previousSelection}
     if (executableStamp(scan.chosen.path) !== exeBefore) throw fail('游戏主程序已变化，请重新预览');
     if (JSON.stringify(require('./backend-manager').readManifest(dir)) !== manifestBefore)
       throw fail('组件安装记录已变化，请重新预览');
+    if (upgradeOnly) require('./compatibility').assertBatchUpdateAllowed(dir, scan.chosen.path);
   };
   if(!changed.length){
-    if (manifest && updateModelIdentity(dir, manifest, rows.map(row => row.file))) {
+    if (!upgradeOnly && manifest && updateModelIdentity(dir, manifest, rows.map(row => row.file))) {
       await require('./install-guards').assertGameClosed(dir,scan.chosen.path);
       await verifyInputs();
       await journal.transaction(dir, () => require('./apply').saveActiveManifest(dir,manifest));
@@ -195,19 +279,27 @@ async function applySelection(lib,dir,selection,{strict=false,previousSelection}
     const apply=require('./apply'),m=manifest||apply.beginManifest(dir,scan.chosen.path,scan.chosen.api||'dxgi');
     if (!manifest) m.componentOnlySince = m.date;
     const historyManifest = { date: m.date, game: m.game, route: 'component-library', replaced: [] };
-    const revision={id:crypto.randomUUID(),at:new Date().toISOString(),files:[],previousSelection:previousSelection ?? m.componentSelection ?? {}};
+    const involved = new Set([...changed.map(row=>row.p.component), ...Object.keys(preset?.choices || profileChoices)]);
+    const prior = selection => Object.fromEntries(Object.entries(selection || {}).filter(([key])=>involved.has(key)));
+    const revision={id:crypto.randomUUID(),at:new Date().toISOString(),files:[], profileChoices,
+      previousSelection:prior(previousSelection ?? m.componentSelection),previousInstalledSelection:prior(m.componentSelection)};
+    if (preset) revision.preset = preset;
     for(const [i,r] of changed.entries()){
       const rel=path.relative(dir,r.file),snapshot=`_DLSS5_Backup/component-revisions/${revision.id}/${i}.bin`,saved=journal.safePath(dir,snapshot);
       await journal.capture(dir,saved);await fs.promises.mkdir(path.dirname(saved),{recursive:true});await fs.promises.copyFile(r.file,saved);
       const beforeHash = await digest(saved);
       if (beforeHash !== r.beforeHash) throw fail('游戏组件已被其他操作更改，请重新预览');
-      revision.files.push({rel,snapshot,sha256:beforeHash,after:r.f.sha256});
+      revision.files.push({rel,snapshot,sha256:beforeHash,after:r.f.sha256,component:r.p.component});
       historyManifest.replaced.push({ rel, oldVersion: pe.getFileVersion(saved), newVersion: r.f.version, beforeHash, afterHash: r.f.sha256 });
       await apply.copyTracked(m,dir,safe(lib.directory(r.p),r.f.rel),r.file,{kind:'component-library',newVersion:r.f.version});
       if(await digest(r.file)!==r.f.sha256)throw fail('复制期间组件发生变化，请重新下载：'+r.f.rel);
+      updateMfgFingerprint(m, rel, beforeHash, r.f.sha256);
     }
     updateModelIdentity(dir, m, changed.map(row => row.file));
-    m.componentHistory=[...(m.componentHistory||[]),revision];m.componentSelection=selection;
+    m.componentHistory=[...(m.componentHistory||[]),revision];
+    m.componentSelection=patchSelection(m.componentSelection, {
+      ...Object.fromEntries(changed.map(row => [row.p.component,row.p.id])), ...(preset?.choices || profileChoices)
+    });
     await apply.saveActiveManifest(dir,m);return{ok:true,changed:changed.length,restartRequired:true,historyManifest};
   });
 }
@@ -218,6 +310,29 @@ async function rollback(lib,dir,snapshotId){
   const folder = `_DLSS5_Backup/component-revisions/${revision.id}`;
   const exe=journal.safePath(dir,manifest.game.exe),exeBefore=executableStamp(exe);
   await require('./install-guards').assertGameClosed(dir,exe);
+  const definitions = require('./component-definitions').DEFINITIONS;
+  const involved = new Set();
+  for (const file of revision.files) {
+    if (file?.component && Object.hasOwn(definitions,file.component)) involved.add(file.component);
+    else if (typeof file?.rel === 'string') {
+      // Older revisions only recorded paths. Limit their undo to identifiable components.
+      const name = path.basename(file.rel).toLowerCase();
+      if (['rtxmfg.dll','mfgunlocker.asi'].includes(name)) involved.add('mfg-universal');
+      for (const [component,def] of Object.entries(definitions))
+        if (def.files.some(f => f.toLowerCase() === name)) involved.add(component);
+    }
+  }
+  const current = lib.profile(dir).selected;
+  const choices = revision.preset?.choices || revision.profileChoices || Object.fromEntries(
+    [...involved].filter(key=>current[key] && current[key] === manifest.componentSelection?.[key])
+      .map(key=>[key,current[key]]));
+  const profileSelection = undoSelection(current,revision.previousSelection,choices,!!revision.preset);
+  const restored = Object.fromEntries(Object.keys(choices).filter(key=>current[key] !== profileSelection[key])
+    .map(key=>[key,profileSelection[key] || '']));
+  if (Object.keys(restored).length) await lib.validateSelection(restored);
+  const installedBefore = revision.previousInstalledSelection ?? revision.previousSelection ?? {};
+  const installedSelection = revision.preset ? undoSelection(manifest.componentSelection,installedBefore,choices) :
+    patchSelection(manifest.componentSelection,Object.fromEntries([...involved,...Object.keys(choices)].map(key=>[key,installedBefore[key] || ''])));
   // Process enumeration can take time. Validate the rollback inputs after it
   // completes, so an external edit during that wait cannot be overwritten.
   for(const [i,f] of revision.files.entries()){
@@ -237,15 +352,21 @@ async function rollback(lib,dir,snapshotId){
       historyManifest.replaced.push({ rel: f.rel, oldVersion, newVersion, beforeHash: f.after, afterHash: f.sha256 });
       await apply.copyTracked(manifest, dir, saved, target, { kind: 'component-rollback', newVersion });
       if(await digest(target)!==f.sha256)throw fail('复制期间回滚快照发生变化，已停止回滚');
+      updateMfgFingerprint(manifest, f.rel, f.after, f.sha256);
       await journal.capture(dir, saved);
       await fs.promises.unlink(saved);
     }
     updateModelIdentity(dir, manifest, revision.files.map(row => journal.safePath(dir, row.rel)));
-    manifest.componentHistory.pop();manifest.componentSelection=revision.previousSelection||{};await apply.saveActiveManifest(dir,manifest);
-    return{ok:true,changed:revision.files.length,selection:manifest.componentSelection,restartRequired:true,historyManifest};
+    manifest.componentHistory.pop();
+    manifest.componentSelection=installedSelection;
+    await apply.saveActiveManifest(dir,manifest);
+    if (Object.keys(restored).length && !require('./preview-fs').active()) {
+      await lib.savePresetChoices(dir, restored, choices);
+    }
+    return{ok:true,changed:revision.files.length,selection:profileSelection,...(revision.preset && {presetRollback:true}),restartRequired:true,historyManifest};
   });
   // Remove only an empty revision folder. User files and other revisions stay in place.
   try { await fs.promises.rmdir(journal.safePath(dir, folder)); } catch { /* An unused directory can remain. */ }
   return result;
 }
-module.exports={prepare,resolveSource,resolveManagedSelection,claimGraphicsModel,managed,applySelection,rollback,candidateFiles,routeFileHashes,hasFeatureMismatch};
+module.exports={digest,prepare,resolveSource,resolveManagedSelection,claimGraphicsModel,claimClassicMfgFiles,managed,applySelection,rollback,candidateFiles,routeFileHashes,hasFeatureMismatch};

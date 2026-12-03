@@ -1,9 +1,9 @@
 import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
-import {ChevronDown, Download, Search, X} from "lucide-react";
+import {ArrowRight, ChevronDown, Download, Search, X} from "lucide-react";
 import {getBridge} from "../bridge";
 import {t} from "../i18n";
-import {errorText,gameRouteLabels} from "../domain";
-import type {BatchScanProgress,BatchScanTask,CompatibilityReport,Game} from "../types";
+import {errorText,gamePathKey,gameRouteLabels} from "../domain";
+import type {BatchScanProgress,BatchScanTask,CompatibilityReport,Game,MessageFn} from "../types";
 import {Empty,Modal} from "../components";
 import {moveMenuFocus} from "../menuFocus";
 import "./BatchScan.css";
@@ -14,7 +14,7 @@ const statuses:Status[]=["supported","verify","unsupported","error"];
 const taskLabel=(id:string)=>id.length>14?id.slice(0,8)+"…":id;
 const statusLabel=(status:Status)=>t(status==="supported"?"可配置":status==="verify"?"需要确认":status==="unsupported"?"不支持":"扫描失败");
 
-export function BatchScan({games,onClose,message}:{games:Game[];onClose:()=>void;message:(text:string)=>void}) {
+export function BatchScan({games,onClose,onOpenGame,message}:{games:Game[];onClose:()=>void;onOpenGame?:(dir:string)=>void;message:MessageFn}) {
   const [task,setTask]=useState<BatchScanTask|null>(null);
   const [starting,setStarting]=useState(true);
   const [error,setError]=useState("");
@@ -46,7 +46,7 @@ export function BatchScan({games,onClose,message}:{games:Game[];onClose:()=>void
         if(!previous||previous.id!==event.taskId||previous.status!=="running")return previous;
         // A snapshot may already include rows whose events arrived while it was being fetched.
         if(event.row && event.index===previous.rows.length+1)
-          return {...previous,currentGame:event.currentGame,rows:[...previous.rows,event.row]};
+          return {...previous,currentGame:event.currentGame,rows:[...previous.rows,event.row],rowDirs:[...(previous.rowDirs||[]),event.dir||""]};
         if(!event.row && event.index===previous.rows.length)
           return {...previous,currentGame:event.currentGame};
         return previous;
@@ -111,7 +111,7 @@ export function BatchScan({games,onClose,message}:{games:Game[];onClose:()=>void
     if(!report)return;
     returnExportFocus.current=true;
     setExporting(true);
-    try{const result=await getBridge().gamesExportScan(report,format);if(!result.ok&&!result.cancelled)throw Error(result.message||t("导出失败"));if(result.ok)message(t("已导出"));}
+    try{const result=await getBridge().gamesExportScan(report,format);if(!result.ok&&!result.cancelled)throw Error(result.message||t("导出失败"));if(result.ok)message(t("已导出"),"ok");}
     catch(reason){setError(errorText(reason));}
     finally{setExporting(false);}
   };
@@ -126,12 +126,21 @@ export function BatchScan({games,onClose,message}:{games:Game[];onClose:()=>void
     return next;
   },[rows]);
   const needle=query.trim().toLowerCase();
-  const filtered=useMemo(()=>rows.filter(row=>{
+  const indexedRows=useMemo(()=>rows.map((row,index)=>{
+    const rawDir=task?.rowDirs?.[index]||"";
+    const matched=rawDir
+      ?games.find(game=>gamePathKey(game.dir)===gamePathKey(rawDir))
+      :games.filter(game=>game.name===row.name).length===1
+        ?games.find(game=>game.name===row.name)
+        :undefined;
+    return {row,index,gameDir:matched?.dir||""};
+  }),[rows,task?.rowDirs,games]);
+  const filtered=useMemo(()=>indexedRows.filter(({row})=>{
     if(status!=="all"&&row.status!==status)return false;
     if(!needle)return true;
     const haystack=[row.name,row.exe,row.api,row.message,...row.routes.flatMap(id=>[id,t(gameRouteLabels[id]||id)])].join(" ").toLowerCase();
     return haystack.includes(needle);
-  }),[rows,status,needle]);
+  }),[indexedRows,status,needle]);
   const filtering=status!=="all"||Boolean(needle);
   const showDriver=Boolean(rows.some(row=>row.driverHint));
   const closed=()=>{setMenuOpen(false);onClose();};
@@ -176,7 +185,7 @@ export function BatchScan({games,onClose,message}:{games:Game[];onClose:()=>void
   </div>;
   const table=<div className="batch-table" role="group" aria-label={t("兼容性扫描结果")} tabIndex={0}>
     <table data-driver={showDriver}><thead><tr><th>{t("游戏")}</th><th>{t("状态")}</th><th>API</th><th>{t("原生能力")}</th><th>{t("可用路线")}</th>{showDriver&&<th>{t("驱动补帧")}</th>}</tr></thead>
-      <tbody>{filtered.map((row,index)=><tr key={`${row.name}-${index}`}><td><strong>{row.name}</strong>{row.exe&&<small className="path">{row.exe}</small>}{(row.candidateCount||0)>1&&<small>{t("在 {0} 个候选程序中评估此程序",[row.candidateCount])}</small>}{row.message&&<small>{t(row.message)}</small>}</td>
+      <tbody>{filtered.map(({row,index,gameDir})=><tr key={`${row.name}-${index}`}><td><div className="batch-game-cell"><strong>{row.name}</strong>{onOpenGame&&gameDir&&<button type="button" className="batch-jump" onClick={()=>{closed();onOpenGame(gameDir);}}>{t("前往游戏配置")}<ArrowRight size={12} aria-hidden="true"/></button>}</div>{row.exe&&<small className="path">{row.exe}</small>}{(row.candidateCount||0)>1&&<small>{t("在 {0} 个候选程序中评估此程序",[row.candidateCount])}</small>}{row.message&&<small>{t(row.message)}</small>}</td>
         <td><span className="batch-status" data-status={row.status}>{statusLabel(row.status)}</span>{row.antiCheat&&<small>{t("检测到反作弊")}</small>}</td>
         <td>{row.api||"—"}{row.bitness&&<small>{row.bitness}-bit</small>}</td>
         <td>{[[row.nativeDlss,"DLSS"],[row.nativeFg,"FG"],[row.nativeDlssFg,"DLSS FG"]].filter(item=>item[0]).map(item=>item[1]).join(" · ")||(row.exe||row.bitness?t("未检测到"):"—")}</td>
@@ -190,12 +199,13 @@ export function BatchScan({games,onClose,message}:{games:Game[];onClose:()=>void
       <p className="muted batch-intro">{t("只读取游戏文件与兼容性信息，不修改游戏；报告不包含绝对路径。")}</p>
       {running&&<div className="batch-progress">
         <span className="batch-progress-copy" role="status" aria-live="polite">{starting&&!task?t("正在启动只读扫描…"):t("正在只读扫描 {0} / {1} 个游戏…",[rows.length,total])}</span>
+        {starting&&!task&&<span className="batch-progress-track" aria-hidden="true"><i/></span>}
         {task&&<progress className="batch-progress-bar" max={Math.max(total,1)} value={rows.length} aria-label={t("批量扫描进度")}/>}
         {task?.currentGame&&<span className="batch-progress-current">{t("正在读取：{0}",[task.currentGame])}</span>}
         {task&&<span className="batch-task-id" title={task.id}>{t("任务 {0}",[taskLabel(task.id)])}</span>}
         {task&&<button type="button" className="batch-stop" disabled={stopping} onClick={()=>void stop()}>{stopping?t("正在停止…"):t("停止扫描")}</button>}
       </div>}
-      {(error||task?.status==="error")&&<div role="alert" className="scan-error batch-error"><span>{t(error||task?.message||"扫描失败")}</span><button type="button" onClick={rescan}>{t("重试")}</button></div>}
+      {(error||task?.status==="error")&&<div role="alert" className="error batch-error"><span>{t(error||task?.message||"扫描失败")}</span><button type="button" onClick={rescan}>{t("重试")}</button></div>}
       {(report||rows.length>0)&&<>
         {report&&<div className="batch-summary">
           <div className="batch-summary-copy">

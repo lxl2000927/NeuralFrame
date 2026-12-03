@@ -102,6 +102,20 @@ function hasAddonSupport(file) {
 // to the game is either ReShade or something else entirely — the version
 // resource is what tells them apart. Modded games (GTA V with an ASI loader)
 // instead run it as ReShade.asi, which must not be doubled up with a proxy.
+function installedReShadeProxy(manifest) {
+  const file = manifest.reshade?.file;
+  if (typeof file !== 'string' || !/^(dxgi|d3d11)\.dll$/i.test(file)) return;
+  // Earlier repeat Feeder installs could reset the flag even for a hook in the added-file ledger.
+  if (!manifest.reshade.installedByUs) {
+    if (typeof manifest.game?.exe !== 'string') return;
+    const rel = path.join(path.dirname(manifest.game.exe), file);
+    const same = item => typeof item === 'string' && path.relative(rel, item) === '';
+    if (!Array.isArray(manifest.added) || !manifest.added.some(same) ||
+        !Array.isArray(manifest.replaced) || manifest.replaced.some(item => same(item?.rel))) return;
+  }
+  return file.slice(0, -4).toLowerCase();
+}
+
 function inspectReShade(exeDir, candidates) {
   let names = candidates;
   if (!names) {
@@ -949,8 +963,10 @@ async function scanGame(gameDir, preferredExe) {
       install = {
         route: data.route || (data.game && data.game.bitness === 32 ? 'feeder' : 'native'),
         api: data.game && data.game.api,
+        apiLabel: data.game?.apiLabel,
         exe: data.game && data.game.exe,
         previousReShadeRoute: data.previousReShadeRoute || null,
+        reshadeProxy: installedReShadeProxy(data),
         optiscaler: data.route === 'optiscaler' ? data.optiscaler : null,
         added: Array.isArray(data.added) ? data.added.filter(item => typeof item === 'string' &&
           !replaced.has(item.replace(/\\/g,'/').toLowerCase())) : [],
@@ -1204,7 +1220,7 @@ function scanSource(sourceDir) {
 }
 
 module.exports = {
-  scanGame, scanSource, walk, selectPrimaryDlss, xboxExecutables, playableRoleScore, inspectReShade,
+  scanGame, scanSource, walk, selectPrimaryDlss, xboxExecutables, playableRoleScore, inspectReShade, installedReShadeProxy,
   isVulkanWrapper, vulkanWrapperBeside, isDlss1xVersion,
   gameApiProfile, rdr2Renderer, rdr2SettingsFiles
 };

@@ -19,10 +19,36 @@
       scan.bitness === 32 || (scan.dlss && newDlss && scan.dlss === newDlss)
     ));
   };
+  const parseVersionParts = (text) => {
+    const m = String(text || '').match(/(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?/);
+    return m ? m.slice(1).map((part) => Number(part || 0)) : null;
+  };
+  const isNewerVersion = (candidate, current) => {
+    const a = parseVersionParts(candidate);
+    const b = parseVersionParts(current);
+    if (!a || !b) return false;
+    for (let i = 0; i < 4; i++) {
+      if (a[i] !== b[i]) return a[i] > b[i];
+    }
+    return false;
+  };
+  const hasDlssUpdate = (game, newDlss) => {
+    const scan = game && game.cached;
+    if (!scan || !newDlss || !scan.dlss) return false;
+    if (!isInstalled(game, newDlss)) return false;
+    return isNewerVersion(newDlss, scan.dlss);
+  };
 
+  function matchesQuery(game, query, launcherLabel) {
+    const needle = normalized(query);
+    const display = launcherLabel === undefined ? game.name : [game.name, game.launcher, launcherLabel].join(' ');
+    return !needle || [display, ...(game.searchAliases || [])]
+      .some(value => normalized(value).includes(needle));
+  }
   function matches(game, filters = {}, newDlss = null) {
     const query = normalized(filters.query);
-    if (query && !normalized(game.name).includes(query)) return false;
+    if (query && !matchesQuery(game, query)) return false;
+    if (filters.favorite === 'only' && !game.favorite) return false;
     const scan = game.cached;
     if (filters.api && filters.api !== 'all') {
       const api = apiKey(game);
@@ -36,6 +62,7 @@
     // Unscanned/failed folders are not evidence that a game lacks DLSS.
     if (dlss === 'absent' && (!canInstall(game) || hasDlss(game))) return false;
     if (dlss === 'installed' && !isInstalled(game, newDlss)) return false;
+    if (dlss === 'upgradable' && !hasDlssUpdate(game, newDlss)) return false;
     if (dlss.startsWith('version:') && (!scan || scan.dlss !== dlss.slice(8))) return false;
     if (filters.addon === 'present' && !(scan && scan.addon)) return false;
     if (filters.addon === 'absent' && (!canInstall(game) || scan.addon)) return false;
@@ -47,7 +74,7 @@
       .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
   }
 
-  const api = { matches, versions, hasDlss, canInstall, isInstalled, apiKey };
+  const api = { matches, matchesQuery, versions, hasDlss, canInstall, isInstalled, hasDlssUpdate, isNewerVersion, apiKey };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.gameFilters = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -251,6 +251,10 @@ test('applying MFG alone preserves tuning and restores the chosen stack on the n
   assert.equal(status.neural.api,'DirectX 12');
   assert.equal(status.hardwareProfile,'rtx50_desktop');
   assert.equal(status.configuredRuntimeStack, config.runtimeStack);
+  assert.deepEqual(status.configuredRuntimeStacks, {mfg:config.runtimeStack});
+  await assert.rejects(combinedManager.applyCombinedConfiguration(gameDir,{
+    ...config,mfgMode:undefined,neuralMode:'latest_compatible',runtimeStack:'oct2026-310.9.16',
+  }), {code:'errSharedRuntimeStack'});
   const text = fs.readFileSync(iniPath, 'utf8');
   assert.equal(ini.getIni(text, 'RenoDX.DLSS5', 'NRResolutionScale'), '0.625');
   assert.equal(ini.getIni(text, 'RenoDX.DLSS5', 'NRMaxWorksets'), '5');
@@ -654,8 +658,9 @@ test('external 2.3.0 components survive disabling both modules, repeated Off, an
     await neuralModels.applyNeuralModelSelection(game, {mode:'off',payloadDir:PAYLOAD_DIR,userDataDir:root});
     await mfgManager.applyMfgConfiguration(game, {mode:'off',payloadDir:PAYLOAD_DIR});
     assert.equal(fs.readFileSync(path.join(game, 'nvngx_dlssnr.dll'), 'utf8'), 'game-supplied runtime');
-    for (const rel of ['renodx-dlss5.addon64', 'OptiScaler/plugins/MFGUnlocker.asi'])
-      assert.equal(fs.existsSync(path.join(game, rel)), false, rel);
+    assert.equal(fs.readFileSync(path.join(game,'renodx-dlss5.addon64'),'utf8'),pending.get('renodx-dlss5.addon64'));
+    const asi = 'OptiScaler/plugins/MFGUnlocker.asi';
+    assert.equal(fs.readFileSync(path.join(game,asi),'utf8'),pending.get(asi));
     assert.equal(fs.readFileSync(path.join(game,'RTXMFG-Universal.json'),'utf8'),pending.get('RTXMFG-Universal.json'));
   }
   assert.equal(await backends.restore(game), true);
@@ -697,6 +702,20 @@ test('老游戏全自动离线管线：32位 DX9 与 64位 DX10 无原生 DLSS �
   assert.equal(fs.existsSync(path.join(gameDx9Dir, 'host64', 'dlss5-feed-host64.exe')), true);
   assert.equal(fs.existsSync(path.join(gameDx9Dir, 'host64', 'renodx-dlss5.addon64')), true);
   assert.equal(fs.existsSync(path.join(gameDx9Dir, 'host64', 'nvngx_dlssnr.dll')), true);
+  const assertFeederFiles = modern => {
+    const src = path.join(PAYLOAD_DIR, modern ? 'enhanced/feeder-1.19.0' : 'feeder');
+    for (const [from,to] of [['dlss5-feed.addon32','dlss5-feed.addon32'],
+      [modern ? 'host64/dlss5-feed-host64.exe' : 'dlss5-feed-host64.exe','host64/dlss5-feed-host64.exe'],
+      ['reshade-shaders/Shaders/DLSS5_Feed.fx','reshade-shaders/Shaders/DLSS5_Feed.fx']]) {
+      assert.deepEqual(fs.readFileSync(path.join(gameDx9Dir,to)),fs.readFileSync(path.join(src,from)),to);
+    }
+  };
+  assertFeederFiles(false);
+  for (const stack of ['oct2026-310.9.16','baseline-310.9.1']) {
+    await combinedManager.applyCombinedConfiguration(gameDx9Dir, {hardwareProfile:'rtx40_laptop',
+      neuralMode:'latest_compatible',neuralModelId:'310.8.SF-v2',runtimeStack:stack,payloadDir:PAYLOAD_DIR,userDataDir});
+    assertFeederFiles(stack === 'oct2026-310.9.16');
+  }
   assert.equal(await backends.restore(gameDx9Dir), true);
   assert.equal(fs.existsSync(path.join(gameDx9Dir, 'D3D9.dll')), false);
   assert.equal(fs.existsSync(path.join(gameDx9Dir, 'host64')), false);

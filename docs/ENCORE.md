@@ -1,6 +1,6 @@
-# RTX Encore 接入（推荐 2.5.0）
+# RTX Encore 接入（推荐 2.5.1）
 
-在游戏页的「画质与补帧 → 安装与运行环境」选择 **RTX Encore**。首次安装推荐 2.5.0，已有安装保持当前引擎。可显式选择推荐版本，或选择已入库的原版 2.3.0、2.4.1、2.4.2。关闭游戏后调整参数，点击「预览并应用 Encore 配置」，检查变更并确认。重新启动游戏后按 **Insert** 打开 Encore 面板。
+在游戏页的「画质与补帧 → 安装与运行环境」选择 **RTX Encore**。首次安装推荐 2.5.1，已有安装保持当前引擎。也可选择已入库的原版 2.3.0、2.4.1、2.4.2 或 2.5.0。关闭游戏后调整参数，点击「预览并应用 Encore 配置」，检查变更并确认。重新启动游戏后按 **Insert** 打开 Encore 面板。
 
 ## 当前范围
 
@@ -19,11 +19,13 @@ Encore 仅供离线游戏使用。应用检查目标目录与程序附近的反�
 
 ## 部署与配置保护
 
-组件检查更新读取作者的发行仓库。2.5.0 原包 SHA-256 为 `249a22ff63bbbeedc29d1509c1f7bb21570e18cf09a1ae3eeba775855beacbda`，主 DLL 为 `58fff4489e2222cb263e17142613693869acec458e0fa0b7ab260482fbf8c762`。清单另行校验该版第三方声明。历史引擎保留各自的文件指纹与声明，游戏页仅应用已适配的指纹。[官方 2.5.0 发行包](https://github.com/SilyNoMeta/rtx-encore/releases/tag/v2.5.0)
+「Encore 配套运行库」可分别选装补帧、超分辨率和神经渲染所需文件。选择「仅安装补丁」会关闭依赖这些文件的功能。保存预设时会记住勾选项，载入预设后仍可调整。预览会标明方案必需文件、选装文件和指纹一致的游戏原件，恢复时会保留复用的原件。
+
+组件检查更新读取作者的发行仓库。2.5.1 原包 SHA-256 为 `89bd4fa597276bb9c36a89f8bfad704d581cb8aa577ad1e6b47777933f151552`，主 DLL 为 `7701f6aec1561efada29e64aaedc9a7bf01721d481f29d333df0b682922b9758`。清单另行校验该版第三方声明。历史引擎保留各自的文件指纹与声明，游戏页仅应用已适配的指纹。[官方 2.5.1 发行包](https://github.com/SilyNoMeta/rtx-encore/releases/tag/v2.5.1)
 
 加载文件按 `version.dll`、`dinput8.dll`、`winmm.dll`、`dxgi.dll` 顺序选择空闲名称，只部署一份。保留其他工具占用的代理；发现未知 Encore、MFG、OptiScaler、RenoDX NR 或 Feeder 冲突时拒绝叠装。首批尚无手动覆盖代理名称入口。
 
-开发环境可将作者的 `RTX-Encore-v2.5.0.zip` 放入 `vendor/component-cache/`。采集脚本校验压缩包、主 DLL 和声明，再写入 `payload/enhanced/encore/`。发行版仍通过组件库从作者的发行页按需获取。
+开发环境可将作者的 `RTX-Encore-v2.5.1.zip` 放入 `vendor/component-cache/`。采集脚本校验压缩包、主 DLL 和声明，再写入 `payload/enhanced/encore/`。发行版仍通过组件库从作者的发行页按需获取。
 
 新增 FG 固定使用 `nvngx_dlssg.dll` 310.9.16 及 Streamline 2.14.16 的 `sl.interposer.dll`、`sl.common.dll`、`sl.dlss_g.dll`、`sl.reflex.dll`、`sl.pcl.dll`。这些文件位于所选 EXE 旁。未知同名文件不覆盖，原有深层 DLSS/Streamline 文件不替换。组件页可以准备 Encore 缓存，实际应用由游戏页统一管理；存在其他运行库版本覆盖时给出提示并保留原选择。
 

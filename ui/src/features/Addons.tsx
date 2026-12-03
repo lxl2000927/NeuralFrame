@@ -3,16 +3,16 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { getBridge } from "../bridge";
 import { useWindowReturn } from "../useWindowReturn";
-import { Empty, Loading, Modal } from "../components";
+import { Empty, Loading, Modal, Switch } from "../components";
 import { errorText, size } from "../domain";
-import type { AddonPick, AddonRow } from "../types";
+import type { AddonPick, AddonRow, MessageFn } from "../types";
 
 export function Addons({
   message,
   active = true,
   refreshToken = 0,
 }: {
-  message: (s: string) => void;
+  message: MessageFn;
   active?: boolean;
   refreshToken?: number;
 }) {
@@ -52,7 +52,7 @@ export function Addons({
     try {
       await fn();
     } catch (e) {
-      message(errorText(e));
+      message(errorText(e), "error");
     } finally {
       locked.current = false;
       setBusy(false);
@@ -125,13 +125,11 @@ export function Addons({
               </div>
               <div className="inline-actions">
                 <label className="check-label">
-                  <input
-                    type="checkbox"
+                  <Switch
                     aria-label={t("启用 {0}", [row.label])}
                     checked={row.active}
                     disabled={busy || (row.missing && !row.active)}
-                    onChange={(e) => {
-                      const on = e.target.checked;
+                    onChange={(on) => {
                       void run(async () => {
                         const result = await getBridge().addonToggle(
                           row.path,
@@ -143,6 +141,7 @@ export function Addons({
                         if (result.replaced)
                           message(
                             t("已替换同名启用项：{0}", [result.replaced]),
+                            "info",
                           );
                       });
                     }}
@@ -160,7 +159,7 @@ export function Addons({
                         if (!(await getBridge().addonRemove(row.path)))
                           throw Error(t("操作未完成"));
                         await load();
-                        message(t("已移除"));
+                        message(t("已移除"), "ok");
                       })
                     }
                   >
@@ -209,7 +208,7 @@ export function Addons({
                         throw Error(t("保存失败"));
                       setPending(null);
                       await load();
-                      message(t("已添加组件文件"));
+                      message(t("已添加组件文件"), "ok");
                     } catch (e) {
                       setSaveError(errorText(e));
                     }

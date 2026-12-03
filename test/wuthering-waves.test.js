@@ -66,6 +66,31 @@ test('runtime comparison respects launcher-owned copies and handles a missing re
   fs.unlinkSync(path.join(f.root,'LocalGameResources.json'));
   assert.ok((await copies()).every(row=>!row.selectionTarget));
 });
+test('an explicit model preference can be saved with standalone NR off before and after installing the loader', async t => {
+  const f = fixture(t);
+  const status = () => require('../src/core/neural-models').inspectGameNeuralStatus(f.dir, {scanResult:{
+    chosen:{path:path.join(f.bin,'Client-Win64-Shipping.exe'),bitness:64}, dlssFiles:[],streamlineFiles:[]
+  }});
+  await f.configure({neuralMode:'off',neuralModelId:'310.8.0-RTX40'});
+  assert.equal((await status()).rememberedModelId,'310.8.0-RTX40');
+  assert.equal(fs.existsSync(path.join(f.bin,'version.dll')),false);
+  await f.configure({mfgMode:'x2'});
+  const control=path.join(f.bin,'RTXMFG-Universal.json');
+  const external=JSON.parse(fs.readFileSync(control,'utf8'));
+  external.playerSetting=true;
+  const text=JSON.stringify(external,null,2)+'\n';
+  fs.writeFileSync(control,text);
+  await f.configure({neuralMode:'off',neuralModelId:'310.8.SF-v2',rememberNeuralModelOnly:true});
+  assert.equal((await status()).rememberedModelId,'310.8.SF-v2');
+  assert.equal(fs.existsSync(path.join(f.bin,'nvngx_dlssnr.dll')),false);
+  assert.equal(fs.readFileSync(control,'utf8'),text);
+  // An externally re-enabled loader must process Off even with a stale preference-only request.
+  fs.writeFileSync(control,JSON.stringify({...external,dlss5:true}));
+  await f.configure({neuralMode:'off',neuralModelId:'310.8.SF-v2',rememberNeuralModelOnly:true});
+  assert.equal(JSON.parse(fs.readFileSync(control,'utf8')).dlss5,false);
+  await f.configure({mfgMode:'off'});
+  assert.equal((await status()).rememberedModelId,'310.8.SF-v2');
+});
 test('Radeon cannot enable NVIDIA modes through the standalone adapter and turning them off preserves external XeMFG', async t => {
   const f = fixture(t), config = {gpuName:'AMD Radeon RX 7800 XT', nvidiaPresent:false};
   const proxy = path.join(f.bin,'version.dll'), control = path.join(f.bin,'RTXMFG-Universal.json');
@@ -143,10 +168,110 @@ test('stock SR and FG survive a confirmed proxy install, reconfiguration and res
   await f.review.run(f.dir, request, work, plan.token);
   assert.equal(wuwa.inspectProxy(f.bin).mfg.mode, 'x3');
   await f.configure({ mfgMode: 'off' });
-  assert.equal(wuwa.inspectProxy(f.bin).mfg.mode, 'off');
+  assert.equal(wuwa.inspectProxy(f.bin), null);
   await apply.restore(f.dir);
   assert.equal(fs.existsSync(path.join(f.bin, 'version.dll')), false);
   for (const r of f.resources) assert.equal(digest(path.join(f.root, r.dest), 'md5'), r.md5);
+});
+
+for (const split of [false,true]) test(`disabling the last Wuthering Waves feature releases only owned DLLs (separate changes: ${split})`, async t => {
+  const f = fixture(t);
+  const model = path.join(f.bin,'nvngx_dlssnr.dll'), proxy = path.join(f.bin,'version.dll');
+  const source = writeNr(path.join(path.dirname(f.src),'streamline/nvngx_dlssnr.dll'));
+  const original = split ? null : writeNr(model,'310.9.0.0',120);
+  const originalHash = original && digest(original,'sha256');
+  if (split) fs.unlinkSync(path.join(f.root,'LocalGameResources.json'));
+  const config = {neuralMode:'latest_compatible',neuralModelId:'custom-'+digest(source,'sha256').slice(0,12),
+    mfgMode:'x4',gpuName:'NVIDIA GeForce RTX 4070 Laptop GPU'};
+  await f.configure(config);
+  if (split) {
+    await f.configure({neuralMode:'off'});
+    assert.equal(wuwa.inspectProxy(f.bin).mfg.mode,'x4');
+  }
+  const off = split ? {mfgMode:'off'} : {neuralMode:'off',mfgMode:'off'};
+  const request = {kind:'enhanced',config:off}, work = () => f.configure({...off,requirePayload:()=>{throw Error('unexpected download');}});
+  const {preview} = await f.review.run(f.dir,request,work);
+  assert.equal(preview.rows.find(r=>path.basename(r.rel)==='version.dll').action,'remove');
+  assert.equal(preview.rows.find(r=>path.basename(r.rel)==='nvngx_dlssnr.dll').action,split?'remove':'replace');
+  assert.equal(digest(proxy,'sha256'),f.srcHash);
+  assert.equal(digest(model,'sha256'),digest(source,'sha256'));
+  assert.equal((await f.review.run(f.dir,request,work,preview.token)).ok,true);
+  assert.equal(fs.existsSync(proxy),false);
+  if (split) assert.equal(fs.existsSync(model),false);
+  else assert.equal(digest(model,'sha256'),originalHash);
+  await f.configure(off);
+  const manifest = require('../src/core/backend-manager').readManifest(f.dir);
+  assert.ok(!manifest.mfgLoader && !manifest.wuwaModelHash);
+  assert.ok([...manifest.added,...manifest.replaced.map(r=>r.rel)].every(rel=>!['version.dll','nvngx_dlssnr.dll'].includes(path.basename(rel))));
+  await f.configure(config);
+  assert.equal(wuwa.inspectProxy(f.bin).mfg.mode,'x4');
+  await apply.restore(f.dir);
+  assert.equal(fs.existsSync(proxy),false);
+  if (originalHash) assert.equal(digest(model,'sha256'),originalHash);
+  for (const r of f.resources) assert.equal(digest(path.join(f.root,r.dest),'md5'),r.md5);
+});
+
+test('dual Off returns an RTXManager model and its receipt together, keeping the external loader and XeMFG',async t=>{
+  const f=externalNr(t), proxy=path.join(f.bin,'version.dll');
+  fs.writeFileSync(f.control,JSON.stringify({...JSON.parse(f.originalControl),xemfgStandalone:1,xemfgFrames:5}));
+  await f.configure(f.config);
+  const config={neuralMode:'off',mfgMode:'off'}, request={kind:'enhanced',config}, work=()=>f.configure(config);
+  const {preview}=await f.review.run(f.dir,request,work);
+  assert.equal(preview.rows.find(r=>path.basename(r.rel)==='ownership.json').action,'replace');
+  await f.review.run(f.dir,request,work,preview.token);
+  assert.equal(digest(proxy,'sha256'),f.srcHash);
+  assert.equal(digest(f.model,'sha256'),f.modelHash);
+  assert.equal(fs.readFileSync(f.owner,'utf8'),f.originalReceipt);
+  const settings=JSON.parse(fs.readFileSync(f.control));
+  assert.equal(settings.dlss5,false);
+  assert.equal(settings.xemfgStandalone,1);
+  assert.equal(settings.xemfgFrames,5);
+});
+
+test('an older Off receipt can release its exact model, and a changed DLL invalidates cleanup before any deletion', async t => {
+  const f = fixture(t), userDataDir = path.dirname(f.review.root);
+  const model = path.join(f.bin, 'nvngx_dlssnr.dll'), proxy = path.join(f.bin, 'version.dll');
+  const source = writeNr(path.join(path.dirname(f.src), 'streamline/nvngx_dlssnr.dll'));
+  const config = {neuralMode:'latest_compatible', mfgMode:'x2', gpuName:'NVIDIA GeForce RTX 4070',
+    neuralModelId:'custom-' + digest(source,'sha256').slice(0,12)};
+  const install = () => f.configure(config), request = {kind:'enhanced',config};
+  const first = await f.review.run(f.dir,request,install);
+  await f.review.run(f.dir,request,install,first.preview.token);
+  await f.configure({neuralMode:'off'});
+  const previous = require('../src/core/backend-manager').readManifest(f.dir);
+  delete previous.wuwaModelHash;
+  await apply.saveActiveManifest(f.dir,previous);
+  const off = {mfgMode:'off'}, stop = () => f.configure({...off,userDataDir});
+  const req = {kind:'enhanced',config:off}, {preview} = await f.review.run(f.dir,req,stop);
+  fs.writeFileSync(model,'new external model');
+  await assert.rejects(f.review.run(f.dir,req,stop,preview.token));
+  assert.equal(fs.readFileSync(model,'utf8'),'new external model');
+  assert.equal(digest(proxy,'sha256'),f.srcHash);
+  assert.equal(wuwa.inspectProxy(f.bin).mfg.mode,'x2');
+  fs.copyFileSync(source,model);
+  const fresh = await f.review.run(f.dir,req,stop);
+  await f.review.run(f.dir,req,stop,fresh.preview.token);
+  assert.equal(fs.existsSync(model) || fs.existsSync(proxy),false);
+});
+
+test('an enabled XeMFG consumer keeps the managed loader when DLSS-G and neural rendering are disabled', async t => {
+  const f=fixture(t);
+  await f.configure({mfgMode:'x4'});
+  const control=path.join(f.bin,'RTXMFG-Universal.json'), settings=JSON.parse(fs.readFileSync(control));
+  fs.writeFileSync(control,JSON.stringify({...settings,xemfgStandalone:1,xemfgFrames:6}));
+  await f.configure({neuralMode:'off',mfgMode:'off'});
+  assert.equal(digest(path.join(f.bin,'version.dll'),'sha256'),f.srcHash);
+  assert.equal(wuwa.inspectProxy(f.bin).mfg.settings.xemfgFrames,6);
+});
+
+test('standalone FG accepts a legacy preset with a RenoDX HDR flag and uses the native input', async t => {
+  const f=fixture(t), config={mfgMode:'x6',hdrCompatibility:true};
+  const request={kind:'enhanced',config}, work=()=>f.configure(config);
+  const {preview}=await f.review.run(f.dir,request,work);
+  assert.equal((await f.review.run(f.dir,request,work,preview.token)).ok,true);
+  const {mfg}=wuwa.inspectProxy(f.bin);
+  assert.equal(mfg.mode,'x6');
+  assert.ok(!Object.keys(mfg.settings).some(k=>/hdrCompatibility|qualityGuard/i.test(k)));
 });
 
 for (const missingIndex of [false, true]) test(`default debug IPC prepares and repairs the proxy cache before previewing Wuthering Waves (manifest missing: ${missingIndex})`, async (t) => {
@@ -579,6 +704,21 @@ test('restoring a pre-protection install keeps a later official game update', as
   fs.writeFileSync(path.join(f.root, 'LocalGameResources.json'), JSON.stringify({ resource: f.resources }));
   await apply.restore(f.dir);
   assert.equal(digest(f.sr, 'md5'), original.md5);
+});
+
+test('migrating a legacy standalone profile preserves tuning until the resource preset changes', async t => {
+  const f = externalNr(t);
+  await f.configure({...f.config,hardwareProfile:'rtx40_laptop'});
+  const adjustments = {dlss5ResolutionScale:65, dlss5ResolutionScaleAuto:true,
+    dlss5HookStage:1, dlss5PassCount:3, dlss5UpsampleFilter:1, dlss5UiCorrection:2};
+  const read = () => JSON.parse(fs.readFileSync(f.control));
+  fs.writeFileSync(f.control,JSON.stringify({...read(),...adjustments}));
+  const options = {...f.config,resourceTier:'saving',autoResourceTier:'saving'};
+  await f.configure({...options,resourcePreset:'auto'});
+  const migrated = read();
+  for (const [key,value] of Object.entries(adjustments)) assert.equal(migrated[key],value,key);
+  await f.configure({...options,resourcePreset:'saving'});
+  assert.deepEqual(read(),{...migrated,dlss5ResolutionScale:75,dlss5ResolutionScaleAuto:false});
 });
 
 test('NR reapply preserves user tuning and dynamic targets; an explicit reset runs before explicit advanced edits', async t => {

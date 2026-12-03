@@ -1,7 +1,7 @@
 param([switch] $Stage)
 $ErrorActionPreference = 'Stop'
 $appRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$zig = Join-Path $appRoot 'tools/zig-x86_64-windows-0.14.1/zig.exe'
+$zig = & (Join-Path $PSScriptRoot 'overlay-zig.ps1')
 $sdk = Join-Path $appRoot 'tools/reshade-6.8.0'
 if (!(Test-Path -LiteralPath $zig) -or !(Test-Path -LiteralPath (Join-Path $sdk 'reshade.hpp'))) {
     throw 'Run npm run overlay:prepare first.'
@@ -11,8 +11,6 @@ $outputDir = Join-Path $appRoot 'build-output/zh-cn'
 New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
 
 $env:SOURCE_DATE_EPOCH = '0'
-$env:ZIG_GLOBAL_CACHE_DIR = Join-Path $appRoot 'tools/zig-cache'
-$env:ZIG_LOCAL_CACHE_DIR = Join-Path $appRoot 'tools/zig-local-cache'
 
 $targets = @(
     @{ Arch = 'x86_64-windows-gnu'; OutName = 'dlss5-zh-cn.addon64' },
@@ -66,13 +64,20 @@ const catalogPath = path.join(root,'src/core/runtime-catalog.json');
 const catalog = JSON.parse(fs.readFileSync(catalogPath, 'utf8'));
 const pack = catalog.packs.find(p => p.id === 'localization');
 const hash = data => crypto.createHash('sha256').update(data).digest('hex');
+const destinations = [path.join(root,'dist/runtime-bootstrap')];
+const developmentPayload = path.join(root,'payload');
+if (fs.existsSync(developmentPayload)) destinations.push(developmentPayload);
 for (const file of pack.files.filter(f => /\.addon(?:32|64)$/.test(f.path))) {
   const bytes = fs.readFileSync(path.join(output,path.basename(file.path)));
-  const target = path.join(root,'dist/runtime-bootstrap',file.path);
-  fs.mkdirSync(path.dirname(target),{recursive:true});
-  const temp = target + '.' + crypto.randomUUID() + '.tmp';
-  fs.writeFileSync(temp,bytes,{flag:'wx'});
-  fs.renameSync(temp,target);
+  for (const dir of destinations) {
+    const target = path.join(dir,file.path);
+    fs.mkdirSync(path.dirname(target),{recursive:true});
+    const temp = target + '.' + crypto.randomUUID() + '.tmp';
+    try {
+      fs.writeFileSync(temp,bytes,{flag:'wx'});
+      fs.renameSync(temp,target);
+    } finally { fs.rmSync(temp,{force:true}); }
+  }
   file.size = bytes.length;
   file.sha256 = hash(bytes);
 }

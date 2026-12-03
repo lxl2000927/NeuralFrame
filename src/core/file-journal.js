@@ -86,6 +86,14 @@ function deferExternal(gameDir, key, work) {
   ownership.getStore().external.set(key, work);
   return true;
 }
+// A profile may publish a durable choice conditional on a game-local journal
+// marker. Once the journal settles it can compact that choice to a plain value.
+function afterSettlement(gameDir, work) {
+  const owner = ownership.getStore();
+  if (!owns(gameDir) || !owner.started) return null;
+  owner.afterSettlement.push(work);
+  return path.basename(owner.state.folder);
+}
 async function startJournal(gameDir, owner) {
   safePath(gameDir, '_DLSS5_Backup/pending-switch.json');
   await atomicJson(pendingPath(gameDir), owner.state);
@@ -201,7 +209,7 @@ async function group(gameDir, work) {
   if (active.has(key)) throw error('errJobBusy');
   if (fs.existsSync(pendingPath(gameDir))) throw error('errBackendRecovery');
   const state = { version: 1, folder: `_DLSS5_Backup/.transactions/${crypto.randomUUID()}`, files: [], dirs: [] };
-  const owner = { state, external: new Map() };
+  const owner = { state, external: new Map(), afterSettlement: [] };
   active.set(key, owner);
   try {
     let result = await ownership.run(owner, work);
@@ -230,7 +238,11 @@ async function group(gameDir, work) {
     catch (recoveryError) { throw Object.assign(error('errBackendRecovery'), { cause, recoveryError }); }
     throw cause;
   } finally {
-    active.delete(key);
+    try {
+      if (owner.afterSettlement.length && !fs.existsSync(pendingPath(gameDir))) {
+        for (const settle of owner.afterSettlement) await settle().catch(() => {});
+      }
+    } finally { active.delete(key); }
   }
 }
 async function transaction(gameDir, work) {
@@ -241,4 +253,4 @@ async function transaction(gameDir, work) {
     return work();
   });
 }
-module.exports = { safePath, capture, removeEmptyDirectory, group, transaction, recover, hasPendingRecovery, deferExternal, pendingPath, atomicJson };
+module.exports = { safePath, capture, removeEmptyDirectory, group, transaction, recover, hasPendingRecovery, deferExternal, afterSettlement, pendingPath, atomicJson };

@@ -53,7 +53,7 @@ const expectedFacts={
   await catalog.getByRole('button',{name:/^筛选/}).click();
   const filter=catalog.getByRole('combobox',{name:'应用条件筛选'});
   for(const [id,state,label,action] of cases){
-   await filter.selectOption(state);
+   await filter.click();await p.locator(`.select-popup [role="option"][data-value="${state}"]`).click();
    const row=catalog.locator('[data-version-id]');await expect(row).toHaveCount(1);
    await expect(row).toHaveAttribute('data-version-id',id);
    await expect(row.locator('.component-status')).toHaveText(label);
@@ -79,7 +79,7 @@ const expectedFacts={
    if(output&&state==='route-version')await p.screenshot({path:path.join(output,'component-status-drawer.png'),animations:'disabled'});
    await p.keyboard.press('Escape');await expect(drawer).toHaveCount(0);
   }
-  await filter.selectOption('all');
+  await filter.click();await p.locator('.select-popup [role="option"][data-value="all"]').click();
   await catalog.getByRole('button',{name:/^筛选/}).click();
   await expect(catalog.locator('[data-version-id]')).toHaveCount(cases.length);
   if(output)await p.screenshot({path:path.join(output,'component-status-dark.png')});
@@ -97,8 +97,8 @@ const expectedFacts={
   await nav.getByRole('button',{name:'游戏',exact:true}).click();
   await p.getByRole('tab',{name:'组件与版本'}).click();
   const custom=p.locator('.game-version-overrides');
-  await custom.locator('summary').click();
-  await expect(custom).toContainText('当前没有可单独替换的已入库版本');
+  await expect(p.locator('.installed-files-table')).toContainText('nvngx_dlssnr.dll');
+  await expect(custom).toHaveCount(0);
   await nav.getByRole('button',{name:'组件',exact:true}).click();
   await catalog.getByRole('textbox',{name:'搜索组件'}).fill('unknown-sm');
   const model=catalog.locator('[data-version-id="local:unknown-sm"] .component-status');
@@ -111,4 +111,5 @@ const expectedFacts={
   assert.deepEqual(errors,[]);
   console.log('Component status UI: 9 states, filters, reasons, next steps, action labels and compact layout passed.');
  } finally {await close();}
+ await require('./qa-component-presets.cjs').verifyComponentPresets();
 })().catch(error=>{console.error(error);process.exitCode=1;});

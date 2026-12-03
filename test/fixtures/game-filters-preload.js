@@ -93,6 +93,7 @@ contextBridge.exposeInMainWorld('lab', {
     historyRows.push({ name: 'Euro Truck Simulator', dir, date: new Date().toISOString(), route: installedRoute, action: 'restore', replaced: 1, added: 5 });
     installedRoute = null; return { ok: true };
   },
+  scanCards: async dirs => dirs.map(dir=>({...games.find(g=>g.dir===dir)?.cached,optiscaler:installedRoute==='optiscaler'})),
   scan: async dir => {
     gameActionCalls.push({ action: 'scan', dir });
     return { ...games.find(g => g.dir === dir).cached, optiscaler: installedRoute === 'optiscaler' };

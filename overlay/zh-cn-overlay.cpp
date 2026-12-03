@@ -945,11 +945,13 @@ void remove_imgui_hooks() {
     g_table_hooked = false;
 }
 
+#include "tuner-save.hpp"
 #include "single-pass-tuner.hpp"
 #include "performance-panel.hpp"
 
 void on_reshade_overlay(reshade::api::effect_runtime *runtime) {
     init_singlepass_tuner();
+    flush_tuner_settings(!ImGui::IsAnyItemActive());
     refresh_bridge_tuner();
     draw_performance(runtime);
     if (!g_gd_patched || !g_reshade_patched) {
@@ -1059,6 +1061,7 @@ extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon, HMODULE reshade_m
 }
 
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon, HMODULE reshade_module) {
+    flush_tuner_settings(true);
 #ifndef _WIN64
     reshade::unregister_overlay(kDlss5TabTitle, on_draw_32bit_dlss5_tab);
     reshade::unregister_event<reshade::addon_event::reshade_overlay_technique>(on_overlay_technique);

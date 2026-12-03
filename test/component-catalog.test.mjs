@@ -1,10 +1,48 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { groupLibrary, modelEligibility, filterLibrary, emptyFilters, applicationState, applicationVerdict, localState, versionSourceDetails, versionSources, versionAcquisition } from '../ui/src/features/libraryCatalog.ts';
+import { catalogAdditionResolver, groupLibrary, modelEligibility, filterLibrary, emptyFilters, applicationState, applicationVerdict, localState, versionSourceDetails, versionSources, versionAcquisition } from '../ui/src/features/libraryCatalog.ts';
 
 const ready = {kind:'selectable',ready:true,label:'',reason:''};
 const library = (runtimePacks, packages) => ({definitions:{},runtimePacks,packages});
 const local = (id, component='dlss-nr', present=true) => ({id,component,version:'SF-v2',present,source:id,compatibility:ready});
+
+test('recent discoveries locate their own release inside bundled and merged rows', () => {
+  const pack={id:'paired',component:'dlss-nr',version:'SF-v2'};
+  const model={component:'dlss-nr',repo:'Owner/Models',tag:'v4',version:'4',provider:'smartergamers-nr',sha256:'a',pairedPackId:'paired'};
+  const releases=[
+    {...model,id:'first',name:'nvngx_dlssnr_aa.zip'},
+    {...model,id:'second',name:'nvngx_dlssnr_bb.zip'},
+    {...model,id:'other',repo:'Owner/Other',sha256:'b',name:'nvngx_dlssnr_aa.zip',pairedPackId:undefined},
+  ];
+  const data=library([pack],[]);
+  const groups=groupLibrary(data,releases);
+  const resolve=catalogAdditionResolver(groups);
+  const snapshot={component:'dlss-nr',repo:'owner/models',tag:'v4',version:'4',assetName:'nvngx_dlssnr_bb.zip'};
+  const target=resolve(snapshot);
+  assert.equal(target.row.pack,pack);
+  assert.deepEqual(target.releases.map(row=>row.id),['second']);
+  assert.equal(resolve({...snapshot,assetName:'missing.zip'}),null);
+  assert.equal(resolve({...snapshot,tag:'v3'}),null);
+  assert.equal(filterLibrary(groups,data,{...emptyFilters,query:'4'},'89')[0].versions[0],target.row);
+});
+
+test('discovery lookup survives a repack of a fixed-tag build but never jumps to a different build or ambiguous files', () => {
+  const first={component:'sm86-delta',repo:'pandaligx/RTX-FG-Manager',tag:'payloads',version:'0.4.2+rtxfg.3',
+    provider:'sm86-delta',name:'rtxfg-0.4.2-dx12-vulkan-r3-complete-aaa.zip',id:'a',sha256:'a'};
+  const next={...first,id:'b',sha256:'b',name:'rtxfg-0.4.2-dx12-vulkan-r3-complete-bbb.zip'};
+  const newer={...next,id:'c',sha256:'c',version:'0.4.2+rtxfg.4'};
+  const tag={id:'tag',component:'reshade',repo:'crosire/reshade',tag:'v6',version:'6',name:'',releaseOnly:true,provider:'reshade'};
+  const data=library([],[]);
+  const item={component:first.component,repo:first.repo,tag:first.tag,version:first.version,assetName:first.name};
+  const resolve=catalogAdditionResolver(groupLibrary(data,[next,newer,tag]));
+  assert.equal(resolve(item).releases[0],next);
+  assert.equal(resolve({...item,version:'0.4.1'}),null);
+  assert.equal(resolve({...tag}).releases[0],tag);
+  assert.equal(catalogAdditionResolver(groupLibrary(data,[next,newer,tag],true))(item),null);
+  const ambiguous=catalogAdditionResolver(groupLibrary(data,[first,next]));
+  assert.equal(ambiguous(item).releases[0],first);
+  assert.equal(ambiguous({...item,assetName:'rtxfg-old.zip'}),null);
+});
 
 test('acquisition can verify an offline cached release even when another same-file release is not downloadable',()=>{
   const cached=local('cached');

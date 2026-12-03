@@ -1,14 +1,42 @@
 const { launchFixture } = require('../test/fixtures/launch-electron.cjs');
 const assert=require('node:assert/strict');
+const {expect}=require('@playwright/test');
 (async()=>{
  const failures=[];
- for(const scenario of ['pristine refresh','invalid custom switch','invalid new custom switch']){
-  const { app, close } = await launchFixture();
+ for(const scenario of ['pristine refresh','invalid custom switch','invalid new custom switch','installation navigation and English tabs']){
+  const navigation=scenario==='installation navigation and English tabs';
+  const { app, close } = await launchFixture(navigation ? {env:{NEURALFRAME_QA_PAUSE_LIBRARY:'1'}} : {});
   try{
    const page=await app.firstWindow();page.setDefaultTimeout(12000);
    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].show());
    await page.evaluate(()=>window.qa.releaseOverlayList());
    const nav=page.getByRole('navigation');
+   if(navigation){
+    await page.evaluate(()=>{
+     window.qa.setLibraryGames([
+      {dir:'D:\\QA',name:'Parent game'}, {dir:'D:\\QA\\Game',name:'Nested game'}
+     ].map(game=>({...game,key:game.dir,launcher:'QA',poster:null})));
+     window.qa.setOverlayInstallations(['d:/qa/GAME/Binaries/Win64','D:\\QArchive\\Game','D:\\QA\\GameBackup','D:\\QA\\Game'].map((directory,i)=>({
+      directory,id:'overlay-'+i,name:'F8',overlayId:'builtin',architecture:64,sha256:'a'.repeat(64),file:directory+'/overlay.addon64'})));
+     window.qa.finishLibrary();
+    });
+    await nav.getByRole('button',{name:'设置',exact:true}).click();
+    await page.getByRole('combobox',{name:'语言',exact:true}).click();
+    await page.getByRole('option',{name:'English',exact:true}).click();
+    const open=()=>nav.getByRole('button',{name:'Overlay',exact:true}).click();
+    await open();
+    const frame=page.frameLocator('iframe[src$="overlay-preview.html"]');
+    await frame.getByRole('tab',{name:'Status',exact:true}).click();
+    await expect(frame.getByRole('tabpanel',{name:'Status',exact:true})).toBeVisible();
+    await frame.getByRole('tab',{name:'Status',exact:true}).press('ArrowLeft');
+    await expect(frame.getByRole('tabpanel',{name:'Shaders',exact:true})).toBeVisible();
+    const entries=page.locator('.overlay-installations article');
+    const jump=i=>entries.nth(i).getByRole('button',{name:'Open game configuration',exact:true});
+    await expect(jump(1)).toHaveCount(0);await expect(jump(3)).toBeVisible();
+    await jump(0).click();await expect(page.locator('.game-identity h1')).toHaveText('Nested game');
+    await open();await jump(2).click();await expect(page.locator('.game-identity h1')).toHaveText('Parent game');
+    console.log('PASS:',scenario);continue;
+   }
    await nav.getByRole('button',{name:'叠加层',exact:true}).click();
    const panel=page.locator('.overlay-page'),themes=panel.getByRole('group',{name:'主题配色'});
    const blue=themes.getByRole('button',{name:'蔚蓝',exact:true});

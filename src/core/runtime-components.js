@@ -1,7 +1,7 @@
 'use strict';
 
 // LumeniteFX's licence requires redistribution through the author's official
-// links. It is therefore fetched directly from the upstream GitHub repository
+// links. It is therefore sourced from the upstream GitHub repository
 // on first use, verified, cached locally, and never bundled in our release.
 const fs = require('./preview-fs').fs;
 const path = require('path');
@@ -15,6 +15,7 @@ const pe = require('./pe');
 // layout, so the install path is unchanged.
 const DGVOODOO = {
   version: '2.87.5',
+  size: 9268078,
   url: 'https://github.com/dege-diosg/dgVoodoo2/releases/download/v2.87.5/dgVoodoo2_87_5.zip',
   sha256: '5ffde6927f7355ca3fdd5d785b581256a8e6539fa13e395a891ade6ba1040850'
 };
@@ -48,7 +49,7 @@ function findBundledComponent(fileName, expectedSha256) {
   return null;
 }
 
-async function ensureDgVoodoo(cacheRoot, signal) {
+async function ensureDgVoodoo(cacheRoot, signal, options) {
   const base = path.join(path.resolve(cacheRoot), 'components', `dgVoodoo2-${DGVOODOO.version}`);
   const archive = base + '.zip';
   if (require('./preview-fs').active()) {
@@ -61,7 +62,7 @@ async function ensureDgVoodoo(cacheRoot, signal) {
       await fs.promises.mkdir(path.dirname(archive), { recursive: true });
       await fs.promises.copyFile(bundled, archive);
     } else {
-      await fetchVerified(DGVOODOO.url, DGVOODOO.sha256, archive, {signal});
+      await downloadRuntimeFile(DGVOODOO, archive, cacheRoot, signal, options);
     }
   }
   // Re-extract the verified archive, never trust previously cached loose DLLs.
@@ -84,6 +85,7 @@ function missingVCRuntime(bitness, exeDir, systemRoot = process.env.SystemRoot, 
 
 const LUMENITE = {
   commit: 'f8cbbb4eccfcb7adf0d74bb358ba349272e3c1e9',
+  size: 321062,
   url: 'https://codeload.github.com/umar-afzaal/LumeniteFX/zip/f8cbbb4eccfcb7adf0d74bb358ba349272e3c1e9',
   sha256: '43220f99fc0ffa0216e01ebd657180f8c9d043c939f760283b896ea257f1b6a2'
 };
@@ -98,10 +100,41 @@ function cached(file, expected) {
   try { return digest(file) === expected; } catch { return false; }
 }
 
+function networkFetch(url, options) {
+  return process.versions.electron && process.type === 'browser'
+    ? require('electron').net.fetch(url, options) : fetch(url, options);
+}
+
+// Stage with the library downloads so interrupted transfers use the same
+// hash-addressed ranges and cache cleanup as models and runtime packs.
+async function downloadRuntimeFile(asset, file, userData, signal, options = {}) {
+  const {safe, digest:storedDigest} = require('./component-library');
+  const root = safe(userData, 'component-library-v1');
+  const staging = safe(root, 'downloads/' + crypto.randomUUID());
+  const destination = path.join(staging, 'download');
+  const name = path.basename(file);
+  const progress = (stage, loaded, source, sourceReason, connections) =>
+    options.onProgress?.({id:asset.sha256, name, stage, loaded, total:asset.size, source, sourceReason, connections});
+  await fs.promises.mkdir(staging, {recursive:true});
+  try {
+    await require('./download-sources').downloadWithSources(asset, {
+      ...options, cacheRoot:root, destination, signal, fetcher:options.fetcher || networkFetch,
+      onProgress:(...args) => progress('download', ...args),
+    });
+    signal?.throwIfAborted();
+    progress('verify', asset.size);
+    await fs.promises.mkdir(path.dirname(file), {recursive:true});
+    signal?.throwIfAborted();
+    await require('./publish-file')(destination, file);
+    if (await storedDigest(file).catch(() => null) !== asset.sha256)
+      throw componentError('componentRemoved', path.dirname(file));
+  } finally {
+    await fs.promises.rm(staging, {recursive:true, force:true});
+  }
+}
+
 async function fetchBytes(url, signal, headers = {}) {
   const timeout = AbortSignal.timeout(600000);
-  const networkFetch = process.versions.electron && process.type === 'browser'
-    ? (...args) => require('electron').net.fetch(...args) : fetch;
   const response = await networkFetch(url, {
     headers: { 'User-Agent': 'NeuralFrame', ...headers },
     // A component is tens of megabytes. Two minutes was a timeout for the
@@ -164,14 +197,25 @@ async function fetchVerified(url, expected, file, deps = {}) {
 }
 
 
-async function ensureLumenite(cacheRoot, signal) {
+async function ensureLumenite(cacheRoot, signal, {optional = false, ...options} = {}) {
   const base = path.join(cacheRoot, 'components', `LumeniteFX-${LUMENITE.commit.slice(0, 8)}`);
   const archive = base + '.zip';
   const marker = path.join(base, '.verified');
-  if (fs.existsSync(marker)) {
-    const folders = fs.readdirSync(base).filter((name) => name !== '.verified');
-    const root = folders.map((name) => path.join(base, name)).find((item) => fs.existsSync(path.join(item, 'Shaders')));
-    if (root && require('./cache-proof').valid(base, LUMENITE.sha256)) return root;
+  let verifiedRoot;
+  if (fs.existsSync(marker) && require('./cache-proof').valid(base, LUMENITE.sha256)) {
+    try {
+      verifiedRoot = fs.readdirSync(base).map(name => path.join(base, name)).find(item => fs.existsSync(path.join(item, 'Shaders')));
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  if (optional && require('./preview-fs').optionalFallback('lumenite', !!verifiedRoot)) return null;
+  if (verifiedRoot) {
+    if (!require('./preview-fs').active()) {
+      const now = new Date();
+      await fs.promises.utimes(base, now, now).catch(() => {});
+    }
+    return verifiedRoot;
   }
 
   require('./preview-fs').external('需要先准备 LumeniteFX 缓存（不会修改游戏）', 'lumenite');
@@ -182,7 +226,7 @@ async function ensureLumenite(cacheRoot, signal) {
       await fs.promises.mkdir(path.dirname(archive), { recursive: true });
       await fs.promises.copyFile(bundled, archive);
     } else {
-      await fetchVerified(LUMENITE.url, LUMENITE.sha256, archive, {signal});
+      await downloadRuntimeFile(LUMENITE, archive, cacheRoot, signal, options);
     }
   }
 
@@ -197,4 +241,4 @@ async function ensureLumenite(cacheRoot, signal) {
   return root;
 }
 
-module.exports = { DGVOODOO_VERSION: DGVOODOO.version, LUMENITE, DGVOODOO, ensureLumenite, ensureDgVoodoo, missingVCRuntime, digest, download, fetchBytes, fetchVerified, cached };
+module.exports = { DGVOODOO_VERSION: DGVOODOO.version, LUMENITE, DGVOODOO, ensureLumenite, ensureDgVoodoo, missingVCRuntime, digest, download, downloadRuntimeFile, fetchBytes, fetchVerified, cached };

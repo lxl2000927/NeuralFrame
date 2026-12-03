@@ -8,7 +8,8 @@ const previewFs = require('./src/core/preview-fs');
 const fs = previewFs.fs;
 const { ComponentReview } = require('./src/core/component-review');
 let componentReview;
-const reviews = () => componentReview || (componentReview = new ComponentReview(app.getPath('userData')));
+const checkMovedDirectory = dir => require('./src/core/moved-games').assertMoveComplete(loadState(), dir);
+const reviews = () => componentReview || (componentReview = new ComponentReview(app.getPath('userData'), checkMovedDirectory, scanDeployment));
 let unifiedComponents, componentUpdates, runtimeCache;
 // Development uses the same verified, on-demand cache as packaged builds.
 // Full offline payload checkouts can explicitly opt out for fixture testing.
@@ -43,18 +44,40 @@ function updates() { return componentUpdates ||= createComponentUpdates(); }
 async function managedReview(event, dir, request, work, token) {
   const library = components();
   const componentDeploy = require('./src/core/component-deploy');
+  const savedSelection = library.profile(dir).selected;
   if (request.kind === 'enhanced' && request.config?.performanceMonitor === undefined && !request.config?.route && backends.readManifest(dir)?.route === 'encore')
     request = {...request,config:{...request.config,route:'encore'}};
-  const resolved = componentDeploy.resolveManagedSelection(library, library.profile(dir).selected, request);
+  if (request.kind === 'enhanced' && request.config?.route === 'encore' && request.config.performanceMonitor === undefined &&
+      savedSelection['dlss-nr'] && request.config.encore?.runtimeFiles === undefined && !request.config.exePath) {
+    const target = (await scanDeployment(dir)).chosen;
+    if (target) request = {...request,config:{...request.config,exePath:target.path}};
+  }
+  const resolved = componentDeploy.resolveManagedSelection(library, savedSelection, request, dir);
   const selected = resolved.selection;
   const hasSelection = Object.keys(selected).length > 0;
-  const plan = hasSelection ? { ...resolved.request, componentSelection: selected } : resolved.request;
+  const plan = {...resolved.request, ...(hasSelection && {componentSelection:selected}),
+    ...(resolved.clearComponentModel && {clearComponentModel:resolved.clearComponentModel})};
   const install = () => work(resolved.request.config);
   const deploy = hasSelection
     ? () => componentDeploy.managed(library, dir, selected, install)
     : install;
   // The base install, F8 files and selected component versions commit together.
-  const result = await reviews().run(dir, plan, () => journal.group(dir, deploy), token);
+  const result = await reviews().run(dir, plan, () => journal.group(dir, async () => {
+    const installed = await deploy();
+    if (installed?.ok !== false && resolved.clearComponentModel) {
+      const preview = previewFs.active();
+      await journal.transaction(dir, async () => {
+        const manifest = backends.readManifest(dir);
+        if (manifest?.componentSelection?.['dlss-nr']) {
+          delete manifest.componentSelection['dlss-nr'];
+          await saveActiveManifest(dir, manifest);
+        }
+        if (preview) preview.notices.add('应用后将清除此游戏原先指定的神经渲染组件版本。');
+        else await library.savePresetChoices(dir, {'dlss-nr':''}, {'dlss-nr':resolved.clearComponentModel});
+      });
+    }
+    return installed;
+  }), token);
   if (result.ok && !result.preview) {
     try {
       const manifest = backends.readManifest(dir);
@@ -66,6 +89,7 @@ async function managedReview(event, dir, request, work, token) {
   return result;
 }
 const path = require('path');
+const { pathKey, hasUniquePathSpelling } = require('./src/core/path-key');
 // Reuse the established cache, game list and version locks during the rebrand.
 // An isolated profile can be selected for QA without touching the user's files.
 if (typeof app.setPath === 'function') {
@@ -78,9 +102,16 @@ const crypto = require('crypto');
 const os = require('os');
 const diagnostics = require('./src/core/diagnostics');
 const { scanGame } = require('./src/core/scan.js');
-let gameInspection;
+let gameInspection, deploymentInspection;
 function inspections() {
   return gameInspection ||= new (require('./src/core/game-inspection').GameInspection)();
+}
+function scanDeployment(dir, preferredExe) {
+  // A worker cannot see in-memory changes made by a simulated deployment.
+  if (previewFs.active()?.touched.size) return scanGame(dir, preferredExe);
+  // Keep confirmation reads independent of browsing jobs and their PE cache.
+  deploymentInspection ||= new (require('./src/core/game-inspection').GameInspection)();
+  return deploymentInspection.run('scan', dir, {preferredExe});
 }
 function inspectInventory(dir) {
   return inspections().run('inventory', dir, {userDataDir: app.getPath('userData')});
@@ -124,7 +155,7 @@ const { HistoryStore, knownFolders, fromManifests } = require('./src/core/histor
 const gameMenu = require('./src/core/game-menu');
 let historyStore;
 const history = () => historyStore || (historyStore = new HistoryStore(path.join(app.getPath('userData'), 'history.jsonl')));
-const gameName = dir => lastGames.find(game => keyFor(game.dir) === keyFor(dir))?.name || path.basename(dir);
+const gameName = dir => lastGames.find(game => pathKey(game.dir) === pathKey(dir))?.name || path.basename(dir);
 function saveOperation(dir, manifest, action, send) {
   if (previewFs.active()) return;
   try { history().record(dir, manifest, action, gameName(dir)); }
@@ -177,7 +208,7 @@ function describe(file, label) {
   if (isInternalAddon(file)) return null;
   let stat;
   try { stat = fs.statSync(file); } catch { return null; }
-  const key = path.resolve(file).toLowerCase();
+  const key = pathKey(file);
   // Archive extraction can preserve both size and modification time while
   // replacing a build. File identity/change time must invalidate its metadata.
   const stamp = [stat.dev,stat.ino,stat.size,stat.mtimeMs,stat.ctimeMs].join(':');
@@ -230,7 +261,7 @@ function addonLibrary() {
       // called renodx-dlss.addon64 and several share their contents, so
       // matching on either would refuse files the person deliberately picked.
       // Only the path decides, and the row is always theirs to delete.
-      row.id = 'custom:' + path.resolve(file).toLowerCase();
+      row.id = 'custom:' + pathKey(file);
       // A hand-added build is described only by what the person typed. It used
       // to fall back on the recognised build's entry, so an add-on named
       // "tajriba" came back wearing somebody else's release notes and warning.
@@ -312,7 +343,26 @@ let win = null;
 
 const stateFile = () => path.join(app.getPath('userData'), 'library.json');
 const posterDir = () => path.join(app.getPath('userData'), 'posters');
-const keyFor = (dir) => crypto.createHash('sha1').update(path.resolve(dir).toLowerCase()).digest('hex').slice(0, 16);
+const hashPath = value => crypto.createHash('sha1').update(value).digest('hex').slice(0, 16);
+const legacyKeyFor = dir => hashPath(path.resolve(dir).toLowerCase());
+// The prefix keeps even an entirely lowercase Linux path separate from the
+// shared key written by older versions for every spelling of that directory.
+const keyFor = dir => process.platform === 'win32' ? legacyKeyFor(dir) : 'p-' + hashPath(path.resolve(dir));
+function gameCacheEntry(state, section, dir) {
+  const records = state[section];
+  if (!records) return;
+  const current = records[keyFor(dir)];
+  if (current !== undefined || process.platform === 'win32') return current;
+  const oldKey = legacyKeyFor(dir);
+  const legacy = records[oldKey];
+  if (legacy === undefined) return;
+  if (typeof legacy?.dir === 'string') {
+    return path.resolve(legacy.dir) === path.resolve(dir) ? legacy : undefined;
+  }
+  const scannedDir = state.scans?.[oldKey]?.dir;
+  if (typeof scannedDir === 'string' && path.resolve(scannedDir) !== path.resolve(dir)) return;
+  return hasUniquePathSpelling(dir) ? legacy : undefined;
+}
 const tileFile = dir => path.join(app.getPath('userData'), 'art', keyFor(dir) + '-tile.jpg');
 const witcherArt = appid => String(appid) === '292030';
 function legacyCatalogTile(record, appid) { return witcherArt(appid || record?.appid) && !!record?.tile && !record.tileSource; }
@@ -338,6 +388,7 @@ function invalidateLibraryView() {
   gameInspection?.invalidate?.();
   lastRoots = [];
   lastGames = [];
+  inspectedSteamGames.clear();
 }
 
 function readState() {
@@ -355,6 +406,10 @@ function readState() {
       }
       if (!Array.isArray(value.excludedFolders)) delete value.excludedFolders;
       else value.excludedFolders = value.excludedFolders.filter(dir => typeof dir === 'string' && dir.trim());
+      if (!Array.isArray(value.favorites)) delete value.favorites;
+      else value.favorites = value.favorites.filter(dir => typeof dir === 'string' && dir.trim());
+      if (!Array.isArray(value.presetMoves)) delete value.presetMoves;
+      else value.presetMoves = value.presetMoves.filter(item => typeof item?.from === 'string' && typeof item?.to === 'string');
       return value;
     }
   } catch { /* absent or unreadable: start from the defaults below */ }
@@ -382,40 +437,44 @@ function saveState(state) {
 }
 
 // A choice belongs to one executable, not every launcher in the same folder.
-const { apiPreferenceKey, setupTarget } = require('./src/core/game-api');
+const { readGamePreference, writeGamePreference, setupTarget } = require('./src/core/game-api');
 function apiPreference(state, dir, exe) {
-  const value = state.apiOverrides?.[apiPreferenceKey(dir, exe)];
+  const value = readGamePreference(state.apiOverrides, dir, exe);
   return renderingApi.valid(value) ? value : 'auto';
 }
 function setupRoutes(target) {
   return [...installRoutes.routesFor(target), ...installRoutes.componentRoutesFor(target)];
 }
+function gameProtonContext(dir, useLibrary = false) {
+  const key = pathKey(dir);
+  const game = (useLibrary && inspectedSteamGames.get(key)) || steam().find(item => pathKey(item.dir) === key);
+  return contextForSteamGame(game);
+}
 function requireProtonContext(dir) {
-  const context = contextForSteamGame(steam().find(game => path.resolve(game.dir) === path.resolve(dir)));
+  const context = gameProtonContext(dir);
   if (!context) throw Object.assign(new Error('This installer supports Windows games launched through Steam Proton. Launch the game once with Proton, then try again.'), {code:'errProtonRequired'});
   return context;
 }
 function installPlatformContext(dir, api, route) {
   if (process.platform !== 'linux') return null;
   const context = requireProtonContext(dir);
-  if (api === 'vulkan' && !['xemfg','xemfg-optiscaler'].includes(route))
+  if (!installRoutes.platformAllowsRoute(true, api, route))
     throw Object.assign(new Error('The ReShade Vulkan layer requires Windows. Select a DirectX renderer for this Proton game.'), {code:'errLinuxVulkanUnsupported'});
   return context;
 }
 // #328: which file ReShade goes in as, per executable. dxgi.dll unless the
 // person chose d3d11.dll for a DirectX 11 game that never loads dxgi.dll.
 function reshadeProxyPreference(state, dir, exe) {
-  return state.reshadeProxy?.[apiPreferenceKey(dir, exe)] === 'd3d11' ? 'd3d11' : 'dxgi';
+  return readGamePreference(state.reshadeProxy, dir, exe) === 'd3d11' ? 'd3d11' : 'dxgi';
 }
 
 // Renderer can only load what it is handed a URL for.
 function posterUrl(game, state) {
-  const key = keyFor(game.dir);
-  const custom = state.posters?.[key];
+  const custom = gameCacheEntry(state, 'posters', game.dir);
   if (custom && fs.existsSync(custom)) return { url: `${pathToFileURL(custom).href}?v=${fs.statSync(custom).mtimeMs}`, tall: true, custom: true };
   // Art fetched earlier is already on disk; use it before the
   // launcher's own cache, which is often only a wide header.
-  const candidate = state.art?.[key];
+  const candidate = gameCacheEntry(state, 'art', game.dir);
   const identity = artCache.sourceIdentity(game.name, game.launcher === 'Steam' ? game.id : null);
   const record = artCache.matchesIdentity(candidate, identity) ? candidate : null;
   const saved = artCache.usable(record, onDisk);
@@ -524,6 +583,9 @@ function createWindow() {
   // be absent when another native window/dialog takes focus.
   for (const [event, focused] of [['focus', true], ['blur', false]]) {
     win.on(event, () => { if (win && !win.isDestroyed()) win.webContents.send('window-focus', focused); });
+  }
+  for (const [event, maximized] of [['maximize', true], ['unmaximize', false]]) {
+    win.on(event, () => { if (win && !win.isDestroyed()) win.webContents.send('window-maximized', maximized); });
   }
   win.once('ready-to-show', () => {
     // Windows can add a non-client inset while creating a frameless window.
@@ -647,9 +709,11 @@ app.whenReady().then(async () => {
 // arrived: the process stayed in Task Manager with nothing on screen. Quitting
 // follows the window the person actually closed.
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => { saveWindowState(); quitting = true; overlayBridge?.close(); void gameInspection?.close(); });
+app.on('before-quit', () => { saveWindowState(); quitting = true; overlayBridge?.close(); void gameInspection?.close(); void deploymentInspection?.close(); });
 
 // ---------- library ----------
+
+ipcMain.handle('bundled-dlss-version', () => inspections().run('bundled-dlss-version', null, {payloadDir:resolvePayloadRoot()}));
 
 // The renderer needs a URL for the logo, and it falls back to a drawn mark if
 // the file is not there.
@@ -677,6 +741,7 @@ ipcMain.handle('boot', () => {
     rail: state.rail === 'on' ? 'on' : 'off',
     lang: desktopLanguage(),
     safeGraphics: safeGraphicsAtStartup,
+    maximized: !!(win && !win.isDestroyed() && win.isMaximized()),
     groupGamesByStore: state.groupGamesByStore !== false,
     logo: asUrl('logo.png'),
     logoDark: asUrl('logo-dark.png')
@@ -695,19 +760,38 @@ ipcMain.handle('set-lang', (_event, lang) => {
 // launcher that owns them; anything else opens its own executable. Nothing is
 // installed or changed by this - it is the same double click the person would
 // do in their library.
-ipcMain.handle('launch-game', async (_event, dir) => {
+ipcMain.handle('launch-game', async (_event, dir, requestedExe) => {
   if (typeof dir !== 'string' || !path.isAbsolute(dir)) return { ok: false, message: 'errApiChoice' };
-  const known = lastGames.find((game) => keyFor(game.dir) === keyFor(dir));
+  const known = lastGames.find((game) => pathKey(game.dir) === pathKey(dir));
   if (known && known.appid) {
     await shell.openExternal(`steam://rungameid/${String(known.appid).replace(/[^0-9]/g, '')}`);
     return { ok: true, via: 'steam' };
   }
   try {
-    const scan = await scanGame(dir);
-    const exe = scan.chosen && scan.chosen.path;
+    let preferredExe = null;
+    if (requestedExe !== undefined && requestedExe !== null) {
+      if (typeof requestedExe !== 'string' || !path.isAbsolute(requestedExe)) throw Error('errApiChoice');
+      preferredExe = journal.safePath(dir, path.relative(dir, requestedExe));
+    }
+    const scan = await scanGame(dir, preferredExe);
+    let chosen = preferredExe
+      ? scan.exeCandidates.find(item => path.relative(item.path, preferredExe) === '') || null
+      : null;
+    if (preferredExe && (!chosen || !fs.statSync(preferredExe, {throwIfNoEntry:false})?.isFile()))
+      return {ok:false, message:uiText('所选游戏程序已变化，请重新选择。','The selected executable has changed. Please select it again.')};
+    if (!chosen && !scan.install && Array.isArray(scan.exeCandidates) && scan.exeCandidates.length > 1) {
+      const state = loadState();
+      const configured = scan.exeCandidates.filter(item =>
+        readGamePreference(state.apiOverrides, dir, item.path) !== undefined ||
+        readGamePreference(state.reshadeProxy, dir, item.path) !== undefined
+      );
+      if (configured.length === 1) chosen = configured[0];
+    }
+    chosen ||= scan.chosen;
+    const exe = chosen && chosen.path;
     if (!exe) return { ok: false, message: 'No game executable found' };
     const error = await shell.openPath(exe);
-    return error ? { ok: false, message: error } : { ok: true, via: 'exe' };
+    return error ? { ok: false, message: error } : { ok: true, via: 'exe', exe };
   } catch (error) { return { ok: false, message: error.message }; }
 });
 ipcMain.handle('set-rail', (_event, rail) => {
@@ -839,7 +923,7 @@ ipcMain.handle('game-menu', async (event, dir, options) => {
 });
 
 ipcMain.handle('restore-status', (_event, dir) => ({
-  canRestore: typeof dir === 'string' && path.isAbsolute(dir) && gameMenu.hasBackup(dir)
+  canRestore: typeof dir === 'string' && path.isAbsolute(dir) && gameMenu.hasBackup(dir, {reportReadErrors:true})
 }));
 
 ipcMain.handle('settings', () => {
@@ -876,7 +960,7 @@ ipcMain.handle('set-remember-window', (_event, enabled) => {
 });
 ipcMain.handle('restore-scan-root', (_event, dir) => {
   const state = loadState();
-  const matches = item => keyFor(item) === keyFor(dir);
+  const matches = item => pathKey(item) === pathKey(dir);
   const previousFolder = state.excludedFolders?.find(matches);
   if (previousFolder && !state.folders.some(matches)) state.folders.push(previousFolder);
   state.excludedFolders = (state.excludedFolders || []).filter(item => !matches(item));
@@ -930,7 +1014,7 @@ ipcMain.handle('set-auto-scan-drives', (_event, enabled) => {
 function addGameDirectory(dir) {
   if (typeof dir !== 'string' || !path.isAbsolute(dir) || !fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return null;
   const state = loadState();
-  if (!state.manual.some(item => keyFor(item) === keyFor(dir))) {
+  if (!state.manual.some(item => pathKey(item) === pathKey(dir))) {
     state.manual.push(dir);
     if (!saveState(state)) throw Error(uiText('无法保存游戏目录', 'Could not save the game directory'));
   }
@@ -942,6 +1026,7 @@ ipcMain.handle('add-game-path', (_event, dir) => addGameDirectory(dir));
 // without paying for the sweep twice.
 let lastRoots = [];
 let lastGames = [];
+const inspectedSteamGames = new Map();
 
 function discoveryOptions(state) {
   return {
@@ -959,43 +1044,92 @@ ipcMain.handle('library', async () => {
   for (;;) {
     const options = discoveryOptions(loadState());
     found = await inspections().run('discover', null, options);
+    while (mutationFinished) await mutationFinished;
     if (generation !== libraryGeneration) return lastGames;
     if (JSON.stringify(options) === JSON.stringify(discoveryOptions(loadState()))) break;
   }
   const state = loadState();
   lastRoots = found.roots;
-  const games = found.games.concat(
+  if (process.platform === 'linux') {
+    inspectedSteamGames.clear();
+    for (const game of found.games) if (game.steamRoot) inspectedSteamGames.set(pathKey(game.dir),game);
+  }
+  const games = dedupe(found.games.concat(
     state.manual
       .filter((dir) => fs.existsSync(dir))
       .map((dir) => ({ launcher: 'Added by hand', id: null, name: path.basename(dir), dir, poster: null }))
-  );
+  ));
 
-  const hidden = new Set(state.hidden.map((d) => d.toLowerCase()));
-  lastGames = dedupe(games)
-    .filter((g) => !hidden.has(path.resolve(g.dir).toLowerCase()))
+  const movedResult = require('./src/core/moved-games').followMovedGames({
+    state,
+    games,
+    keyFor, persist: saveState,
+    userData: app.getPath('userData')
+  });
+  if (movedResult.shouldSave && !saveState(state)) throw Error('Could not save settings');
+
+  const hidden = new Set(state.hidden.map(pathKey));
+  const favorites = new Set((state.favorites || []).map(pathKey));
+  const presetMovesByDest = new Map((state.presetMoves || []).map(item => [pathKey(item.to), item.from]));
+  lastGames = games
+    .filter((g) => !hidden.has(pathKey(g.dir)))
     .map((g) => {
       const owner = claimArtwork(g.dir,g.name,g.launcher === 'Steam' ? g.id : null,true);
       const record = artworkRecord(owner);
       const appid = g.launcher === 'Steam' ? g.id : null;
+      const storeId = g.storeId ?? (g.id != null ? String(g.id) : null);
       const localTile = localArtworkUrl(g.artwork?.tile), localHero = localArtworkUrl(g.artwork?.hero);
       const tile = cachedTile(record,appid), hero = artCache.usable(record, onDisk).hero;
+      const scan = gameCacheEntry(state, 'scans', g.dir);
+      const movedFrom = presetMovesByDest.get(pathKey(g.dir));
       return {
       key: keyFor(g.dir),
       launcher: g.launcher,
       // Steam records the app id, so its games never need a name search.
       appid,
+      storeId,
+      favorite: favorites.has(pathKey(g.dir)),
+      ...(movedFrom && { movedFrom }),
       name: g.name,
+      searchAliases: require('./src/core/game-search-aliases').searchAliases(g),
       dir: g.dir,
       poster: posterUrl(g, state),
       tile: witcherArt(appid) ? localTile || tile : tile || localTile,
       hero: witcherArt(appid) ? localHero || hero : hero || localHero,
       // Whatever the last scan found, so cards can render before rescanning.
-      cached: state.scans[keyFor(g.dir)] && state.scans[keyFor(g.dir)].rules === SCAN_RULES
-        ? state.scans[keyFor(g.dir)]
-        : null
+      cached: scan?.rules === SCAN_RULES ? scan : null
     }; });
-  // Browsing the library is read-only; repairs belong to explicit apply operations.
   return lastGames;
+});
+
+ipcMain.handle('toggle-favorite', (_event, dir, on) => {
+  if (typeof dir !== 'string' || !path.isAbsolute(dir)) return { ok: false, message: '无效的游戏目录' };
+  const state = loadState();
+  const wanted = pathKey(dir);
+  const current = Array.isArray(state.favorites) ? state.favorites : [];
+  const exists = current.some(item => pathKey(item) === wanted);
+  const nextFavorite = typeof on === 'boolean' ? on : !exists;
+  state.favorites = nextFavorite
+    ? (exists ? current : [...current, dir])
+    : current.filter(item => pathKey(item) !== wanted);
+  if (!saveState(state)) return { ok: false, message: uiText('无法保存收藏设置', 'Could not save favorite setting') };
+  const target = lastGames.find(game => pathKey(game.dir) === wanted);
+  if (target) target.favorite = nextFavorite;
+  return { ok: true, favorite: nextFavorite };
+});
+
+ipcMain.handle('acknowledge-preset-moves', (_event, dirs) => {
+  if (!Array.isArray(dirs) || !dirs.length) return { ok: true };
+  const state = loadState();
+  if (!Array.isArray(state.presetMoves) || !state.presetMoves.length) return { ok: true };
+  const done = new Set(dirs.filter(d => typeof d === 'string').map(pathKey));
+  const remaining = state.presetMoves.filter(item => !done.has(pathKey(item.to)));
+  if (remaining.length !== state.presetMoves.length) {
+    if (remaining.length) state.presetMoves = remaining;
+    else delete state.presetMoves;
+    if (!saveState(state)) return {ok:false, message:'Could not save settings'};
+  }
+  return { ok: true };
 });
 
 // A batch scan is one background task: the request returns the task at once,
@@ -1007,7 +1141,7 @@ let batchScanTask = null;
 let batchScanControl = null;
 
 function batchScanSnapshot(task) {
-  return task ? {...task, rows: [...task.rows]} : null;
+  return task ? {...task, rows: [...task.rows], rowDirs: [...(task.rowDirs || [])]} : null;
 }
 
 // The renderer can be destroyed between two rows, and a failed send must not
@@ -1042,7 +1176,7 @@ async function runBatchScan(task, control, games) {
   if (task !== batchScanTask || task.status !== 'running') return;
   const state = loadState();
   const linux = process.platform === 'linux';
-  const steamGames = linux && new Map(steam().map(game => [keyFor(game.dir), game]));
+  const steamGames = linux && new Map(steam().map(game => [pathKey(game.dir), game]));
   const userDataDir = app.getPath('userData');
   for (const {name, dir} of games) {
     if (control.stopped) break;
@@ -1062,7 +1196,7 @@ async function runBatchScan(task, control, games) {
       row = batchScanReport.createReport([batchScanReport.assess({
         name, dir, scan, target, hardware, antiCheat:warning.antiCheatWarning,
         installIssue:target && compatibility.targetIssue(dir, target.path),
-        linux, proton:linux && contextForSteamGame(steamGames.get(keyFor(dir))),
+        linux, proton:linux && contextForSteamGame(steamGames.get(pathKey(dir))),
       })]).rows[0];
     } catch {
       if (task !== batchScanTask || task.status !== 'running') return;
@@ -1071,9 +1205,10 @@ async function runBatchScan(task, control, games) {
       ]).rows[0];
     }
     task.rows.push(row);
+    task.rowDirs.push(dir);
     task.currentGame = null;
     sendBatchScanEvent(control.sender, {
-      taskId:task.id, status:'running', total:task.total, index:task.rows.length, currentGame:null, row,
+      taskId:task.id, status:'running', total:task.total, index:task.rows.length, currentGame:null, row, dir,
     });
     // A stop request is honoured between items; the one already in flight is
     // still reported, then the task settles with the rows it actually finished.
@@ -1085,8 +1220,8 @@ async function runBatchScan(task, control, games) {
 ipcMain.handle('games-batch-scan', (event, dirs) => {
   if (!Array.isArray(dirs) || dirs.length > 500) return {ok:false, message:'批量扫描最多支持 500 个游戏'};
   if (dirs.some(dir => typeof dir !== 'string' || !dir)) return {ok:false, message:'游戏库已变化，请刷新后重新扫描'};
-  const known = new Map(lastGames.map(game => [keyFor(game.dir), game]));
-  const games = [...new Set(dirs.map(keyFor))].map(key => known.get(key));
+  const known = new Map(lastGames.map(game => [pathKey(game.dir), game]));
+  const games = [...new Set(dirs.map(pathKey))].map(key => known.get(key));
   if (games.some(game => !game)) return {ok:false, message:'游戏库已变化，请刷新后重新扫描'};
   // A replaced task is settled first, so its partial report is delivered before
   // this task exists and late progress cannot be mixed in.
@@ -1096,7 +1231,7 @@ ipcMain.handle('games-batch-scan', (event, dirs) => {
   }
   const task = {
     id:crypto.randomUUID(), status:'running', total:games.length,
-    startedAt:new Date().toISOString(), finishedAt:null, currentGame:null, rows:[],
+    startedAt:new Date().toISOString(), finishedAt:null, currentGame:null, rows:[], rowDirs:[],
   };
   const control = {task, sender:event?.sender, stopped:false};
   batchScanTask = task;
@@ -1139,11 +1274,7 @@ function feederHostRuntime(dir, exe, name) {
   return {path:file, rel:path.relative(dir,file), name, version:pe.getFileVersion(file), bitness:64};
 }
 
-// Scanning 37 folders takes seconds, so each card asks for its own result and
-// the grid fills in as they land.
-ipcMain.handle('scan', async (_event, dir) => {
-  const generation = libraryGeneration;
-  const key = keyFor(dir);
+async function scanLibraryCard(dir) {
   try {
     const scan = await inspections().run('scan', dir, { userDataDir: app.getPath('userData') });
     const dlss = scan.primaryDlss || feederHostRuntime(dir, scan.chosen, 'nvngx_dlss.dll');
@@ -1165,16 +1296,36 @@ ipcMain.handle('scan', async (_event, dir) => {
       scannedAt: Date.now(),
       rules: SCAN_RULES
     };
-    if (generation === libraryGeneration) {
-      const state = loadState();
-      state.scans[key] = result;
-      saveState(state);
-    }
     return result;
   } catch (err) {
-    return { ok: false, api: null, dx12: false, reason: 'error', error: err.message };
+    return { dir, ok:false, api:null, dx12:false, reason:'error', error:err.message };
   }
-});
+}
+
+async function scanLibraryCards(dirs, manual = false) {
+  if (!Array.isArray(dirs) || dirs.length > 16 || dirs.some(dir => typeof dir !== 'string' || !path.isAbsolute(dir)))
+    throw Error('无效的游戏扫描目录');
+  const generation = libraryGeneration;
+  const prior = dirs.map(dir => loadState().scans[keyFor(dir)]);
+  const rows = await Promise.all(dirs.map(scanLibraryCard));
+  if (generation === libraryGeneration) {
+    const state = loadState();
+    let dirty = false;
+    for (const [index,row] of rows.entries()) {
+      const key = keyFor(row.dir);
+      if (!manual && state.scans[key] !== prior[index]) {
+        if (state.scans[key]) rows[index] = state.scans[key];
+      } else if (row.reason !== 'error') {
+        state.scans[key] = row;
+        dirty = true;
+      }
+    }
+    if (dirty) saveState(state);
+  }
+  return rows;
+}
+ipcMain.handle('scan', async (_event, dir) => (await scanLibraryCards([dir],true))[0]);
+ipcMain.handle('scan-cards', (_event, dirs) => scanLibraryCards(dirs));
 
 // ---------- editing the library ----------
 
@@ -1182,10 +1333,10 @@ ipcMain.handle('add-folder', async () => {
   const res = await dialog.showOpenDialog(win, { properties: ['openDirectory'], title: uiText('扫描游戏文件夹', 'Scan this folder for games') });
   if (res.canceled) return null;
   const state = loadState();
-  if (!state.folders.some(folder => keyFor(folder) === keyFor(res.filePaths[0]))) state.folders.push(res.filePaths[0]);
-  state.excludedFolders = (state.excludedFolders || []).filter(folder => keyFor(folder) !== keyFor(res.filePaths[0]));
+  if (!state.folders.some(folder => pathKey(folder) === pathKey(res.filePaths[0]))) state.folders.push(res.filePaths[0]);
+  state.excludedFolders = (state.excludedFolders || []).filter(folder => pathKey(folder) !== pathKey(res.filePaths[0]));
   state.excludedRoots = (state.excludedRoots || []).filter(
-    (root) => path.resolve(root).toLowerCase() !== path.resolve(res.filePaths[0]).toLowerCase()
+    (root) => pathKey(root) !== pathKey(res.filePaths[0])
   );
   if (!saveState(state)) throw Error(uiText('无法保存扫描目录', 'Could not save the scan folder'));
   return res.filePaths[0];
@@ -1193,7 +1344,7 @@ ipcMain.handle('add-folder', async () => {
 
 function excludeScanRoot(_event, dir) {
   const state = loadState();
-  const matches = item => keyFor(item) === keyFor(dir);
+  const matches = item => pathKey(item) === pathKey(dir);
   const folder = state.folders.find(matches);
   if (folder) {
     state.excludedFolders ||= [];
@@ -1247,7 +1398,7 @@ ipcMain.handle('set-poster', async (_event, dir) => {
 
 ipcMain.handle('hide', (_event, dir) => {
   const state = loadState();
-  if (!state.hidden.some(item => keyFor(item) === keyFor(dir))) state.hidden.push(dir);
+  if (!state.hidden.some(item => pathKey(item) === pathKey(dir))) state.hidden.push(dir);
   if (!saveState(state)) throw Error('Could not save settings');
   return true;
 });
@@ -1256,8 +1407,8 @@ ipcMain.handle('hide', (_event, dir) => {
 // put it back. Without this the only way out was resetting the whole library.
 ipcMain.handle('unhide', (_event, dir) => {
   const state = loadState();
-  const wanted = path.resolve(String(dir)).toLowerCase();
-  state.hidden = (state.hidden || []).filter((item) => path.resolve(item).toLowerCase() !== wanted);
+  const wanted = pathKey(String(dir));
+  state.hidden = (state.hidden || []).filter((item) => pathKey(item) !== wanted);
   if (!saveState(state)) throw Error('Could not save settings');
   return true;
 });
@@ -1279,7 +1430,7 @@ ipcMain.handle('open', async (_event, dir) => {
 });
 ipcMain.handle('open-component-folder', async (_event, dir, rel, scope) => {
   try {
-    if (typeof dir !== 'string' || !lastGames.some(game => keyFor(game.dir) === keyFor(dir))) throw Error('无效的游戏目录');
+    if (typeof dir !== 'string' || !lastGames.some(game => pathKey(game.dir) === pathKey(dir))) throw Error('无效的游戏目录');
     const shared = path.join(app.getPath('userData'), 'reshade-vulkan');
     let file;
     if (scope === 'game') file = journal.safePath(dir, rel);
@@ -1301,7 +1452,7 @@ ipcMain.handle('open-project', async (_event, destination) => {
 function rememberGame(dir) {
   const state = loadState();
   state.recents = [{ dir, at: Date.now() }]
-    .concat((Array.isArray(state.recents) ? state.recents : []).filter(r => typeof r?.dir === 'string' && keyFor(r.dir) !== keyFor(dir)))
+    .concat((Array.isArray(state.recents) ? state.recents : []).filter(r => typeof r?.dir === 'string' && pathKey(r.dir) !== pathKey(dir)))
     .slice(0, 12);
   saveState(state);
   return state.recents;
@@ -1314,7 +1465,7 @@ ipcMain.handle('touch', (_event, dir) => rememberGame(dir));
 function recentsFromManifests(state) {
   const latest = new Map();
   for (const row of fromManifests(knownFolders(state, lastGames))) {
-    const key = keyFor(row.dir);
+    const key = pathKey(row.dir);
     const at = Date.parse(row.date);
     if (!latest.has(key) || latest.get(key).at < at) latest.set(key, { dir: row.dir, at });
   }
@@ -1324,10 +1475,10 @@ function recentsFromManifests(state) {
 ipcMain.handle('recents', () => {
   const state = loadState();
   const excluded = state.excludedRoots || [];
-  const manual = new Set((state.manual || []).map((dir) => path.resolve(dir).toLowerCase()));
+  const manual = new Set((state.manual || []).map(pathKey));
   const saved = (state.recents || []).filter((r) =>
     fs.existsSync(r.dir) && (
-      manual.has(path.resolve(r.dir).toLowerCase()) || !excluded.some((root) => isInside(r.dir, root))
+      manual.has(pathKey(r.dir)) || !excluded.some((root) => isInside(r.dir, root))
     )
   );
   return saved.length ? saved : recentsFromManifests(state);
@@ -1384,6 +1535,7 @@ ipcMain.handle('window', (_event, action) => {
   if (action === 'minimize') win.minimize();
   else if (action === 'close') win.close();
   else if (action === 'maximize') win.isMaximized() ? win.unmaximize() : win.maximize();
+  return { maximized: !win.isDestroyed() && win.isMaximized() };
 });
 
 // #229, #258, #104: the driver warning was a line in the install log, and
@@ -1416,16 +1568,15 @@ ipcMain.handle('optiscaler-builds', (_event, dir) => ({
   // are one project's versions and one is another fork entirely, so a bare
   // number would read as "older" when it is neither older nor newer.
   builds: optiscaler.RELEASES.map((r) => ({ version: r.version, label: r.label || r.version })),
-  current: (loadState().optiscalerVersion || {})[path.resolve(String(dir || '')).toLowerCase()] || optiscaler.RELEASE.version
+  current: dir && readGamePreference(loadState().optiscalerVersion, dir) || optiscaler.RELEASE.version
 }));
 
 ipcMain.handle('set-optiscaler-build', (_event, dir, version) => {
   if (typeof dir !== 'string' || !dir) return null;
   const state = loadState();
-  const key = path.resolve(dir).toLowerCase();
   const chosen = optiscaler.releaseFor(version).version;
   const map = { ...(state.optiscalerVersion || {}) };
-  if (chosen === optiscaler.RELEASE.version) delete map[key]; else map[key] = chosen;
+  writeGamePreference(map, dir, null, chosen, optiscaler.RELEASE.version);
   state.optiscalerVersion = map;
   if (!saveState(state)) throw Error('Could not save settings');
   return chosen;
@@ -1549,7 +1700,7 @@ function claimArtwork(dir, name, appid, discovered = false) {
   }
   let owner = artworkOwners.get(key);
   if (!owner || owner.identity !== identity || owner.generation !== libraryGeneration) {
-    owner = {key,identity,generation:libraryGeneration,sequence:++artworkOwnerSequence};
+    owner = {key,dir,identity,generation:libraryGeneration,sequence:++artworkOwnerSequence};
     artworkOwners.set(key,owner);
   }
   return owner;
@@ -1559,7 +1710,7 @@ function currentArtwork(owner) {
 }
 function artworkRecord(owner) {
   if (!currentArtwork(owner)) return null;
-  const record = loadState().art?.[owner.key];
+  const record = gameCacheEntry(loadState(), 'art', owner.dir);
   return artCache.matchesIdentity(record,owner.identity) ? record : null;
 }
 function artworkRequestKey(owner, kind) { return `${owner.generation}:${owner.key}:${owner.sequence}:${kind}`; }
@@ -1691,10 +1842,12 @@ ipcMain.handle('art-fetch', async (_event, dir, name, appid, kind, options = {})
   options = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
   const owner = claimArtwork(dir,name,appid);
   if (!owner) return {};
-  const cached = artworkRecord(owner);
+  let cached = artworkRecord(owner);
   if (cached && !cached.sourceIdentity) {
-    cached.sourceIdentity = owner.identity;
-    saveState(loadState());
+    cached = {...cached, sourceIdentity:owner.identity};
+    const state = loadState();
+    state.art[owner.key] = cached;
+    saveState(state);
   }
   if (kind === 'tile') return fetchHomeTile(dir,name,appid,owner,options);
   if (kind === 'cover' || kind === 'hero') return fetchArtworkPart(dir,name,appid,kind,owner,undefined,options);
@@ -1916,6 +2069,7 @@ ipcMain.handle('details', async (_event, dir, priority) => {
     const inspected = setupTargets?.[exe.path];
     const target = { ...(inspected && inspected.apiOverride === apiOverride ? inspected.target : setupTarget(dir, scan, exe, apiOverride)),
       ...compatibility.antiCheatDetails(dir, exe.path, antiCheatDirectories) };
+    const recommendation = installRoutes.routeRecommendation(scan,target);
     return {
       rel: exe.rel, path: exe.path, apiLabel: exe.apiLabel, api: exe.api,
       bitness: exe.bitness, size: exe.size, via: exe.via, emulator: exe.emulator,
@@ -1931,12 +2085,12 @@ ipcMain.handle('details', async (_event, dir, priority) => {
       xeMfgOptiHost: target.xeMfgOptiHost, hasOptiScalerConfig: target.hasOptiScalerConfig,
       optiFgHost: target.optiFgHost, hasOptiFgDx12Upscaler: target.hasOptiFgDx12Upscaler, optiFgInputs: target.optiFgInputs,
       hasNativeDlssFg: target.hasNativeDlssFg, hasNativeFg: target.hasNativeFg, hasAnrAddonHost: target.hasAnrAddonHost,
-      classicMfgIssue: target.classicMfgIssue,
+      classicMfgBackend: target.classicMfgBackend, classicMfgIssue: target.classicMfgIssue,
       launcherProtected: target.launcherProtected, performanceMonitor: exe.performanceMonitor,
       apiOverride, reshadeProxy: reshadeProxyPreference(state, dir, exe.path),
       apiChoices: exe.apiChoices || [{ api: exe.api, label: exe.apiLabel }],
       routes: target.launcherProtected ? ['wuwa-proxy'] : setupRoutes(target),
-      recommendedRoute: target.launcherProtected ? 'wuwa-proxy' : installRoutes.recommendedRoute(scan, target)
+      recommendedRoute: recommendation.route, recommendationReason: recommendation.reason
     };
   });
   const chosen = exes.find(exe => exe.path === scan.chosen?.path);
@@ -1954,10 +2108,15 @@ ipcMain.handle('details', async (_event, dir, priority) => {
     launcherProtected: chosen?.launcherProtected || false,
     ...compatibility.antiCheatDetails(dir, scan.chosen?.path, antiCheatDirectories),
     installedApi: scan.install && scan.install.api,
+    installedApiLabel: scan.install?.apiLabel,
     installedExe: scan.install && scan.install.exe,
+    installedReShadeProxy: scan.install?.reshadeProxy,
     previousReShadeRoute: scan.install && scan.install.previousReShadeRoute,
     optiscaler: scan.install && scan.install.optiscaler,
+    preferredOptiVersion: readGamePreference(state.optiscalerVersion,dir) || optiscaler.RELEASE.version,
     recommendedRoute: chosen?.recommendedRoute || null,
+    linux: process.platform === 'linux',
+    protonRequired: process.platform === 'linux' && !gameProtonContext(dir,true),
     exes,
     files,
     currentDlss: effectivePrimaryDlss ? {
@@ -1968,6 +2127,10 @@ ipcMain.handle('details', async (_event, dir, priority) => {
     addon: scan.addonPresent,
     reshade: scan.reshade,
     hasBackup: scan.hasBackup || fs.existsSync(journal.pendingPath(dir)),
+    foreignInstalls: require('./src/core/foreign-installs').inspectForeignInstalls(dir, {
+      scan,
+      hasOwnManifest: Boolean(scan.install || scan.hasBackup)
+    }),
     newDlss
   };
 });
@@ -1987,9 +2150,7 @@ ipcMain.handle('set-api-override', async (_event, dir, exePath, value) => {
   const state = loadState();
   state.apiOverrides = state.apiOverrides && typeof state.apiOverrides === 'object' && !Array.isArray(state.apiOverrides)
     ? state.apiOverrides : {};
-  const key = apiPreferenceKey(dir, exePath);
-  if (value === 'auto') delete state.apiOverrides[key];
-  else state.apiOverrides[key] = value;
+  writeGamePreference(state.apiOverrides, dir, exePath, value, 'auto');
   return saveState(state) ? { ok: true } : { ok: false, code: 'errApiSave' };
 });
 ipcMain.handle('set-reshade-proxy', async (_event, dir, exePath, value) => {
@@ -2003,16 +2164,14 @@ ipcMain.handle('set-reshade-proxy', async (_event, dir, exePath, value) => {
   const state = loadState();
   state.reshadeProxy = state.reshadeProxy && typeof state.reshadeProxy === 'object' && !Array.isArray(state.reshadeProxy)
     ? state.reshadeProxy : {};
-  const key = apiPreferenceKey(dir, exePath);
-  if (value === 'dxgi') delete state.reshadeProxy[key];
-  else state.reshadeProxy[key] = value;
+  writeGamePreference(state.reshadeProxy, dir, exePath, value, 'dxgi');
   return saveState(state) ? { ok: true } : { ok: false, code: 'errApiSave' };
 });
 async function exclusiveMutation(work, selectionDir) {
   if (mutationBusy) return { ok: false, code: 'errJobBusy', message: uiText('另一项操作正在进行，请稍后重试。', 'Another operation is in progress. Try again shortly.') };
   mutationBusy = true;
   selectionWriteDir = typeof selectionDir === 'string' && path.isAbsolute(selectionDir)
-    ? path.resolve(selectionDir).toLowerCase() : undefined;
+    ? pathKey(selectionDir) : undefined;
   let release;
   mutationFinished = new Promise(resolve => { release = resolve; });
   try {
@@ -2025,7 +2184,7 @@ async function exclusiveMutation(work, selectionDir) {
 }
 
 ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi, reviewToken) => exclusiveMutation(() => managedReview(event, dir, { kind: 'install', exePath, requestedRoute, requestedApi }, async () => {
-  const scan = await scanGame(dir, exePath);
+  const scan = await scanDeployment(dir, exePath);
   const detected = exePath
     ? scan.exeCandidates.find(e => typeof exePath === 'string' && path.isAbsolute(exePath) && path.relative(e.path, exePath) === '')
     : scan.chosen;
@@ -2082,13 +2241,15 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi, re
     return combinedManager.applyCombinedConfiguration(dir, {route,exePath:target.path,apiOverride:selection,
       antiCheatAcknowledged:true,payloadDir:resolvePayloadRoot(),userDataDir:app.getPath('userData'),requirePayload:requireRuntime},send);
   }
-  await requireRuntime({kind:'install',route,target,scan});
-  const p = payload();
+  const optiRelease = route === 'optiscaler' ? optiscaler.releaseFor(readGamePreference(loadState().optiscalerVersion,dir)) : null;
+  if (!optiRelease?.optionalModel) await requireRuntime({kind:'install',route,target,scan});
+  const p = payload() || (optiRelease?.optionalModel ? {source:{payload:[]}} : null);
   if (!p) return {ok:false,...payloadMissing()};
   if (journal.hasPendingRecovery(dir)) return { ok: false, code: 'errBackendRecovery' };
   const old = backends.readManifest(dir);
-  const changed = old && (old.route !== route || old.game.api !== api || old.game.exe.toLowerCase() !== target.rel.toLowerCase());
-  const reuseMonitorLayer = old?.route === 'hud' && old.game.api === api && old.game.exe.toLowerCase() === target.rel.toLowerCase();
+  const sameTarget = old && old.game.api === api && pathKey(path.resolve(dir, old.game.exe)) === pathKey(target.path);
+  const changed = old && (old.route !== route || !sameTarget);
+  const reuseMonitorLayer = old?.route === 'hud' && sameTarget;
   if (changed && !reuseMonitorLayer && (old.game.api === 'vulkan' || api === 'vulkan')) return { ok: false, code: 'errBackendVulkanSwitch' };
   let antiCheatAcknowledged = false;
   if (compatibility.hasAntiCheat(dir, target.path)) {
@@ -2112,7 +2273,7 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi, re
   let optiRoot = null;
   let optiVersion = null;
   if (route === 'optiscaler') {
-    optiscaler.checkConflicts(dir, target.path, old, api);
+    optiscaler.checkConflicts(dir, target.path, old, api, optiRelease);
     if (api === 'vulkan' && await vulkanLayer.existing(vulkanLayer.defaultRunner)) return { ok: false, code: 'errOptiVulkanLayer' };
     const gpu = await guards.gpuInfo();
     // Neither the card nor the driver is refused outright any more. Upstream
@@ -2137,8 +2298,7 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi, re
     // A game may name an older pinned build. #238: No Man's Sky runs on
     // 0.1.1.5 and crashes on 0.2.0-patch1, and until now the only way back was
     // to keep an old copy of the whole app.
-    const wanted = (loadState().optiscalerVersion || {})[path.resolve(dir).toLowerCase()];
-    const release = optiscaler.releaseFor(wanted);
+    const release = optiRelease;
     optiVersion = release.version;
     try { optiRoot = await optiscaler.ensureOptiScaler(app.getPath('userData'), release.version); }
     catch (err) { return { ok: false, code: componentCode(err, 'errOptiDownload'), message: err.message }; }
@@ -2182,9 +2342,10 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi, re
 
   if (route === 'feeder') {
     try {
-      p.source.feeder.lumeniteRoot = await ensureLumenite(app.getPath('userData'));
-      send({ code: 'motionProviderReady', params: { provider: 'LumeniteFX Kernel 2.0' } });
+      p.source.feeder.lumeniteRoot = await ensureLumenite(app.getPath('userData'), undefined, {optional:true});
+      send({ code: 'motionProviderReady', params: { provider: p.source.feeder.lumeniteRoot ? 'LumeniteFX Kernel 2.0' : 'vort_Motion' } });
     } catch (err) {
+      if (err.code === 'errPreviewChanged') throw err;
       // VORT is bundled under MIT as an offline fallback. The install remains
       // usable even when GitHub is unavailable.
       p.source.feeder.lumeniteRoot = null;
@@ -2305,9 +2466,11 @@ async function restoreGameFiles(event, dir) {
     }
     await guards.assertGameClosed(dir, exe);
     if (!previewFs.active()) history().list([{ dir, name: gameName(dir) }], error => send({ code: 'historySaveWarning', params: { error: error.message } }));
-    const restoreOptions = { vulkanLayerTarget: path.join(app.getPath('userData'), 'reshade-vulkan') };
+    let clearedSelections = 0;
+    const restoreOptions = { userDataDir:app.getPath('userData'), vulkanLayerTarget: path.join(app.getPath('userData'), 'reshade-vulkan'),
+      finishRestore: async () => { clearedSelections = await components().clearSelection(dir); } };
     if (!await backends.restore(dir, send, manifest => { restoredManifest = manifest; }, restoreOptions)) return { ok: false, code: 'errNoBackup' };
-    const result = previewFs.active() ? { ok: true, inventoryManifest: restoredManifest } : { ok: true };
+    const result = previewFs.active() ? { ok: true, inventoryManifest: restoredManifest, clearedSelections } : { ok: true };
     if (restoredManifest?.labOverlay) {
       try {
         const dirOfExe = path.dirname(journal.safePath(dir, restoredManifest.game.exe));
@@ -2323,7 +2486,7 @@ async function restoreGameFiles(event, dir) {
   }
 }
 ipcMain.handle('restore', (event, dir, reviewToken) => exclusiveMutation(() =>
-  reviews().run(dir, {kind:'restore'}, () => restoreGameFiles(event, dir), reviewToken)));
+  reviews().run(dir, {kind:'restore'}, () => restoreGameFiles(event, dir), reviewToken), dir));
 
 // ---------- Enhanced Modules (DLSS 5 Neural Rendering + RTX 40 MFG + Diagnostics) ----------
 const neuralModels = require('./src/core/neural-models');
@@ -2385,6 +2548,7 @@ ipcMain.handle('enhanced-apply', (event, dir, config, reviewToken) => exclusiveM
   const send = (e) => { if (!previewFs.active()) event.sender.send('job', { ...e, dir }); };
   return combinedManager.applyCombinedConfiguration(dir, {
     ...resolvedConfig,
+    scanDeployment,
     preferencesForExe: exe => ({apiOverride: apiPreference(state, dir, exe), reshadeProxy: reshadeProxyPreference(state, dir, exe)}),
     platformSetup: process.platform === 'linux' ? (api, route) => createSetupRunner(installPlatformContext(dir, api, route)) : undefined,
     antiCheatAcknowledged:resolvedConfig?.performanceMonitor !== undefined || resolvedConfig?.route === 'hud' || resolvedConfig?.route === 'encore' || installRoutes.componentRoutes.includes(resolvedConfig?.route),
@@ -2392,7 +2556,7 @@ ipcMain.handle('enhanced-apply', (event, dir, config, reviewToken) => exclusiveM
     userDataDir: app.getPath('userData'),
     requirePayload: requireRuntime
   }, send);
-}, reviewToken)));
+}, reviewToken), reviewToken && config?.replaceComponentModel === true ? dir : undefined));
 
 ipcMain.handle('component-inventory', async (_event, dir) => {
   if (mutationBusy) return { ok: false, message: '安装操作进行中，请完成后再刷新组件清单。' };
@@ -2425,15 +2589,21 @@ ipcMain.handle('library-components', async (_event, dir) => {
   }
   return libraryReads.get(key);
 });
-ipcMain.handle('library-selection', async (_event, dir) => {
+ipcMain.handle('library-selection', async (_event, dir, includePresetRollback) => {
   try {
     if (typeof dir !== 'string' || !path.isAbsolute(dir)) throw Error('无效的游戏目录');
-    const target = path.resolve(dir).toLowerCase();
+    const target = pathKey(dir);
     while (selectionWriteDir === target) await mutationFinished;
-    return {ok:true, selected:components().profile(dir).selected};
+    const revision = includePresetRollback === true && backends.readManifest(dir)?.componentHistory?.at(-1);
+    const presetRollback = revision?.preset?.name && revision.files?.length
+      ? {id:revision.id, name:revision.preset.name, files:revision.files.length} : undefined;
+    return {ok:true, selected:components().profile(dir).selected, ...(presetRollback && {presetRollback})};
   } catch (error) { return {ok:false, message:error.message, code:error.code}; }
 });
-ipcMain.handle('library-select', (_event, dir, selection) => exclusiveMutation(()=>components().select(dir,selection),dir));
+ipcMain.handle('library-select', (_event, dir, selection) => exclusiveMutation(() => {
+  checkMovedDirectory(dir);
+  return components().select(dir,selection);
+},dir));
 ipcMain.handle('library-check-runtime', (_event, id) => exclusiveMutation(async () => {
   await runtimes().require([id]);
   return { ok: true };
@@ -2445,6 +2615,23 @@ ipcMain.handle('library-check', async (_event, manual) => {
 });
 function downloadSourceOptions(value) {
   return typeof value === 'string' ? {mirror:value,priority:'mirror'} : {mirror:typeof value?.mirror === 'string' ? value.mirror : '',priority:value?.priority === 'official' ? 'official' : 'mirror'};
+}
+// A confirmation belongs to one download phase of one file in this request.
+// Invalidate it here before publishing a file/stage change to the renderer.
+function sendTransferProgress(transfer, channel, fileId, progress) {
+  const receivedAllBytes = progress.total > 0 && progress.loaded >= progress.total;
+  if (progress.stage !== 'download' || !fileId || receivedAllBytes || transfer.cancelled) {
+    transfer.download = null;
+  } else if (transfer.download?.fileId !== fileId) {
+    transfer.download = {fileId, token:crypto.randomUUID()};
+  }
+  if (!transfer.sender.isDestroyed()) {
+    transfer.sender.send(channel, transfer.download ? {...progress, discardToken:transfer.download.token} : progress);
+  }
+}
+function staleDiscard(transfer, sender, options) {
+  return options?.discard === true && (!transfer || !options.discardToken || transfer.sender !== sender ||
+    transfer.download?.token !== options.discardToken);
 }
 let libraryTransfer;
 ipcMain.handle('library-download', (event, id, source) => {
@@ -2459,17 +2646,19 @@ ipcMain.handle('library-download', (event, id, source) => {
       await components().init();
       // First-use seeding can also outlive a cancellation from the row button.
       if (transfer.cancelled) return {ok:false, cancelled:true};
-      updater.onProgress = p => { if (!event.sender.isDestroyed()) event.sender.send('library-progress', p); };
+      updater.onProgress = p => sendTransferProgress(transfer, 'library-progress', id, p);
       transfer.updater = updater;
       return await updater.download(id, downloadSourceOptions(source));
     }
-    finally { updater.onProgress = () => {}; }
+    finally { transfer.download = null; updater.onProgress = () => {}; }
   }).finally(() => { if (libraryTransfer === transfer) libraryTransfer = null; });
 });
 ipcMain.handle('library-cancel', (event, options) => {
+  if (staleDiscard(libraryTransfer, event.sender, options)) return {ok:false, code:'transferChanged'};
   if (!libraryTransfer) return updates().cancel(); // Cancel a version check.
-  if (libraryTransfer.sender !== event.sender) return;
+  if (libraryTransfer.sender !== event.sender) return {ok:false, code:'transferChanged'};
   libraryTransfer.cancelled = true;
+  libraryTransfer.download = null;
   return libraryTransfer.updater?.cancel({discard:options?.discard === true}) || {ok:true};
 });
 function recordComponentChange(dir, result, action) {
@@ -2480,27 +2669,48 @@ function recordComponentChange(dir, result, action) {
   });
   delete result.historyManifest;
 }
-ipcMain.handle('library-apply', (_event, dir, token, draft) => exclusiveMutation(async () => {
+ipcMain.handle('library-apply', (_event, dir, token, draft, mode, presetName) => exclusiveMutation(async () => {
   const library = components();
   const previous = library.profile(dir).selected;
-  const selection = draft === undefined ? previous : draft;
+  let selection = draft === undefined ? previous : draft;
   if (!selection || typeof selection !== 'object' || Array.isArray(selection)) throw Error('无效的版本选择');
-  const hasSelection = Object.keys(selection).length > 0;
-  if (!hasSelection && !Object.keys(previous).length) throw Error('请先选择组件版本');
-  const request = { kind: 'component-update', selection, previous };
-  const result = await reviews().run(dir, request, () => hasSelection
-    ? library.apply(dir, selection, { strict: true, previousSelection: draft === undefined ? undefined : previous })
-    : Promise.resolve({ ok: true, changed: 0 }), token);
-  if (draft !== undefined && result.ok && !result.preview) {
-    try { await library.select(dir, selection); }
-    catch (error) { result.recordWarning = [result.recordWarning, uiText('未能保存版本选择', 'Could not save the version selection') + ' · ' + error.message].filter(Boolean).join('\n'); }
+  if (mode === 'patch') {
+    if (!draft || Object.values(draft).some(value => typeof value !== 'string')) throw Error('无效的版本选择');
+    // An empty string clears only this component. Bind the merged profile and
+    // its baseline to the preview token so concurrent edits require a new preview.
+    selection = Object.fromEntries(Object.entries({ ...previous, ...draft }).filter(([, id]) => id !== ''));
+  } else if (mode !== undefined) throw Error('无效的版本选择');
+  let installSelection = selection;
+  let preset;
+  if (presetName !== undefined) {
+    if (mode !== 'patch' || typeof presetName !== 'string' || !presetName.trim() || presetName.length > 80) throw Error('无效的预设名称');
+    const choices = Object.fromEntries(Object.entries(draft).filter(([key, id]) => (previous[key] || '') !== id));
+    // A preset must never redeploy an unrelated saved selection that drifted on disk.
+    installSelection = Object.fromEntries(Object.entries(choices).filter(([, id]) => id));
+    preset = {name:presetName, choices};
   }
+  const hasSelection = Object.keys(installSelection).length > 0;
+  if (!Object.keys(selection).length && !Object.keys(previous).length) throw Error('请先选择组件版本');
+  const request = { kind: 'component-update', selection, previous, ...(preset && {preset}) };
+  const profileChoices = draft === undefined ? {} : Object.fromEntries(
+    Object.keys({...previous,...selection}).filter(key => previous[key] !== selection[key]).map(key => [key,selection[key] || '']));
+  const install = () => hasSelection
+    ? library.apply(dir, installSelection, { strict: true, previousSelection: draft === undefined ? undefined : previous, profileChoices, ...(preset && {preset}) })
+    : Promise.resolve({ ok: true, changed: 0 });
+  const work = draft === undefined ? install : () => journal.group(dir, async () => {
+    const result = await install();
+    if (result.ok && !previewFs.active()) {
+      if (preset) await library.savePresetChoices(dir,preset.choices,previous);
+      else await library.select(dir,selection,{changes:profileChoices,expected:previous});
+    }
+    return result;
+  });
+  const result = await reviews().run(dir, request, work, token);
   recordComponentChange(dir, result, 'component-update');
   return result;
 }, token && draft !== undefined ? dir : undefined));
 ipcMain.handle('library-rollback', (_event,dir,id,token) => exclusiveMutation(async()=>{
   const result=await reviews().run(dir,{kind:'component-rollback',id},()=>components().rollback(dir,id),token);
-  if(result.ok&&!result.preview){try{await components().select(dir,result.selection);}catch(e){result.recordWarning=[result.recordWarning,uiText('组件已回滚，但版本选择未保存', 'Rolled back the component files, but could not save the version selection')+' · '+e.message].filter(Boolean).join('\n');}}
   recordComponentChange(dir, result, 'component-rollback');
   return result;
 }, token ? dir : undefined));
@@ -2539,6 +2749,30 @@ async function rememberGameBackups() {
 }
 
 let deploymentReset;
+let managedGameUpdates;
+ipcMain.handle('reshade-early-load', (_event, dir, token) => exclusiveMutation(() =>
+  reviews().run(dir, { kind: 'reshade-early-load' }, () => require('./src/core/foreign-installs').applyReShadeEarlyLoad(dir), token)));
+ipcMain.handle('preview-managed-updates', () => exclusiveMutation(async () => {
+  const { ManagedGameUpdates } = require('./src/core/managed-updates');
+  managedGameUpdates = new ManagedGameUpdates({
+    discoverGames: () => {
+      const state = loadState();
+      return knownFolders(state, [...(state.hidden || []).map(dir => ({dir})), ...lastGames])
+        .map(game => ({...game, name:game.name || path.basename(game.dir) || game.dir}));
+    },
+    getLibrary: () => components(),
+    getReviews: () => reviews(),
+    withdrawnPackages: () => updates().withdrawnPackageIds(),
+    onApplied: (dir, result) => recordComponentChange(dir, result, 'component-update')
+  });
+  return managedGameUpdates.preview();
+}));
+ipcMain.handle('apply-managed-updates', (event, token, selectedDirs) => exclusiveMutation(async () => {
+  if (!managedGameUpdates) return { ok: false, message: uiText('批量升级预览已过期，请重新检查。', 'Managed update preview expired. Please check again.') };
+  return managedGameUpdates.apply(token, selectedDirs, progress => {
+    if (!event.sender.isDestroyed?.()) event.sender.send('managed-updates-progress', progress);
+  });
+}));
 ipcMain.handle('preview-reset-deployments', event => exclusiveMutation(async () => {
   const restore = target => async () => {
     const overlays = overlayLibrary();
@@ -2633,9 +2867,14 @@ ipcMain.handle('component-lock', (_event, dir, enabled) => exclusiveMutation(asy
 }));
 let preparation;
 ipcMain.handle('component-cancel-prepare', (event, options) => {
-  if (preparation?.sender !== event.sender) return;
+  if (staleDiscard(preparation, event.sender, options)) return {ok:false, code:'transferChanged'};
+  if (preparation?.sender !== event.sender) return {ok:false, code:'transferChanged'};
+  preparation.cancelled = true;
+  preparation.discardOnAbort ||= options?.discard === true;
+  preparation.download = null;
   preparation.controller.abort();
   preparation.cache?.cancel({discard:options?.discard === true});
+  return {ok:true};
 });
 ipcMain.handle('component-prepare', (event, dependencies, source) => {
   const request = {sender:event.sender, controller:new AbortController()};
@@ -2644,11 +2883,11 @@ ipcMain.handle('component-prepare', (event, dependencies, source) => {
     .finally(() => { if (preparation === request) preparation = null; });
 });
 async function prepareComponents(request, dependencies, source) {
-  const {sender, controller:{signal}} = request;
+  const {controller:{signal}} = request;
   if (signal.aborted) return {ok:false, cancelled:true};
   if (!Array.isArray(dependencies) || dependencies.length > 24) throw new Error('无效的缓存准备请求');
   const cache = runtimes();
-  const send = p => { if (!sender.isDestroyed()) sender.send('component-progress', p); };
+  const send = (p, fileId = p.id) => sendTransferProgress(request, 'component-progress', fileId, p);
   cache.onProgress = send;
   try {
     const selected = [...new Set(dependencies)];
@@ -2662,6 +2901,7 @@ async function prepareComponents(request, dependencies, source) {
       } finally {
         // Earlier packs may have been published before a later one failed or was paused.
         if (unifiedComponents) unifiedComponents.initialized = false;
+        request.download = null;
         request.cache = null;
       }
     }
@@ -2672,18 +2912,21 @@ async function prepareComponents(request, dependencies, source) {
       const model = require('./src/core/neural-models').MODEL_DATABASE.find(entry => entry.downloadId && dependency === 'model:' + entry.downloadId);
       if (model) {
         // Component checks and game preparation have independent progress and cancellation owners.
-        const updater = createComponentUpdates(progress => send({...progress,name:model.name}));
+        const updater = createComponentUpdates(progress => send({...progress,name:model.name}, dependency));
         request.cache = updater;
         const result = await updater.download(model.downloadId, downloadSourceOptions(source));
+        request.download = null;
         request.cache = null;
         if (!result.ok) return result;
         continue;
       }
       send({stage:'prepare', name:dependency});
-      if (dependency === 'dgvoodoo') await ensureDgVoodoo(dir, signal);
-      else if (dependency === 'lumenite') await ensureLumenite(dir, signal);
+      const options = {...downloadSourceOptions(source), onProgress:send, purgeOnAbort:() => request.discardOnAbort === true,
+        fetcher:(...args) => require('electron').net.fetch(...args)};
+      if (dependency === 'dgvoodoo') await ensureDgVoodoo(dir, signal, options);
+      else if (dependency === 'lumenite') await ensureLumenite(dir, signal, options);
       else if (typeof dependency === 'string' && optiscaler.RELEASES.some(r => dependency === 'optiscaler:' + r.version))
-        await optiscaler.ensureOptiScaler(dir, dependency.slice(11), signal);
+        await optiscaler.ensureOptiScaler(dir, dependency.slice(11), signal, options);
       else throw new Error('未知的缓存组件');
     }
     signal.throwIfAborted();
@@ -2691,6 +2934,6 @@ async function prepareComponents(request, dependencies, source) {
   } catch (error) {
     if (signal.aborted) return {ok:false, cancelled:true};
     throw error;
-  } finally { cache.onProgress = () => {}; request.cache = null; }
+  } finally { cache.onProgress = () => {}; request.download = null; request.cache = null; }
 }
 

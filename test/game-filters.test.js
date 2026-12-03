@@ -6,6 +6,19 @@ const { matches, versions, hasDlss, canInstall, isInstalled, apiKey } = require(
 
 const game = (name, scan = {}) => ({ name, cached: { ok: true, api: 'DirectX 12', dlss: null, addon: false, ...scan } });
 
+test('bilingual search resolves exact store IDs without renaming games or confusing other stores', () => {
+  const {searchAliases} = require('../src/core/game-search-aliases');
+  const {matchesQuery} = require('../src/renderer/game-filters');
+  const factory = {...game('Satisfactory'), launcher:'Steam', id:'526870'};
+  factory.searchAliases = searchAliases(factory);
+  assert.ok(matches(factory, {query:'幸福工厂'}));
+  assert.ok(matchesQuery(factory, 'Satisfactory Steam', 'Steam'));
+  assert.equal(factory.name,'Satisfactory');
+  assert.deepEqual(searchAliases({...factory, searchAliases:undefined, launcher:'Epic Games'}),[]);
+  const ring = {...game('艾尔登法环'), launcher:'Steam', id:'1245620'};
+  assert.ok(matches({...ring, searchAliases:searchAliases(ring)}, {query:'ELDEN RING'}));
+});
+
 test('title search is immediate, case-insensitive and Unicode-normalized', () => {
   assert.equal(matches(game('Euro Truck Simulator'), { query: '  TRUCK  ' }), true);
   assert.equal(matches(game('Euro Truck Simulator'), { query: 'car' }), false);

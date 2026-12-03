@@ -43,6 +43,16 @@ test('a detached queued image is not downloaded, and later visibility can reques
   queue.request(game(1), 'cover', 2); await tick(); assert.deepEqual(calls, ['Game 1']);
 });
 
+test('artwork requests for case-distinct Linux folders keep independent images for the same game', async () => {
+  const upper = {...game(1), dir:'/games/Arena'}, lower = {...game(1), dir:'/games/arena'};
+  const queue = createArtworkQueue(async target => ({cover:target.dir + '/cover.jpg'}));
+  queue.request(upper, 'cover', 2);
+  queue.request(lower, 'cover', 2);
+  await tick();
+  assert.equal(queue.record(upper).getSnapshot().cover, '/games/Arena/cover.jpg');
+  assert.equal(queue.record(lower).getSnapshot().cover, '/games/arena/cover.jpg');
+});
+
 test('detaching an old view cannot cancel the replacement request after a queued retry', async () => {
   const calls = [];
   const queue = createArtworkQueue(async target => { calls.push(target.name); return {cover:'recovered'}; });

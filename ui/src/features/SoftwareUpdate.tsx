@@ -10,7 +10,7 @@ import { getBridge } from "../bridge";
 import { Modal, Row } from "../components";
 import { errorText } from "../domain";
 import { t } from "../i18n";
-import type { UpdateInfo } from "../types";
+import type { MessageFn, UpdateInfo } from "../types";
 
 function releaseText(update: UpdateInfo) {
   if (update.newer && update.latest)
@@ -22,13 +22,13 @@ function releaseText(update: UpdateInfo) {
 }
 async function openProjectLink(
   key: "github" | "releases",
-  message: (s: string) => void,
+  message: MessageFn,
 ) {
   try {
     if (!(await getBridge().openProject(key)))
       throw Error(t("无法打开项目链接"));
   } catch (e) {
-    message(errorText(e));
+    message(errorText(e), "error");
   }
 }
 function ReleaseNotes({text}: {text: string}) {
@@ -57,7 +57,8 @@ export function SoftwareUpdate({
   open,
   onOpen,
   message,
-}: UpdateProps & { message: (s: string) => void }) {
+  ask,
+}: UpdateProps & { message: MessageFn; ask: (title: string, body: string, confirm?: string) => Promise<boolean> }) {
   const [task, setTask] = useState<
     "check" | "download" | "apply" | "rollback"
   >();
@@ -74,14 +75,20 @@ export function SoftwareUpdate({
     if (
       type === "apply" &&
       linux &&
-      !window.confirm(
+      !(await ask(
+        t("安装并重启"),
         t("将替换当前 AppImage 并重启。上一版本会保留为备份，是否继续？"),
-      )
+        t("安装并重启"),
+      ))
     )
       return;
     if (
       type === "rollback" &&
-      !window.confirm(t("恢复上一版本并重启？当前版本会保留为 rejected 备份。"))
+      !(await ask(
+        t("恢复上一版本"),
+        t("恢复上一版本并重启？当前版本会保留为 rejected 备份。"),
+        t("恢复并重启"),
+      ))
     )
       return;
     setTask(type);
@@ -105,7 +112,7 @@ export function SoftwareUpdate({
           onResult(await bridge.checkUpdate());
           throw Error(answer.message || t("更新失败"));
         }
-        if (linux) message(answer.message || t("正在重启"));
+        if (linux) message(t(answer.message || "正在重启"), "info");
       }
     } catch (cause) {
       setError(errorText(cause));
@@ -151,7 +158,7 @@ export function SoftwareUpdate({
       </div>
       {!open && (error || result?.updateMessage) && (
         <p className="error" role="alert">
-          {error || t(result?.updateMessage)}
+          {t(error || result?.updateMessage)}
         </p>
       )}
       <div className="settings-update-links">
@@ -237,7 +244,7 @@ export function SoftwareUpdate({
           )}
           {(error || result.updateMessage) && (
             <p className="error" role="alert">
-              {error || t(result.updateMessage)}
+              {t(error || result.updateMessage)}
             </p>
           )}
           {result.notes && <ReleaseNotes text={result.notes} />}

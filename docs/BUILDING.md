@@ -21,7 +21,7 @@ npm start
 
 配套源码包 `NeuralFrame-<版本>-Source.zip` 另带 `dist/runtime-bootstrap/` 和 `dist/overlay/`，用于中文适配、预加载器、F8 桥接及许可证。GitHub 自动生成的 Source code 归档只含仓库文件。使用 Git 克隆时，也可以从同版本程序的 `resources/payload/` 和 `resources/overlay/` 复制到上述两个目录。
 
-从源码重建 Home 单遍面板和 F7 监控时，先运行 `npm run overlay:prepare`，再运行 `powershell -ExecutionPolicy Bypass -File scripts/build-zh-cn-addon.ps1 -Stage` 编译 32 / 64 位插件并放入 bootstrap。打包前运行 `node scripts/verify-runtime-bootstrap.js` 校验文件。发行程序内置启动资源，大型运行库和插件按清单在使用时下载并校验 SHA-256。[组件来源与分发方式](COMPONENTS.md)
+从源码重建 Home 单遍面板和 F7 监控时，先运行 `npm run overlay:prepare`，再运行 `powershell -ExecutionPolicy Bypass -File scripts/build-zh-cn-addon.ps1 -Stage`。脚本将 32 / 64 位插件写入 bootstrap、更新清单指纹，并同步已有的开发载荷 `payload/`。打包前运行 `node scripts/verify-runtime-bootstrap.js` 校验文件。发行程序内置启动资源，大型运行库和插件按清单在使用时下载并校验 SHA-256。[组件来源与分发方式](COMPONENTS.md)
 
 原生构建步骤保留在 [Enhanced 构建记录](BUILDING-ENHANCED-ARCHIVE.md)，其中旧版本名称、旧下载地址和离线打包方式仅供历史参考，不能直接用来制作当前轻量发行包。
 
@@ -63,7 +63,7 @@ $env:NEURALFRAME_TEST_PAYLOAD_DIR='D:/NeuralFrame-test-cache/component-library-v
 npm test
 ~~~
 
-准备脚本也会把两版 OptiFG 测试宿主放入 `vendor/runtime-tests/components`。同一个 `NEURALFRAME_TEST_PAYLOAD_DIR` 也适用于 `npm run test:payload` 和 `npm run test:optiscaler`。前者用真实组件验证五种 Feeder 位数/API 组合的重复安装和恢复，后者验证原生、Feeder、OptiScaler 之间的切换及失败回滚。
+准备脚本会将两版 OptiFG 测试宿主、OptiScaler 0.9.97 及其私有 Streamline 压缩包放入 `vendor/runtime-tests/components`。同一个 `NEURALFRAME_TEST_PAYLOAD_DIR` 也适用于 `npm run test:payload` 和 `npm run test:optiscaler`。前者用真实组件验证五种 Feeder 位数/API 组合的重复安装和恢复，后者验证原生、Feeder、OptiScaler 之间的切换及失败回滚。
 
 准备脚本优先复用并校验现有组件，缺少的配套包按固定清单下载。dgVoodoo2 与 LumeniteFX 从原作者地址获取并校验 SHA-256，仅作为本机测试缓存；测试会复制已验证的压缩包到临时配置目录，再运行实际解压、安装及恢复流程。脚本要求 `dist/runtime-bootstrap/` 中的原生小组件完整，不会生成发行包或写入游戏目录。Node 26 的 `--use-env-proxy` 用于遵循 `HTTP_PROXY` / `HTTPS_PROXY`；此参数不更改软件的网络设置。
 

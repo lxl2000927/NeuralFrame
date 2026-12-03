@@ -203,4 +203,4 @@ async function registryValueAbsent(runner, file) {
   return false;
 }
 
-module.exports = { KEY, register, detach, checkOwnedTarget, existing, defaultRunner, checkedReShadeFile, addonLayer };
+module.exports = { KEY, register, detach, readUsers, checkOwnedTarget, existing, defaultRunner, checkedReShadeFile, addonLayer };

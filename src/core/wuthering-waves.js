@@ -214,6 +214,9 @@ async function withRtxLock(dir, work) {
   const bin = path.dirname(path.join(root, CLIENT));
   if (!fs.existsSync(path.join(bin, MODEL_RECEIPT)) && !fs.existsSync(path.join(bin, '.rtx-fg-v3/install.json')))
     return work();
+  return withRtxDirectoryLock(bin, work, fail);
+}
+async function withRtxDirectoryLock(bin, work, lockError) {
   const id = crypto.createHash('sha256').update(key(bin)).digest('hex');
   const script = [
     "$ErrorActionPreference='Stop'",
@@ -234,8 +237,8 @@ async function withRtxLock(dir, work) {
       clearTimeout(timer);
       return await work();
     }
-    if (await closed === 2) throw fail('RTXManager 正在操作此游戏，请等它完成后再应用。');
-    throw fail('未能取得 RTXManager 的游戏写入锁。');
+    if (await closed === 2) throw lockError('RTXManager 正在操作此游戏，请等它完成后再应用。');
+    throw lockError('未能取得 RTXManager 的游戏写入锁。');
   } finally {
     clearTimeout(timer);
     child.stdin.end();
@@ -484,6 +487,56 @@ function proxyHash(bin) {
   return digest(file);
 }
 
+function frameMode(settings) {
+  if (settings.followGame === true) return 'follow';
+  if (settings.mode === 'dynamic') return 'dynamic';
+  return [2, 3, 4, 5, 6].includes(settings.multiplier) ? 'x' + settings.multiplier : 'off';
+}
+
+async function releaseDisabledDlls(dir, bin, manifest, userDataDir, keepLoader) {
+  const model = path.join(bin, MODEL), proxy = path.join(bin, PROXY);
+  const modelSwap = manifest.rtxModelSwap, engineSwap = !keepLoader && manifest.rtxProxySwap;
+  const hashes = new Map([[key(model), modelSwap?.modelAfter || manifest.wuwaModelHash]]);
+  if (!keepLoader) hashes.set(key(proxy), engineSwap?.proxyAfter || manifest.mfgLoader?.sha256);
+  if (modelSwap) hashes.set(key(path.join(bin, MODEL_RECEIPT)), modelSwap.receiptAfter);
+  if (engineSwap) hashes.set(key(path.join(bin, ENGINE_RECEIPT)), engineSwap.receiptAfter);
+  const relevant = rel => hashes.has(key(path.join(dir, rel)));
+  // Reuse the full restore's ownership checks, including both sides of an
+  // RTXManager swap. Other components and their backups stay in the manifest.
+  const subset = {...manifest, rtxProxySwap:engineSwap, wuwaDiagnosticsHash:undefined,
+    added:manifest.added.filter(relevant), replaced:manifest.replaced.filter(row => relevant(row.rel))};
+  const allowed = restoreManifest(dir, subset, false, true);
+  // A previously removed addition needs no write, but must no longer claim a
+  // future DLL dropped at the same location by a different installer.
+  const missing = new Set(subset.added.filter(rel => !fs.existsSync(journal.safePath(dir, rel))));
+  manifest.added = manifest.added.filter(rel => !missing.has(rel));
+  const release = require('./mfg-files').release;
+  for (const rel of new Set([...allowed.added, ...allowed.replaced.map(row => row.rel)])) {
+    const file = journal.safePath(dir, rel);
+    let installed = hashes.get(key(file));
+    if (!installed && key(file) === key(model) && userDataDir) {
+      // Older releases dropped the model hash on an NR-only Off. The reviewed
+      // install still records the exact bytes it published at this path.
+      const review = new (require('./component-review').ComponentReview)(userDataDir);
+      const entry = Object.entries(review.read(dir).receipts).find(([name]) => key(path.join(dir, name)) === key(file));
+      installed = entry?.[1].sha256;
+    }
+    const replaced = allowed.replaced.some(row => row.rel === rel);
+    if (!replaced && missing.has(rel)) continue;
+    if (!installed) throw fail('无法验证独立加载组件的安装指纹，请核对文件：' + rel);
+    const original = replaced ? digest(apply.originalPath(dir, manifest, rel)) : null;
+    await release(dir, manifest, {[rel]:{installed, original}}, rel);
+  }
+  if (!trackedAddon(manifest, dir, model)) {
+    delete manifest.rtxModelSwap;
+    delete manifest.wuwaModelHash;
+  }
+  if (!keepLoader && !trackedAddon(manifest, dir, proxy)) {
+    delete manifest.rtxProxySwap;
+    delete manifest.mfgLoader;
+  }
+}
+
 function inspectProxy(bin, manifest) {
   const hash = proxyHash(bin);
   const engine = identifyEngine(hash, manifest);
@@ -497,9 +550,7 @@ function inspectProxy(bin, manifest) {
   } catch {
     return null;
   }
-  const dynamic = settings.followGame !== true && settings.mode === 'dynamic';
-  const fixed =
-    settings.followGame !== true && !dynamic && [2, 3, 4, 5, 6].includes(settings.multiplier);
+  const mode = frameMode(settings);
   return {
     nr: settings.dlss5 === true,
     mfg: {
@@ -510,8 +561,8 @@ function inspectProxy(bin, manifest) {
       packageId: engine.packageId,
       engine,
       advanced: profileAdapter.inspectAdvanced(settings, logging),
-      mode: dynamic ? 'dynamic' : fixed ? 'x' + settings.multiplier : settings.followGame ? 'follow' : 'off',
-      multiplier: fixed ? settings.multiplier : null,
+      mode,
+      multiplier: mode.startsWith('x') ? settings.multiplier : null,
       settings
     }
   };
@@ -539,14 +590,8 @@ async function configure(dir, root, scan, config, onLog) {
   if (enableFg && config.nvidiaPresent === false) throw fail('鸣潮独立加载器的 NVIDIA DLSS-G 设置需要 NVIDIA 显卡。');
   const exe = journal.safePath(dir, path.relative(dir, path.join(root, CLIENT)));
   if (key(exe) !== key(scan.chosen.path)) throw fail('请将鸣潮的目标程序设为 Client-Win64-Shipping.exe。');
-  if (
-    (enableNr || enableFg) &&
-    (scan.chosen.bitness !== 64 ||
-      !['dxgi', 'vulkan'].includes(scan.chosen.api) ||
-      /DirectX (?:10|11)$/.test(scan.chosen.apiLabel))
-  )
-    throw fail('请在鸣潮和 NeuralFrame 中选择 64 位 DirectX 12 渲染模式。');
-  if (enableFg && config.hdrCompatibility) throw fail('鸣潮独立加载模式不支持 RenoDX 的 HDR UI 保护设置。');
+  const targetIssue = require('../shared/install-routes').standaloneTargetIssue(scan.chosen);
+  if ((enableNr || enableFg) && targetIssue) throw fail(targetIssue);
   const bin = path.dirname(exe),
     proxy = path.join(bin, PROXY),
     control = path.join(bin, CONTROL),
@@ -566,10 +611,21 @@ async function configure(dir, root, scan, config, onLog) {
     throw fail('version.dll 已被其他插件占用，请先在原管理器中还原。');
   if (!index && !hash && fs.existsSync(control) && !trackedAddon(manifest, dir, control))
     throw fail('当前渠道没有官方资源清单，且存在来源未确认的 RTXMFG 配置；已保留该文件，请先确认原加载器。');
-  if (!hash && !enableNr && !enableFg) {
+  const disabling = neuralMode === 'off' || mfgMode === 'off';
+  const missingManagedLoader = !hash && disabling && (trackedAddon(manifest, dir, model) || trackedAddon(manifest, dir, proxy));
+  async function saveOffPreference() {
+    const id = models.normalizeModelId(config.neuralModelId);
+    if (neuralMode === 'off' && typeof id === 'string' && id && manifest.neuralRendering?.rememberedModelId !== id) {
+      manifest.neuralRendering = {...manifest.neuralRendering, mode:'off', modelId:null,
+        rememberedModelId:id, updatedAt:new Date().toISOString()};
+      await journal.transaction(dir, () => apply.saveActiveManifest(dir, manifest));
+    }
+    return {ok:true, hardwareProfile};
+  }
+  if (!hash && !enableNr && !enableFg && !missingManagedLoader) {
     if (Object.keys(advanced).length || config.mfgPackageId !== undefined)
       throw fail('请先启用鸣潮独立加载，再应用高级设置或切换加载器版本。');
-    return { ok: true, hardwareProfile };
+    return saveOffPreference();
   }
   const otherHook = [
     'renodx-mfgunlock.addon64',
@@ -580,7 +636,7 @@ async function configure(dir, root, scan, config, onLog) {
   if (otherHook) throw fail('请先还原旧加载插件，再应用鸣潮独立加载配置：' + otherHook);
   const receipt = journal.safePath(bin, ENGINE_RECEIPT);
   if (fs.existsSync(receipt)) engineReceiptRecord(receipt, hash);
-  if (manifest.mfgLoader && trackedAddon(manifest, dir, proxy) && manifest.mfgLoader.sha256 !== hash)
+  if (hash && manifest.mfgLoader && trackedAddon(manifest, dir, proxy) && manifest.mfgLoader.sha256 !== hash)
     throw fail('现有独立加载器已被其他工具修改，请先还原或重新确认归属。');
   for (const item of index?.values() || []) {
     if (!/(?:^|[\\/])nvngx_dlssg?\.dll$/i.test(item.dest)) continue;
@@ -588,6 +644,17 @@ async function configure(dir, root, scan, config, onLog) {
       throw fail('鸣潮的原版 DLSS 文件已改变，请先还原旧补丁或用启动器修复：' + item.dest);
   }
   const settings = readControl(control);
+  const nr = manifest.neuralRendering;
+  const preference = config.rememberNeuralModelOnly === true || (nr?.mode === 'off' && !!config.neuralModelId);
+  if (preference && neuralMode === 'off' && settings.dlss5 !== true && !missingManagedLoader &&
+      (nr?.mode === 'off' || (!nr && !trackedAddon(manifest,dir,model))) &&
+      (mfgMode === undefined || (mfgMode === 'off' && frameMode(settings) === 'off' && (!manifest.mfg?.mode || manifest.mfg.mode === 'off'))) &&
+      !Object.keys(advanced).length && config.mfgPackageId === undefined)
+    return saveOffPreference();
+  const bothOff = disabling && (neuralMode === undefined ? settings.dlss5 !== true : !enableNr) &&
+    (mfgMode === undefined ? frameMode(settings) === 'off' : !enableFg);
+  if (missingManagedLoader && !enableNr && !enableFg && !bothOff)
+    throw fail('独立加载器缺失，请重新检查当前配置。');
   let chosen, modelDownload;
   if (enableNr) {
     const id =
@@ -617,7 +684,7 @@ async function configure(dir, root, scan, config, onLog) {
       if (!compatible.compatible) throw fail(compatible.reason);
     }
   }
-  if (config.requirePayload)
+  if (config.requirePayload && !bothOff)
     await config.requirePayload({
       kind: 'enhanced',
       route: 'wuwa-proxy',
@@ -626,10 +693,10 @@ async function configure(dir, root, scan, config, onLog) {
       customModel: !!chosen, modelDownload
     });
   if (enableNr && !chosen) throw fail('所选神经渲染模型尚未就绪。');
-  const selectedEngine = !hash || config.mfgPackageId !== undefined ?
+  const selectedEngine = !bothOff && (!hash || config.mfgPackageId !== undefined) ?
     await require('./engine-packages').resolve({ component: 'mfg-universal', packageId: config.mfgPackageId, userDataDir, payloadDir }) : null;
   const engine = selectedEngine || installedEngine;
-  if (advanced.diagnosticLogging !== undefined && !engine.capabilities.diagnosticLogging)
+  if (advanced.diagnosticLogging !== undefined && !engine?.capabilities.diagnosticLogging)
     throw fail('当前独立加载器不支持诊断日志开关，请选择已适配的 1.7.1 或更新版本。');
   const uiFile = journal.safePath(bin, UI_CONFIG);
   if (advanced.diagnosticLogging !== undefined && !index && fs.existsSync(uiFile) &&
@@ -639,6 +706,8 @@ async function configure(dir, root, scan, config, onLog) {
       !trackedAddon(manifest, dir, model) && !fs.existsSync(path.join(bin, MODEL_RECEIPT)))
     throw fail('当前渠道没有官方资源清单，无法确认现有神经模型的归属；已保留 nvngx_dlssnr.dll，请先在原工具中还原。');
   return journal.transaction(dir, async () => {
+    // Retain ownership across an NR-only Off while FG is still using the loader.
+    if (trackedAddon(manifest, dir, model)) manifest.wuwaModelHash ||= manifest.neuralRendering?.sha256;
     if (selectedEngine && hash !== selectedEngine.sha256) {
       const source = selectedEngine.filePath;
       if (!fs.existsSync(source) || digest(source) !== selectedEngine.sha256)
@@ -668,36 +737,43 @@ async function configure(dir, root, scan, config, onLog) {
         kind: 'runtime',
         newVersion: chosen.version
       });
+      manifest.wuwaModelHash = chosen.sha256;
       if (update) {
         if (!hasDigest(model, chosen.sha256)) throw fail('写入的神经模型指纹与预览不一致。');
         manifest.rtxModelSwap = update.swap;
         allowModelPair(bin, update.swap.modelAfter, update.swap.receiptAfter);
       }
     }
-    if (neuralMode !== undefined) {
-      if (enableNr) profileAdapter.configureNeural(settings, hardwareProfile, {
-        previousProfile: manifest.neuralRendering?.hardwareProfile, reset: config.resetNeuralTuning === true
+    if (neuralMode !== undefined || bothOff) {
+      const targetTier = config.resourceTier || hardwareProfile;
+      const previous = manifest.neuralRendering;
+      if (enableNr) profileAdapter.configureNeural(settings, targetTier, {
+        previous, resourcePreset: config.resourcePreset, autoTier: config.autoResourceTier,
+        reset: config.resetNeuralTuning === true
       });
       settings.dlss5 = enableNr;
       manifest.neuralRendering = {
-        mode: neuralMode,
+        mode: neuralMode ?? 'off',
         modelId: chosen?.modelId || chosen?.id,
+        ...(!enableNr && {rememberedModelId: models.normalizeModelId(config.neuralModelId || previous?.rememberedModelId || previous?.modelId) || null}),
         sha256: chosen?.sha256,
         hardwareProfile,
+        ...(config.resourcePreset ? { resourcePreset: config.resourcePreset } : {}),
+        ...(config.resourceTier ? { resourceTier: config.resourceTier } : {}),
         profileAdapterVersion: 2,
         updatedAt: new Date().toISOString()
       };
     }
-    if (mfgMode !== undefined) {
+    if (mfgMode !== undefined || bothOff) {
       const dynamic = { dynamicTargetFrameRate: settings.dynamicTargetFrameRate,
         dynamicExperimental56: settings.dynamicExperimental56 };
       Object.assign(settings, mfgMode === 'follow'
         ? { followGame: true, mode: 'follow', multiplier: 1 }
-        : profileAdapter.mfgSettings(mfgMode));
+        : profileAdapter.mfgSettings(mfgMode ?? 'off'));
       if (mfgMode === 'dynamic') for (const [name, value] of Object.entries(dynamic))
         if (value !== undefined) settings[name] = value;
       manifest.mfg = {
-        mode: mfgMode,
+        mode: mfgMode ?? 'off',
         backend: 'wuwa-proxy',
         multiplier: settings.multiplier,
         hardwareProfile,
@@ -713,21 +789,24 @@ async function configure(dir, root, scan, config, onLog) {
       const state = previewState();
       if (state) state.wuwaDiagnosticWrites = new Map([[key(uiFile), manifest.wuwaDiagnosticsHash]]);
     }
-    manifest.mfgLoader = { version: engine.version, packageId: engine.packageId ?? null, sha256: engine.sha256 };
+    if (engine) manifest.mfgLoader = { version: engine.version, packageId: engine.packageId ?? null, sha256: engine.sha256 };
+    if (bothOff && manifest.route === 'wuwa-proxy')
+      await releaseDisabledDlls(dir, bin, manifest, userDataDir, settings.xemfgStandalone === 1);
     if (manifest.mfg) Object.assign(manifest.mfg, manifest.mfgLoader);
     // Upstream reads at most 4096 bytes from the control file.
     const json = JSON.stringify(settings);
     if (Buffer.byteLength(json) > 4096) throw fail('RTXMFG 配置超出加载器的 4096 字节读取上限。');
     await apply.writeTracked(manifest, dir, control, json, { kind: 'config' });
-    if (fs.existsSync(receipt) || manifest.rtxModelSwap) {
+    if (fs.existsSync(receipt) || manifest.rtxModelSwap || manifest.rtxControlHash) {
       manifest.rtxControlHash = crypto.createHash('sha256').update(json).digest('hex');
     }
     manifest.route = 'wuwa-proxy';
     manifest.resourceProtection = index ? 'launcher-index' : 'adjacent-only';
     manifest.hardwareProfile = hardwareProfile;
+    if (config.resourcePreset) manifest.resourcePreset = config.resourcePreset;
     await apply.saveActiveManifest(dir, manifest);
     onLog({ code: 'wuwaProxyConfigured', params: { file: PROXY } });
     return { ok: true, hardwareProfile, neuralResult: manifest.neuralRendering, mfgResult: manifest.mfg };
   });
 }
-module.exports = { gameRoot, checkPreview, protectedComponentFiles, inspectNativeStack, inspectProxy, configure, restoreManifest, withRtxLock };
+module.exports = { CLIENT, gameRoot, checkPreview, protectedComponentFiles, inspectNativeStack, inspectProxy, configure, restoreManifest, withRtxLock, withRtxDirectoryLock };

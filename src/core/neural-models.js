@@ -110,6 +110,9 @@ function detectGpuArchitecture(gpuName) {
 // 保留旧版重复选项的读取兼容性；只在用户应用时写入规范 ID。
 const MODEL_ALIASES = Object.freeze({ '310.9.16-oct2026': '310.8.SF-v2' });
 const normalizeModelId = id => Object.hasOwn(MODEL_ALIASES, id) ? MODEL_ALIASES[id] : id;
+function isLegacyModel(model) {
+  return ['legacy','legacy_blackwell','stock_blackwell'].includes(model?.role);
+}
 function matchesModelId(model, requestedId) {
   const id = normalizeModelId(requestedId);
   if (!id) return false;
@@ -119,6 +122,25 @@ function matchesModelId(model, requestedId) {
 function findLocalModel(models, requestedId, expectedSha256) {
   return models.find(model => model.availableOnDisk && matchesModelId(model, requestedId) &&
     (!expectedSha256 || model.sha256 === expectedSha256));
+}
+
+function gameModelPaths(scan, exeDir, targetDir) {
+  return new Set([path.join(targetDir,'nvngx_dlssnr.dll'), path.join(exeDir,'nvngx_dlssnr.dll'),
+    ...(scan.dlssFiles || []).filter(file=>/^nvngx_dlssnr\.dll$/i.test(file.name)).map(file=>file.path)]);
+}
+function findGameModel(gameDir, scan, requestedId, expectedSha256, excludedPaths) {
+  if (!scan.chosen || !requestedId) return null;
+  const exeDir = path.dirname(scan.chosen.path);
+  const targetDir = scan.chosen.bitness === 32 ? path.join(exeDir,'host64') : exeDir;
+  for (const candidate of gameModelPaths(scan,exeDir,targetDir)) {
+    if (excludedPaths?.has(path.resolve(candidate).toLowerCase())) continue;
+    const file=journal.safePath(gameDir,path.relative(gameDir,candidate));
+    if (!fs.existsSync(file)) continue;
+    const model=inspectNeuralModelBinary(file);
+    if (model.valid && matchesModelId(model,requestedId) && (!expectedSha256 || model.sha256 === expectedSha256))
+      return {...model,id:model.modelId,availableOnDisk:true,installedSource:true};
+  }
+  return null;
 }
 
 const MODEL_DATABASE = Object.freeze([
@@ -737,12 +759,7 @@ async function inspectGameNeuralStatus(gameDir, {
   const targetDir = bitness === 32 ? path.join(exeDir, 'host64') : exeDir;
   const profileInfo = HARDWARE_PROFILES[hardwareProfile] || HARDWARE_PROFILES.rtx40_laptop;
 
-  const nrCandidates = [
-    path.join(targetDir, 'nvngx_dlssnr.dll'),
-    path.join(exeDir, 'nvngx_dlssnr.dll'),
-    ...scan.dlssFiles.filter((f) => /^nvngx_dlssnr\.dll$/i.test(f.name)).map((f) => f.path)
-  ];
-  const activeNrPath = nrCandidates.find((p) => fs.existsSync(p)) || null;
+  const activeNrPath = [...gameModelPaths(scan,exeDir,targetDir)].find(p => fs.existsSync(p)) || null;
   const activeModelInfo = activeNrPath ? inspectNeuralModelBinary(activeNrPath) : null;
 
   // 检查关联的 nvngx_dlss.dll 与消费者插件依赖
@@ -773,6 +790,8 @@ async function inspectGameNeuralStatus(gameDir, {
   const dependencies = {
     hasNeuralDll: Boolean(activeModelInfo && activeModelInfo.valid),
     hasDlssSrDll: Boolean(dlssSrPath),
+    hasFeeder,
+    feederFileVersion: hasFeeder ? pe.getFileVersion(path.join(exeDir, feederAddon)) : null,
     dlssSrVersion,
     hasConsumer: selectedRoute === 'optiscaler' ? optiInstalled : Boolean(hasRenderer || proxy),
     consumerAddons,
@@ -819,17 +838,13 @@ async function inspectGameNeuralStatus(gameDir, {
   if (activeModelInfo?.valid && (proxy ? proxy.nr : selectedRoute === 'optiscaler' ? optiEnabled : rendererEnabled)) {
     if (manifestNr && manifestNr.mode && manifestNr.mode !== 'off') {
       mode = manifestNr.mode === 'oct2026_faster' ? 'latest_compatible' : manifestNr.mode;
-    } else if (activeModelInfo.modelId === '310.8.SF-v2' || activeModelInfo.knownModel?.role === 'release') {
-      mode = 'latest_compatible';
     } else {
-      mode = 'legacy';
+      mode = isLegacyModel(activeModelInfo.knownModel) ? 'legacy' : 'latest_compatible';
     }
   }
 
   // 判断当前运行时栈版本
-  const runtimeStack = dlssSrVersion && /^310\.9\.16/.test(dlssSrVersion)
-    ? 'oct2026-310.9.16'
-    : 'baseline-310.9.1';
+  const runtimeStack = RUNTIME_STACKS.find(stack => stack.dlssVersion === dlssSrVersion)?.id || null;
 
   // 综合状态徽章
   let overallStatus = 'untested';
@@ -843,6 +858,12 @@ async function inspectGameNeuralStatus(gameDir, {
   }
 
   const effectiveModelObj = availableModels.find(m => activeModelInfo?.valid && m.sha256 === activeModelInfo.sha256) || null;
+  let rememberedModelId = manifestNr?.mode === 'off' ? normalizeModelId(manifestNr.rememberedModelId || manifestNr.modelId) || null : null;
+  if (typeof rememberedModelId === 'string' && rememberedModelId.startsWith('custom-')) {
+    const known = availableModels.find(model => matchesModelId(model,rememberedModelId));
+    if (known) rememberedModelId = known.id;
+    else if (activeModelInfo?.valid && matchesModelId(activeModelInfo,rememberedModelId)) rememberedModelId = activeModelInfo.modelId;
+  }
 
   return {
     ok: Boolean(scan.chosen),
@@ -853,6 +874,7 @@ async function inspectGameNeuralStatus(gameDir, {
     bitness,
     mode,
     hardwareProfile: profileInfo.id,
+    rememberedModelId,
     profileDetails: profileInfo,
     installed: Boolean(activeModelInfo && activeModelInfo.valid && dependencies.hasConsumer),
     currentModel: activeModelInfo?.valid ? {
@@ -882,6 +904,21 @@ async function inspectGameNeuralStatus(gameDir, {
   };
 }
 
+async function installStackSr(gameDir, manifest, source, target, onLog) {
+  const selected = require('./component-deploy').resolveSource(gameDir, source, target);
+  const version = pe.getFileVersion(selected), current = pe.getFileVersion(target);
+  const ownership = require('./neural-file-ownership');
+  const files = ownership.srFiles(gameDir,manifest);
+  const rel = path.relative(gameDir,target);
+  await ownership.adoptComponent(gameDir,manifest,files,rel);
+  if (selected === source && current && version && apply.compareVersions(current,version) > 0 &&
+      !ownership.sr.canLowerProvider(gameDir,manifest,files,rel,version)) {
+    onLog({code:'skipNewerVersion',params:{rel,version:current,ours:version}});
+    return;
+  }
+  await ownership.sr.install(gameDir,manifest,files,selected,target,{kind:'runtime',runtimeBitness:64,newVersion:version});
+}
+
 // 在游戏中切换或部署指定的神经渲染模型与可选的 310.9.16 运行时栈（全部通过 _DLSS5_Backup 事务追踪，支持一键回滚）
 async function applyNeuralModelSelection(gameDir, options = {}, onLog = () => {}) {
   const selection = require('./component-deploy').claimGraphicsModel(gameDir, {
@@ -891,6 +928,8 @@ async function applyNeuralModelSelection(gameDir, options = {}, onLog = () => {}
     mode: requestedMode = 'latest_compatible',
     runtimeStack = null, // 'baseline-310.9.1' | 'oct2026-310.9.16'
     hardwareProfile = 'rtx40_laptop', // 'rtx40_laptop' | 'rtx40_desktop' | 'rtx50_desktop'
+    resourcePreset = null, // 'auto' | 'saving' | 'full'
+    resourceTier = null, // 'saving' | 'full'
     payloadDir,
     userDataDir,
     gpuName = ''
@@ -915,15 +954,42 @@ async function applyNeuralModelSelection(gameDir, options = {}, onLog = () => {}
   return journal.transaction(gameDir, async () => {
     const manifest = apply.beginManifest(gameDir, exePath, scan.chosen.api || 'dxgi', {requireSameExe:true});
     const destNr = path.join(targetDir, 'nvngx_dlssnr.dll');
+    const ownership = require('./neural-file-ownership');
 
     // 如果选择关闭神经渲染 ('off')，将已注入的 nvngx_dlssnr.dll 与消费者插件一并移除或从备份恢复，避免孤立插件提示“未安装 NR 运行时”
     if (mode === 'off') {
+      const nr = manifest.neuralRendering;
+      const legacyNeuralFile = rel => /^(?:nvngx_dlssnr\.dll|_?nvngx\.dll|renodx-dlss5?\.addon64|dlss5-feed\.addon(?:32|64))$/i.test(path.basename(rel));
+      const noPreviousNr = !nr && !manifest.added.some(legacyNeuralFile) &&
+        !manifest.replaced.some(row=>legacyNeuralFile(row.rel) && !['component-library','component-rollback'].includes(row.kind));
+      const preference = options.rememberNeuralModelOnly === true || (nr?.mode === 'off' && typeof modelId === 'string' && !!modelId);
+      if (preference && (nr?.mode === 'off' || noPreviousNr)) {
+        // A previous Off already released its DLLs. They may now be original files
+        // updated by the game. An active consumer still needs the normal disable path.
+        const hasModel = fs.existsSync(destNr) || scan.dlssFiles.some(file=>/^nvngx_dlssnr\.dll$/i.test(file.name));
+        if (!hasModel || (await inspectGameNeuralStatus(gameDir,{...options, scanResult:scan})).mode === 'off') {
+          manifest.neuralRendering = {...nr, mode:'off', modelId:null, rememberedModelId:modelId || nr?.rememberedModelId || null,
+            hardwareProfile, ...(resourcePreset && {resourcePreset}), ...(resourceTier && {resourceTier}),
+            updatedAt:new Date().toISOString()};
+          manifest.hardwareProfile = hardwareProfile;
+          if (resourcePreset) manifest.resourcePreset = resourcePreset;
+          await apply.saveActiveManifest(gameDir, manifest);
+          return {ok:true, mode:'off', modelId:null, preferenceOnly:true};
+        }
+      }
+      if (manifest.route === 'renodx')
+        await apply.releaseMultipassStreamline(gameDir,exeDir,manifest,(code,params) => onLog({code,params}));
+      const srFiles = ownership.srFiles(gameDir,manifest);
+      for (const rel of Object.keys(srFiles)) {
+        if (path.basename(rel).toLowerCase() !== 'nvngx_dlss.dll') throw Error('无效的 DLSS 超分备份记录：' + rel);
+        await ownership.adoptComponent(gameDir,manifest,srFiles,rel);
+        await ownership.sr.release(gameDir,manifest,srFiles,rel);
+      }
       const deepTargets = [];
       for (const item of scan.dlssFiles || []) {
         if (/^nvngx_dlssnr\.dll$/i.test(item.name)) {
           deepTargets.push(item.path);
         } else if (!item.featureMismatch && /^nvngx_dlss\.dll$/i.test(item.name)) {
-          deepTargets.push(item.path);
           deepTargets.push(path.join(path.dirname(item.path), 'nvngx_dlssnr.dll'));
         } else if (/^_?nvngx\.dll$/i.test(item.name) &&
                    manifest.replaced.some(record => path.relative(item.path, path.resolve(gameDir, record.rel)) === '')) {
@@ -943,33 +1009,59 @@ async function applyNeuralModelSelection(gameDir, options = {}, onLog = () => {}
         path.join(targetDir, 'renodx-dlss.addon64'),
         ...deepTargets
       ];
+      const recordedModels = [...manifest.added,...manifest.replaced.map(row => row.rel)]
+        .filter(rel => path.basename(rel).toLowerCase() === 'nvngx_dlssnr.dll')
+        .map(rel => journal.safePath(gameDir,rel))
+        .filter(file => manifest.route !== 'optiscaler' || path.relative(file,destNr) === '');
       const visited = new Set();
-      for (const fileTarget of filesToDisable) {
+      for (const fileTarget of [...filesToDisable,...recordedModels]) {
         const normKey = path.resolve(fileTarget).toLowerCase();
-        if (visited.has(normKey) || !fs.existsSync(fileTarget)) continue;
+        if (visited.has(normKey)) continue;
         visited.add(normKey);
         const rel = path.relative(gameDir, fileTarget);
         const rep = (manifest.replaced || []).find((r) => r.rel.toLowerCase() === rel.toLowerCase());
-        const isRuntime = /^(nvngx_dlss(?:nr)?|_?nvngx)\.dll$/i.test(path.basename(fileTarget));
-        if (isRuntime && rep) {
+        const added = (manifest.added || []).some(a => a.toLowerCase() === rel.toLowerCase());
+        if (!rep && !added) continue;
+        if (path.basename(rel).toLowerCase() === 'nvngx_dlssnr.dll') {
+          if (nr?.modelFiles && !Object.hasOwn(nr.modelFiles,path.normalize(rel).toLowerCase())) continue;
+          if (!nr?.sha256 && ['component-library','component-rollback'].includes(rep?.kind)) continue;
+        }
+        apply.checkNeuralConsumer(gameDir,manifest,rel,rep,true);
+        await ownership.checkModel(gameDir,manifest,rel,rep);
+        if (rep) {
           const backupFile = apply.originalPath(gameDir, manifest, rep.rel);
           if (!fs.existsSync(backupFile)) throw Object.assign(new Error('Missing original backup: ' + rep.rel), { code: 'errBackupInvalid' });
           await journal.capture(gameDir, fileTarget);
           await replaceFile.copyFile(backupFile, fileTarget, { clearReadOnly: true });
+          await journal.capture(gameDir,backupFile);
+          await replaceFile.makeWritable(backupFile);
+          await fs.promises.unlink(backupFile);
+          manifest.replaced = manifest.replaced.filter(row => row !== rep);
           onLog({ code: 'neuralModelRestoredOriginal', params: { rel } });
-        } else if (!isRuntime ||
-                   (manifest.added || []).some((a) => a.toLowerCase() === rel.toLowerCase())) {
-          await apply.trackBeforeWrite(manifest, gameDir, fileTarget, { kind: 'disabled-component' });
+        } else if (fs.existsSync(fileTarget)) {
+          await journal.capture(gameDir, fileTarget);
           await replaceFile.makeWritable(fileTarget);
           await fs.promises.unlink(fileTarget);
           onLog({ code: 'neuralModelDisabled', params: { rel } });
         }
+        manifest.added = manifest.added.filter(item => path.relative(item,rel) !== '');
+        if (manifest.neuralConsumers) delete manifest.neuralConsumers[path.normalize(rel).toLowerCase()];
       }
       // 如果存在 OptiScaler.ini，将 [DlssNr] Enabled 设为 false
       const optiIni = path.join(exeDir, 'OptiScaler.ini');
       await require('./optiscaler-shared-config').configureNeural(gameDir, manifest, optiIni, false);
       manifest.hardwareProfile = hardwareProfile;
-      manifest.neuralRendering = { mode: 'off', modelId: null, hardwareProfile, updatedAt: new Date().toISOString() };
+      if (resourcePreset) manifest.resourcePreset = resourcePreset;
+      manifest.neuralRendering = {
+        mode: 'off',
+        filesReleased: true,
+        modelId: null,
+        rememberedModelId: modelId || normalizeModelId(manifest.neuralRendering?.rememberedModelId || manifest.neuralRendering?.modelId) || null,
+        hardwareProfile,
+        ...(resourcePreset ? { resourcePreset } : {}),
+        ...(resourceTier ? { resourceTier } : {}),
+        updatedAt: new Date().toISOString()
+      };
       await apply.saveActiveManifest(gameDir, manifest);
       return { ok: true, mode: 'off', modelId: null };
     }
@@ -980,7 +1072,8 @@ async function applyNeuralModelSelection(gameDir, options = {}, onLog = () => {}
     const models = listNeuralModels({ payloadDir: effectivePayloadDir, userDataDir, gpuName, hardwareProfile });
     let chosenModel = null;
     if (modelId) {
-      chosenModel = findLocalModel(models, modelId, selection.neuralModelSha256);
+      chosenModel = findLocalModel(models, modelId, selection.neuralModelSha256) ||
+        findGameModel(gameDir,scan,modelId,selection.neuralModelSha256);
     }
     if (!chosenModel && !modelId) {
       if (mode === 'latest_compatible') {
@@ -988,7 +1081,7 @@ async function applyNeuralModelSelection(gameDir, options = {}, onLog = () => {}
           models.find((m) => m.availableOnDisk && m.compatStatus === 'verified') ||
           models.find((m) => m.availableOnDisk && m.compatStatus === 'experimental');
       } else if (mode === 'legacy') {
-        chosenModel = models.find((m) => m.availableOnDisk && m.role === 'legacy');
+        chosenModel = models.find(m => m.availableOnDisk && isLegacyModel(m) && m.compatStatus !== 'incompatible');
       }
     }
 
@@ -1019,6 +1112,26 @@ async function applyNeuralModelSelection(gameDir, options = {}, onLog = () => {}
     if (!compat.compatible && !options.allowIncompatibleGpu) {
       throw Object.assign(new Error(compat.reason), { code: 'errModelGpuIncompatible', compatibility: compat });
     }
+    ownership.srFiles(gameDir,manifest);
+    const modelFiles = ownership.modelRecords(gameDir,manifest,destNr);
+    const recordModel = file => { modelFiles[path.relative(gameDir,file).toLowerCase()] = binaryCheck.sha256; };
+    const reusedModelIsOwned = file => {
+      const rel = path.relative(gameDir,file);
+      const same = item => path.relative(rel,item) === '';
+      const replacement = manifest.replaced.find(row => same(row.rel));
+      const owned = !!replacement || manifest.added.some(same);
+      if (owned && (Object.hasOwn(modelFiles,rel.toLowerCase()) ||
+          !['component-library','component-rollback'].includes(replacement?.kind))) recordModel(file);
+      return owned;
+    };
+    const copyModel = async (destination, fixedSource = false) => {
+      await apply.copyTracked(manifest,gameDir,chosenModel.filePath,destination,{
+        kind:'runtime',runtimeBitness:64,newVersion:binaryCheck.version,fixedSource:fixedSource || !!chosenModel.installedSource
+      });
+      recordModel(destination);
+      if (chosenModel.installedSource && await require('./component-deploy').digest(destination) !== binaryCheck.sha256)
+        throw Object.assign(new Error('所选神经模型的文件指纹已变化，请重新选择并预览。'),{code:'errInvalidNeuralModel'});
+    };
 
     // 使用受追踪拷贝部署 nvngx_dlssnr.dll（自动备份原版文件）
     if (manifest.route === 'optiscaler' && fs.existsSync(destNr) && fs.statSync(destNr).isFile() &&
@@ -1030,28 +1143,42 @@ async function applyNeuralModelSelection(gameDir, options = {}, onLog = () => {}
         await fs.promises.unlink(destNr);
       }
     }
-    await apply.copyTracked(manifest, gameDir, chosenModel.filePath, destNr, {
-      kind: 'runtime',
-      runtimeBitness: 64,
-      newVersion: binaryCheck.version
-    });
-    onLog({ code: 'neuralModelInstalled', params: { id: chosenModel.id, version: binaryCheck.version } });
+    const optionalModel = manifest.route === 'optiscaler' && require('./optiscaler').releaseFor(manifest.optiscaler?.version).optionalModel;
+    const rel = path.relative(gameDir,destNr);
+    const sameFile = path.relative(chosenModel.filePath,destNr) === '';
+    const sameModel = sameFile || ((optionalModel || chosenModel.installedSource) && fs.existsSync(destNr) &&
+      inspectNeuralModelBinary(destNr,{fresh:true}).sha256 === binaryCheck.sha256);
+    if (sameModel) {
+      const owned = reusedModelIsOwned(destNr);
+      require('./preview-fs').filePurpose(destNr,owned ? (optionalModel ? 'optional' : 'required') : 'reuse');
+      onLog({code:'neuralModelKept',params:{rel}});
+    } else {
+      if (optionalModel) require('./preview-fs').filePurpose(destNr,'optional');
+      await copyModel(destNr,!!optionalModel);
+      onLog({ code: 'neuralModelInstalled', params: { id: chosenModel.id, version: binaryCheck.version } });
+    }
 
     // 如果存在 OptiScaler.ini，确保 [DlssNr] Enabled=true
     const optiIni = path.join(exeDir, 'OptiScaler.ini');
     await require('./optiscaler-shared-config').configureNeural(gameDir, manifest, optiIni, true);
 
     const effectiveStack = runtimeStack || (hardwareProfile === 'rtx50_desktop' ? 'oct2026-310.9.16' : 'baseline-310.9.1');
+    const fullResource = resourceTier ? resourceTier === 'full' : (hardwareProfile === 'rtx40_desktop' || hardwareProfile === 'rtx50_desktop');
+    const resolvedTier = fullResource ? 'full' : 'saving';
     const saveSelection = async () => {
       manifest.hardwareProfile = hardwareProfile;
+      if (resourcePreset) manifest.resourcePreset = resourcePreset;
       manifest.neuralRendering = {
         mode,
         modelId: chosenModel.id,
         modelVersion: binaryCheck.version,
         sha256: binaryCheck.sha256,
+        modelFiles,
         architectures: binaryCheck.architectures,
         runtimeStack: effectiveStack || 'baseline-310.9.1',
         hardwareProfile,
+        ...(resourcePreset ? { resourcePreset } : {}),
+        resourceTier: resolvedTier,
         updatedAt: new Date().toISOString()
       };
       await apply.saveActiveManifest(gameDir, manifest);
@@ -1063,18 +1190,19 @@ async function applyNeuralModelSelection(gameDir, options = {}, onLog = () => {}
         version: binaryCheck.version,
         sha256: binaryCheck.sha256,
         hardwareProfile,
+        ...(resourcePreset ? { resourcePreset } : {}),
+        resourceTier: resolvedTier,
         compatibility: compat
       };
     };
     if (manifest.route === 'optiscaler') return saveSelection();
 
-    // Defaults for new fields or an explicit tuning reset. Hardware profiles
+    // Defaults for new fields or an explicit tuning reset. Resource presets
     // own resolution/workset budgets; these are configuration targets, not
     // measurements or guarantees of in-game VRAM usage or frame rate.
     if (manifest.route !== 'renodx') {
       const feederConfig = require('./feeder-config');
       const reshadeIniPath = path.join(targetDir, 'ReShade.ini');
-      const isDesktopProfile = hardwareProfile === 'rtx40_desktop' || hardwareProfile === 'rtx50_desktop';
       const isHost64 = targetDir !== exeDir;
       const isFeederRoute = isHost64 || manifest.route === 'feeder';
       const hasNativeStreamline = !isFeederRoute && scan.streamlineFiles.some(file => !file.featureMismatch && file.bitness === bitness);
@@ -1108,7 +1236,7 @@ async function applyNeuralModelSelection(gameDir, options = {}, onLog = () => {}
         ['RenoDX.DLSS5', 'NRLocalTone', '1'],
         ['RenoDX.DLSS5', 'NRLookMode', '0'],
         ['RenoDX.DLSS5', 'NRLookUpsample', '1'],
-        ['RenoDX.DLSS5', 'NRMaxWorksets', isDesktopProfile ? '8' : '4'],
+        ['RenoDX.DLSS5', 'NRMaxWorksets', fullResource ? '8' : '4'],
         ['RenoDX.DLSS5', 'NRMVecScaleX', '1'],
         ['RenoDX.DLSS5', 'NRMVecScaleY', '1'],
         ['RenoDX.DLSS5', 'NRNormAttackStops', '4'],
@@ -1121,7 +1249,7 @@ async function applyNeuralModelSelection(gameDir, options = {}, onLog = () => {}
         ['RenoDX.DLSS5', 'NRPreset', '0'],
         ['RenoDX.DLSS5', 'NRPreUpscale', '0'],
         ['RenoDX.DLSS5', 'NRProxyAnchor', '4'],
-        ['RenoDX.DLSS5', 'NRResolutionScale', isDesktopProfile ? '1' : '0.75'],
+        ['RenoDX.DLSS5', 'NRResolutionScale', fullResource ? '1' : '0.75'],
         ['RenoDX.DLSS5', 'NRResponse', '1'],
         ['RenoDX.DLSS5', 'NRScreenshotKey', '116'],
         ['RenoDX.DLSS5', 'NRSkinIndependent', '1'],
@@ -1137,22 +1265,27 @@ async function applyNeuralModelSelection(gameDir, options = {}, onLog = () => {}
         ['RenoDX.DLSS5', 'UiLanguage', 'zh-Hans']
       ];
       // Reapplying NR should not erase tuning made in the in-game panel. Only
-      // loader requirements are mandatory; a profile change updates its resource
+      // loader requirements are mandatory; a resource tier change updates its
       // budget, while an explicit reset restores the complete managed defaults.
-      const previousProfile = manifest.neuralRendering?.hardwareProfile || manifest.hardwareProfile;
-      const profileChanged = !!previousProfile && previousProfile !== hardwareProfile;
-      const profileKeys = new Set(['NRResolutionScale', 'NRMaxWorksets']);
+      const previous = manifest.neuralRendering ?? (resourcePreset ? undefined : manifest);
+      const budgetChanged = require('./hardware-profile').resourceBudgetChanged(
+        previous, resourcePreset, resolvedTier, options.autoResourceTier);
+      const budgetKeys = new Set(['NRFollowInputRes', 'NRResolutionScale', 'NRMaxWorksets']);
       const requiredKeys = new Set(['ConfigVersion', 'EnableHooks', 'NeuralUplift', 'NREnableUpscaling']);
       for (const [sec, k, v] of nrSettings) {
         if (options.resetNeuralTuning === true || feederConfig.getIni(iniText, sec, k) === null ||
             requiredKeys.has(k) || (isHost64 && k === 'NRToggleKey') ||
-            (profileChanged && profileKeys.has(k))) {
+            (budgetChanged && budgetKeys.has(k))) {
           iniText = feederConfig.setIni(iniText, sec, k, v);
         }
       }
       await apply.writeTracked(manifest, gameDir, reshadeIniPath, iniText, { kind: 'config' });
     }
     const consumerName = manifest.route === 'renodx' ? 'renodx-dlss.addon64' : 'renodx-dlss5.addon64';
+    if (manifest.route === 'renodx' && effectivePayloadDir) {
+      const source = require('./scan').scanSource(effectivePayloadDir);
+      await apply.installMultipassStreamline(gameDir,exeDir,bitness,scan,source.payload || [],manifest,(code,params) => onLog({code,params}));
+    }
     await apply.enableAddonInIni(targetDir, consumerName, (code, params) => onLog({ code, params }), gameDir, manifest, effectivePayloadDir);
 
     // 同步部署 DLSS 超分基础运行时栈（笔记本 40 系列与 40 系桌面卡默认使用黄金稳定版 310.9.1.0，防止与游戏内置 sl.dlss 发生 ABI 冲突导致 game_failed）
@@ -1162,13 +1295,8 @@ async function applyNeuralModelSelection(gameDir, options = {}, onLog = () => {}
         : path.join(effectivePayloadDir, 'streamline');
       const srcDlss = path.join(stackDir, 'nvngx_dlss.dll');
       if (fs.existsSync(srcDlss)) {
-        const newDlssVer = pe.getFileVersion(srcDlss);
         const destDlss = path.join(targetDir, 'nvngx_dlss.dll');
-        await apply.copyTracked(manifest, gameDir, srcDlss, destDlss, {
-          kind: 'runtime',
-          runtimeBitness: 64,
-          newVersion: newDlssVer
-        });
+        await installStackSr(gameDir, manifest, srcDlss, destDlss, onLog);
         // 针对破解版 / 离线免安装版 UE4/UE5 与 Unity 游戏中藏在深层插件子目录的低版本 nvngx_dlss.dll (2.x/3.x)，
         // 自动执行深层原位备份升级，并同步放置 nvngx_dlssnr.dll（排除 ABI 不兼容的远古 DLSS 1.x）
         const seenDirs = new Set([path.resolve(targetDir).toLowerCase()]);
@@ -1178,28 +1306,27 @@ async function applyNeuralModelSelection(gameDir, options = {}, onLog = () => {}
           if (item.version && /^1\./.test(String(item.version).trim())) continue;
           const normItem = path.resolve(item.path).toLowerCase();
           if (normItem !== path.resolve(destDlss).toLowerCase() && fs.existsSync(item.path)) {
-            await apply.copyTracked(manifest, gameDir, srcDlss, item.path, {
-              kind: 'runtime',
-              runtimeBitness: 64,
-              newVersion: newDlssVer
-            });
+            await installStackSr(gameDir, manifest, srcDlss, item.path, onLog);
           }
           const itemDir = path.dirname(item.path);
           const normDir = path.resolve(itemDir).toLowerCase();
           if (!seenDirs.has(normDir) && fs.existsSync(itemDir)) {
             seenDirs.add(normDir);
-            await apply.copyTracked(manifest, gameDir, chosenModel.filePath, path.join(itemDir, 'nvngx_dlssnr.dll'), {
-              kind: 'runtime',
-              runtimeBitness: 64,
-              newVersion: binaryCheck.version
-            });
+            const deepNr = path.join(itemDir,'nvngx_dlssnr.dll');
+            if (chosenModel.installedSource && fs.existsSync(deepNr) && inspectNeuralModelBinary(deepNr,{fresh:true}).sha256 === binaryCheck.sha256) {
+              const owned = reusedModelIsOwned(deepNr);
+              require('./preview-fs').filePurpose(deepNr,owned ? 'required' : 'reuse');
+              continue;
+            }
+            await copyModel(deepNr);
           }
         }
       }
-      if (effectiveStack === 'oct2026-310.9.16' && manifest.route === 'feeder') {
-        const feederEnhDir = path.join(effectivePayloadDir, 'enhanced', 'feeder-1.19.0');
+      if (manifest.route === 'feeder') {
+        const feederDir = effectiveStack === 'oct2026-310.9.16'
+          ? path.join(effectivePayloadDir, 'enhanced', 'feeder-1.19.0') : path.join(effectivePayloadDir, 'feeder');
         const addonName = bitness === 32 ? 'dlss5-feed.addon32' : 'dlss5-feed.addon64';
-        const srcAddon = path.join(feederEnhDir, addonName);
+        const srcAddon = path.join(feederDir, addonName);
         if (fs.existsSync(srcAddon)) {
           await apply.copyTracked(manifest, gameDir, srcAddon, path.join(exeDir, addonName), {
             kind: 'feeder',
@@ -1224,7 +1351,9 @@ module.exports = {
   MODEL_DATABASE,
   normalizeModelId,
   matchesModelId,
+  isLegacyModel,
   findLocalModel,
+  findGameModel,
   RUNTIME_STACKS,
   detectGpuArchitecture,
   scanBufferArchitectures,

@@ -123,10 +123,12 @@ test('Encore uses its own pinned runtime group and does not change Wuthering Wav
   assert.deepEqual(requiredPacks({route:'encore',config:{mfgMode:'x3'}}),['encore','sl-modern','fg-modern']);
   assert.deepEqual(requiredPacks({route:'encore',config:{neuralMode:'latest_compatible',encore:{upscaling:'dlss'}}}),['encore','sl-modern','fg-modern','sr-modern','nr-3108']);
   assert.deepEqual(requiredPacks({route:'encore',config:{encore:{upscaling:'mwsr'}}}),['encore']);
+  assert.deepEqual(requiredPacks({route:'encore',config:{encore:{runtimeFiles:[]}}}),['encore']);
+  assert.deepEqual(requiredPacks({route:'encore',config:{encore:{runtimeFiles:['sr','nr']}}}),['encore','sr-modern','nr-3108']);
   assert.deepEqual(requiredPacks({route:'encore',config:{mfgMode:'x3',encore:{upscaling:'mwsr'}}}),['encore','sl-modern','fg-modern']);
   assert.deepEqual(requiredPacks({route:'wuwa-proxy',config:{mfgMode:'x3'}}),['mfg-universal','mfg-license']);
   const pack = catalog.packs.find(p=>p.id==='encore');
-  assert.equal(pack.repository,'SilyNoMeta/rtx-encore');assert.equal(pack.version,'2.5.0');
+  assert.equal(pack.repository,'SilyNoMeta/rtx-encore');assert.equal(pack.version,'2.5.1');
   assert.doesNotThrow(()=>new RuntimePayload(__dirname));
   for (const patch of [{url:'https://github.com/wrong/repo/releases/download/v2.3.0/RTX-Encore.zip'},
     {files:pack.files.map(f=>({...f,archivePath:'../outside.dll'}))}])
@@ -152,7 +154,7 @@ test('2.5 spatial reconstruction round trips without enabling FG or NR and prese
     assert.equal(off.dlssSuperResolution.dlssWithoutGameDlss,false);
   }
   const old='{"superResolutionSharpening":{"spatialAa":"private-menu-mode","spatialSharpness":70}}';
-  for (const version of ['2.3.0','2.4.1','2.4.2','2.5.0']) {
+  for (const version of ['2.3.0','2.4.1','2.4.2','2.5.0','2.5.1']) {
     const v=config.document(config.configure(old,{...config.read(old),mfgMode:'x3'},false,version));
     assert.deepEqual(v.superResolutionSharpening,config.document(old).superResolutionSharpening);
   }

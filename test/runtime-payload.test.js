@@ -20,7 +20,9 @@ test('runtime status rechecks missing files and redirected parents on the next l
 
 test('MFG-only does not request neural model, SR or Streamline; off and restore need no packs',()=>{
  const ids=requiredPacks({kind:'enhanced',config:{mfgMode:'x4'},target:{api:'dxgi',apiLabel:'DirectX 12',bitness:64}});
- assert.deepEqual(ids,['localization','mfg-renodx','fg-modern','reshade']);
+ assert.deepEqual(ids,['localization','mfg-renodx','fg-baseline','reshade']);
+ assert.deepEqual(requiredPacks({kind:'enhanced',config:{mfgMode:'x4',runtimeStack:'oct2026-310.9.16'}}),
+   ['localization','mfg-renodx','fg-modern','reshade']);
  assert.deepEqual(requiredPacks({kind:'enhanced',config:{mfgMode:'off',neuralMode:'off'}}),[]);
  assert.deepEqual(requiredPacks({kind:'restore'}),[]);
  assert.deepEqual(requiredPacks({kind:'enhanced',config:{mfgMode:'x3'},target:{bitness:32}}),[]);
@@ -28,8 +30,21 @@ test('MFG-only does not request neural model, SR or Streamline; off and restore 
  assert.deepEqual(requiredPacks({kind:'enhanced',config:{mfgMode:'x3'},target:{api:'dxgi',apiLabel:'DirectX 12'}}),[]);
 });
 test('route planner includes feeder bootstrap and supports custom model and OptiScaler',()=>{
- const ids=requiredPacks({kind:'enhanced',route:'feeder',config:{neuralMode:'latest_compatible',runtimeStack:'oct2026-310.9.16'},customModel:true});
- for(const id of ['sr-modern','sl-modern','feeder','sr-baseline','sl-baseline','fg-baseline','renodx-nr','reshade'])assert.ok(ids.includes(id),id);
+ const request={kind:'enhanced',config:{neuralMode:'latest_compatible',runtimeStack:'oct2026-310.9.16'},customModel:true};
+ const renodx=requiredPacks({...request,route:'renodx'});
+ for (const pack of ['sr-modern','sl-baseline','renodx-multipass']) assert.ok(renodx.includes(pack),pack);
+ assert.ok(!renodx.includes('sl-modern'));
+ const ids=requiredPacks({...request,route:'feeder'});
+ for(const id of ['sr-modern','feeder','sr-baseline','renodx-nr','reshade'])assert.ok(ids.includes(id),id);
+ for(const id of ['sl-modern','sl-baseline','fg-modern','fg-baseline'])assert.ok(!ids.includes(id),id);
+ const native=requiredPacks({...request,route:'native',scan:{dlssFiles:[{name:'nvngx_dlssd.dll'}]}});
+ assert.deepEqual(native,['localization','sr-modern','renodx-nr','reshade']);
+ const installed=requiredPacks({kind:'install',route:'native',scan:{dlssFiles:[{name:'nvngx_dlssg.dll'},{name:'nvngx_dlssd.dll'}]}});
+ assert.deepEqual(installed,['localization','nr-3108','sr-baseline','renodx-nr','reshade']);
+ const existingSl=requiredPacks({...request,route:'renodx',target:{bitness:64},scan:{streamlineFiles:[{name:'sl.interposer.dll',bitness:64}]}});
+ for(const id of ['sl-baseline','sl-modern','feeder','fg-baseline','fg-modern'])assert.ok(!existingSl.includes(id),id);
+ const switching=requiredPacks({kind:'install',route:'renodx',target:{bitness:64},scan:{install:{route:'native'},streamlineFiles:[{name:'sl.interposer.dll',bitness:64}]}});
+ assert.ok(switching.includes('sl-baseline'));
  assert.ok(!ids.includes('nr-3108'));
  const opti=requiredPacks({kind:'enhanced',route:'optiscaler',config:{mfgMode:'x3'}});
  assert.ok(opti.includes('mfg-optiscaler-170')&&opti.includes('mfg-license'));
@@ -98,6 +113,28 @@ test('a stale duplicate record cannot hide a verified local source and force ano
   assert.deepEqual(fs.readFileSync(path.join(runtime.payloadDir,f.p.files[0].path)),f.bytes);
 });
 test('manifest rejects traversal and untrusted download URLs',t=>{const f=fixture(t);assert.throws(()=>new RuntimePayload(f.root,{manifest:{...f.manifest,packs:[{...f.p,files:[{...f.p.files[0],path:'../escape'}]}]}}));assert.throws(()=>new RuntimePayload(f.root,{manifest:{...f.manifest,packs:[{...f.p,bundled:false,url:'https://evil.example/file',size:10,sha256:sha('file')} ]}}));});
+test('a second route reuses identical files across pack paths and a new catalog view', async t => {
+  const f = fixture(t);
+  const profile = path.join(f.root,'profile');
+  const pack = {...f.p,bundled:false,url:'https://github.com/owner/repo/releases/download/1/a.zip',size:4,sha256:sha('good')};
+  const options = {fetcher:() => assert.fail('unexpected network request'), bundledRoot:f.src};
+  const first = new RuntimePayload(profile,{...options,manifest:{...f.manifest,packs:[pack]}});
+  await first.prepare([pack.id]);
+  fs.unlinkSync(path.join(f.src,pack.files[0].path));
+  const renamed = {...pack,id:'second',contentId:sha('second'),files:[{...pack.files[0],path:'other/plugin.dll'}]};
+  const missing = {...pack,id:'missing',name:'Different build',contentId:sha('missing'),
+    files:[{...pack.files[0],path:'third/plugin.dll',sha256:sha(Buffer.alloc(f.bytes.length,1))}]};
+  const next = new RuntimePayload(profile,{...options,manifest:{...f.manifest,packs:[pack,renamed,missing]}});
+  await assert.rejects(next.require([pack.id,renamed.id,missing.id]), e => {
+    assert.deepEqual(e.dependencies,['runtime:test','runtime:second','runtime:missing']);
+    assert.deepEqual(e.downloads,[{name:missing.name,size:missing.size}]);
+    return true;
+  });
+  assert.equal(fs.existsSync(next.payloadDir),false);
+  await next.prepare([pack.id,renamed.id]);
+  await next.require([renamed.id]);
+  assert.deepEqual(fs.readFileSync(path.join(next.payloadDir,renamed.files[0].path)),f.bytes);
+});
 test('download mismatch and cancellation never activate files; staging is removed',async t=>{const f=fixture(t);const p={...f.p,bundled:false,url:'https://github.com/owner/repo/releases/download/1/a.zip',size:4,sha256:sha('good')},manifest={...f.manifest,packs:[p]};let r=new RuntimePayload(path.join(f.root,'bad'),{manifest,fetcher:async()=>new Response('bad!')});await assert.rejects(r.prepare(['test']),/SHA-256/);assert.equal(fs.existsSync(r.payloadDir),false);assert.deepEqual(stagingLeftovers(r),[]);
  r=new RuntimePayload(path.join(f.root,'cancel'),{manifest,fetcher:async(_url,{signal})=>new Promise((_resolve,reject)=>{signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true});setTimeout(()=>r.cancel(),10);})});const stopped=await r.prepare(['test']);assert.equal(stopped.cancelled,true);assert.equal(r.controller,null);assert.equal(fs.existsSync(r.payloadDir),false);assert.deepEqual(stagingLeftovers(r),[]);
 });

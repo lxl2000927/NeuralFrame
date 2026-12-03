@@ -6,6 +6,19 @@ const os = require('os');
 const path = require('path');
 const { hasBackup, labelsFor, template, show } = require('../src/core/game-menu');
 
+test('backup status distinguishes an unreadable archive from an empty directory', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nf-backup-status-'));
+  t.after(() => fs.rmSync(dir, {recursive:true,force:true}));
+  const folder = path.join(dir,'_DLSS5_Backup');
+  fs.mkdirSync(folder);
+  assert.equal(hasBackup(dir, {reportReadErrors:true}), false);
+  fs.writeFileSync(path.join(folder,'manifest.json.done-1'), '{');
+  assert.throws(() => hasBackup(dir, {reportReadErrors:true}), SyntaxError);
+  assert.equal(hasBackup(dir), false);
+  fs.writeFileSync(path.join(folder,'pending-switch.json'), '{}');
+  assert.equal(hasBackup(dir, {reportReadErrors:true}), true);
+});
+
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'swapper-game-menu-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

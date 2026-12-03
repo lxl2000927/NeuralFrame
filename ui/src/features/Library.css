@@ -123,6 +123,9 @@
   outline: none;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--muted) 14%, transparent);
 }
+.component-search .search-clear {
+  margin-inline-end: -4px;
+}
 /* The field has one focus surface; the inner input must not add the global ring. */
 .component-catalog .component-search input:is(:focus, :focus-visible, :hover) {
   outline: none;
@@ -170,29 +173,23 @@
 .component-filters {
   padding: 10px 12px;
   border: 1px solid var(--border);
-  border-radius: 9px;
+  border-radius: var(--radius);
   background: var(--surface);
 }
-.component-filters label {
+.component-filters .component-filter-item {
   display: flex;
   align-items: center;
   gap: 7px;
+  min-width: 0;
 }
-.component-filters select {
-  height: 28px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--surface);
-  color: var(--text);
-  padding: 2px 6px;
-  min-width: 90px;
-  max-width: 225px;
-  font: inherit;
-}
-.component-filters select:is(:focus, :focus-visible) {
-  outline: none;
-  border-color: var(--control-border);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--muted) 14%, transparent);
+.component-filters .select-trigger {
+  height: 30px;
+  min-height: 30px;
+  padding: 3px 9px;
+  min-width: 112px;
+  max-width: 240px;
+  width: auto;
+  font-size: 12px;
 }
 .component-result-count {
   margin-left: auto;
@@ -345,13 +342,11 @@
   padding: 4px 8px;
   border-radius: 6px;
 }
-.component-catalog
-  :is(.component-history-toggle, .component-internal-toggle):hover:enabled {
+.component-catalog .component-internal-toggle:hover:enabled {
   background: color-mix(in srgb, var(--muted) 10%, transparent);
   color: var(--text);
 }
-.component-catalog
-  :is(.component-history-toggle, .component-internal-toggle):active:enabled {
+.component-catalog .component-internal-toggle:active:enabled {
   background: color-mix(in srgb, var(--muted) 16%, transparent);
 }
 .component-history-toggle svg,
@@ -485,6 +480,25 @@
   color: var(--muted);
   margin: 0;
 }
+.recent-additions-summary small { color: var(--muted); }
+.recent-additions-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.recent-additions-list li + li { border-top: 1px solid var(--panel-edge); }
+.recent-additions-list button {
+  width: 100%;
+  justify-content: space-between;
+  text-align: start;
+  padding: 10px 6px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+.recent-additions-list button span { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
+.recent-additions-list small { display: block; color: var(--muted); }
+.recent-additions-list svg { flex: none; color: var(--accent-text); }
 .component-workspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -552,25 +566,26 @@
   gap: 5px;
   width: 154px;
   max-width: 100%;
-  min-height: 31px;
-  padding: 5px 8px;
-  border: 1px solid color-mix(in srgb, var(--accent-text) 28%, var(--border));
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
   border-radius: 7px;
-  background: color-mix(in srgb, var(--selected) 65%, var(--surface));
-  color: var(--accent-text);
+  background: color-mix(in srgb, var(--header) 68%, var(--surface));
+  color: var(--muted);
   font-size: 11px;
   box-shadow: none;
   white-space: normal;
   line-height: 1.35;
   text-align: left;
 }
-.component-catalog .component-history-toggle:hover:enabled {
+.component-catalog .component-history-toggle:hover:enabled,
+.component-catalog .component-history-toggle[aria-expanded="true"] {
   color: var(--text);
-  background: var(--selected);
-  border-color: var(--accent-text);
+  background: var(--hover);
+  border-color: var(--control-border);
 }
 .component-catalog .component-history-toggle:focus-visible {
-  outline: 2px solid var(--accent-text);
+  outline: 2px solid var(--muted);
   outline-offset: 2px;
   box-shadow: none;
 }
@@ -578,7 +593,8 @@
   min-width: 19px;
   padding: 1px 4px;
   border-radius: 4px;
-  background: color-mix(in srgb, var(--accent-text) 12%, transparent);
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  color: var(--text);
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
@@ -915,8 +931,28 @@
   font-size: 12px;
 }
 .component-file-details summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   cursor: pointer;
   color: var(--muted);
+  list-style: none;
+}
+.component-file-details summary::-webkit-details-marker {
+  display: none;
+}
+.component-file-details summary::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentColor;
+  border-top: 1.5px solid currentColor;
+  transform: rotate(45deg);
+  transition: transform var(--dur, 180ms) var(--ease);
+  flex: none;
+}
+.component-file-details[open] > summary::before {
+  transform: rotate(135deg);
 }
 .component-file-details summary:hover {
   color: var(--text);
@@ -1072,6 +1108,7 @@
 .source-settings summary::-webkit-details-marker {display:none}
 .source-settings summary>svg:first-child {color:var(--accent-text)}
 .source-settings summary span {margin-left:auto;color:var(--muted);font-size:12px}
+.source-settings summary>svg:last-child {transition:transform var(--dur,180ms) var(--ease)}
 .source-settings[open] summary>svg:last-child {transform:rotate(180deg)}
 .source-settings form {
   display: grid;

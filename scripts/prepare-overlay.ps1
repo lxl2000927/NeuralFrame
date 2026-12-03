@@ -6,7 +6,7 @@ New-Item -ItemType Directory -Force -Path $toolsDir, $sdkDir | Out-Null
 
 # Official, pinned portable toolchain. No machine-wide installation or PATH changes.
 $archive = Join-Path $toolsDir 'zig-0.14.1.zip'
-$compiler = Join-Path $toolsDir 'zig-x86_64-windows-0.14.1/zig.exe'
+$compiler = & (Join-Path $PSScriptRoot 'overlay-zig.ps1')
 if (!(Test-Path -LiteralPath $compiler)) {
     if (!(Test-Path -LiteralPath $archive)) {
         Invoke-WebRequest 'https://ziglang.org/download/0.14.1/zig-x86_64-windows-0.14.1.zip' -OutFile $archive
@@ -32,4 +32,4 @@ foreach ($header in @('imgui.h', 'imconfig.h', 'LICENSE.txt')) {
     $name = if ($header -eq 'LICENSE.txt') { 'LICENSE-ImGui.txt' } else { $header }
     Invoke-WebRequest "https://raw.githubusercontent.com/ocornut/imgui/$imguiRevision/$header" -OutFile (Join-Path $sdkDir $name)
 }
-Write-Output "Portable compiler and pinned ReShade SDK ready in $toolsDir"
+Write-Output "Using $compiler and pinned overlay SDK in $sdkDir"

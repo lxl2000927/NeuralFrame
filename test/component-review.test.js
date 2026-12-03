@@ -7,6 +7,7 @@ const preview = require('../src/core/preview-fs');
 const core = require('../src/core/apply');
 const backends = require('../src/core/backend-manager');
 const journal = require('../src/core/file-journal');
+const { ComponentLibrary } = require('../src/core/component-library');
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'component-review-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -22,6 +23,88 @@ function fixture(t) {
   const install = async () => { await backends.install(config); return { ok: true }; };
   return { root, game, payload, review, config, install, request: { kind: 'install' } };
 }
+
+test('RHI custom DLL receipts protect the installed name and are rechecked at confirmation', async t => {
+  const {root, game, review} = fixture(t);
+  const foreign = require('../src/core/foreign-installs');
+  const bin = path.join(game, 'Bin'), other = path.join(game, 'Other');
+  fs.mkdirSync(bin); fs.mkdirSync(other);
+  const target = path.join(bin, 'dxgi.dll'), sibling = path.join(other, 'dxgi.dll');
+  fs.writeFileSync(target, 'original'); fs.writeFileSync(sibling, 'unrelated');
+  const request = {kind:'restore'};
+  const remove = async () => { await preview.fs.promises.unlink(target); return {ok:true}; };
+  const first = await review.run(game, request, remove);
+  const marker = path.join(bin, 'rhi_install.txt');
+  fs.writeFileSync(marker, JSON.stringify({components:{'CustomDll:SpecialK64.dll':{files:['dxgi.dll', '../Other/dxgi.dll']}}}));
+  await assert.rejects(review.run(game, request, remove, first.preview.token), /SpecialK64\.dll/);
+  assert.equal(fs.readFileSync(target,'utf8'), 'original');
+  assert.deepEqual((await review.plan(game, request, async () => { await preview.fs.promises.unlink(sibling); return {ok:true}; })).conflicts, []);
+  const appData = path.join(root, 'local');
+  fs.mkdirSync(path.join(appData,'RHI'), {recursive:true});
+  const sha256 = require('node:crypto').createHash('sha256').update('original').digest('hex');
+  fs.writeFileSync(path.join(appData,'RHI','custom_dll_installs.json'), JSON.stringify({'Game|Steam':[
+    {InstallPath:bin, InstalledAs:'dxgi.dll', Source:'SpecialK64.dll', Sha256:sha256},
+    {InstallPath:root, InstalledAs:'dxgi.dll', Source:'Other.dll', Sha256:sha256}
+  ]}));
+  const records = foreign.rhiCustomDlls(game, [bin], appData);
+  assert.equal(records.size, 1); assert.equal([...records.values()][0].sha256, sha256);
+  assert.match(foreign.inspectForeignInstalls(game,{localAppData:appData})[0].summary, /SpecialK64\.dll/);
+  if (process.platform === 'win32') {
+    const prior = process.env.LOCALAPPDATA;
+    t.after(() => { if (prior === undefined) delete process.env.LOCALAPPDATA; else process.env.LOCALAPPDATA = prior; });
+    process.env.LOCALAPPDATA = appData;
+    fs.writeFileSync(target, 'hand edited');
+    const row = (await review.inventory(game)).rows.find(row => row.rel === path.relative(game,target));
+    assert.match(row.externalOwner,/文件指纹已变化/); assert.equal(row.selectionTarget,false);
+  }
+});
+
+test('case-sensitive installations keep legacy selections, shared locks and preview confirmations with their original game', async t => {
+  const {root, game, review} = fixture(t);
+  const sibling = path.join(root, 'Game');
+  fs.mkdirSync(sibling, {recursive:true});
+  const original = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', {...original, value:'linux'});
+  t.after(() => Object.defineProperty(process, 'platform', original));
+
+  const userData = path.dirname(review.root), library = new ComponentLibrary(userData);
+  const name = require('node:crypto').createHash('sha256').update(game.toLowerCase()).digest('hex') + '.json';
+  const legacyProfile = path.join(library.root, 'games', name), legacyReview = path.join(review.root, name);
+  const shared = path.join(userData, 'reshade-vulkan', 'ReShade64.dll');
+  const selected = {'dlss-sr':'legacy-package'};
+  const lock = {files:{}, sharedFiles:{[shared]:{sha256:'old'}}};
+  await journal.atomicJson(legacyProfile, {schema:1,dir:game,selected,history:[]});
+  await journal.atomicJson(legacyReview, {version:1,dir:game,lock,receipts:{}});
+  assert.equal(library.profileFile(game), legacyProfile);
+  assert.equal(review.file(game), legacyReview);
+  assert.deepEqual(library.profile(game).selected, selected);
+  assert.deepEqual(review.read(game).lock, lock);
+  assert.deepEqual(library.profile(sibling).selected, {});
+  assert.equal(review.read(sibling).lock, null);
+  await library.select(sibling, {});
+  await review.setLock(sibling, false);
+  assert.notEqual(library.profileFile(sibling), legacyProfile);
+  assert.notEqual(review.file(sibling), legacyReview);
+  assert.deepEqual(library.profile(game).selected, selected);
+  assert.deepEqual(review.read(game).lock, lock);
+  const tracked = require('../src/core/reset-deployments').deploymentLocations(userData, [], []);
+  assert.deepEqual([...tracked.values()].map(row => row.dir).sort(), [game, sibling].sort());
+  const conflicts = await review.lockConflicts(sibling, [{scope:'shared',action:'replace',rel:shared,after:{sha256:'new'}}], {kind:'restore'});
+  assert.equal(conflicts.length, 1);
+
+  // Equal file contents and request signatures must still bind confirmations to one directory.
+  t.mock.method(review, 'plan', async () => ({signature:'identical',rows:[],conflicts:[]}));
+  let applied = 0;
+  const request = {kind:'install'}, work = async () => { applied++; return {ok:true}; };
+  const {preview:plan} = await review.run(game, request, work);
+  await assert.rejects(review.run(sibling, request, work, plan.token), {code:'errPreviewExpired'});
+  assert.equal(applied, 0);
+  await review.setLock(sibling, false);
+  assert.equal((await review.run(game, request, work, plan.token)).ok, true);
+  assert.equal(applied, 1);
+  assert.equal(review.read(sibling).lastApplied, undefined);
+});
+
 test('nested component backups and version locks recognize slash-separated manifest paths', async t => {
   const {game,review,config} = fixture(t);
   const rel = 'OptiScaler/plugins/nvngx_dlss.dll';

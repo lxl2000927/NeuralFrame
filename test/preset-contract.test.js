@@ -3,6 +3,43 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {createPreset,parsePreset,presetMatches,SCHEMA} = require('../src/core/preset-contract');
 
+test('importing a version-one October model preset migrates both aliases before validation',()=>{
+  for (const route of ['native','streamline','wuwa-proxy','encore']) {
+    const section=route==='encore'?'encore':'draft';
+    const preset=createPreset({name:'Old',route,gameName:'QA',settings:{}});
+    const read=value=>parsePreset(JSON.stringify({...preset,settings:{[section]:value}})).settings[section];
+    assert.deepEqual(read({neuralMode:'oct2026_faster',neuralModelId:'310.9.16-oct2026'}),
+      {neuralMode:'latest_compatible',neuralModelId:'310.8.SF-v2'});
+    assert.deepEqual(read({neuralMode:'oct2026_faster'}),{neuralMode:'latest_compatible',neuralModelId:'310.8.SF-v2'});
+    assert.equal(read({neuralMode:'off',neuralModelId:'310.9.16-oct2026'}).neuralMode,'off');
+    assert.equal(read({neuralMode:'oct2026_faster',neuralModelId:'custom-abc'}).neuralModelId,'custom-abc');
+    const pinned=parsePreset(JSON.stringify({...preset,settings:{[section]:{neuralMode:'legacy'},components:{'dlss-nr':'saved-package'}}}));
+    assert.deepEqual(pinned.settings[section],{neuralMode:'legacy'});
+    assert.throws(()=>read({neuralMode:'typo'}),/预设参数无效/);
+  }
+});
+
+test('standalone and OptiScaler presets omit the host-managed stack and HDR setting',()=>{
+  const draft={neuralMode:'off',neuralModelId:'custom-abc',runtimeStack:'oct2026-310.9.16',hdrCompatibility:true};
+  for (const route of ['wuwa-proxy','optiscaler','feeder','renodx','native','streamline']) {
+    const preset=createPreset({name:'QA',route,gameName:'QA',settings:{draft}});
+    const expected=['wuwa-proxy','optiscaler'].includes(route)?{neuralMode:'off',neuralModelId:'custom-abc'}:draft;
+    assert.deepEqual(preset.settings.draft,expected);
+    assert.deepEqual(parsePreset(JSON.stringify({...preset,settings:{draft}})).settings.draft,expected);
+  }
+});
+
+test('Encore presets round trip selected or empty runtime lists and preserve legacy defaults',()=>{
+  const make=encore=>createPreset({name:'QA',route:'encore',gameName:'QA',settings:{encore}});
+  for (const files of [[],['sr'],['fg','sr','nr']]) {
+    const preset=make({runtimeFiles:files});
+    assert.deepEqual(parsePreset(JSON.stringify(preset)).settings.encore.runtimeFiles,files);
+  }
+  assert.equal(make({}).settings.encore.runtimeFiles,undefined);
+  assert.throws(()=>make({runtimeFiles:['../unrelated.dll']}),/预设参数无效/);
+  assert.throws(()=>make({runtimeFiles:['fg','fg']}),/预设参数无效/);
+});
+
 test('presets retain configuration but remove paths, tokens and local diagnostics', () => {
   const preset = createPreset({name:'  平衡画质  ',gameName:'Example',route:'streamline',createdAt:'2026-11-20T00:00:00Z',settings:{
     draft:{neuralMode:'latest_compatible',mfgMode:'x3',exePath:'D:/private/game.exe'},

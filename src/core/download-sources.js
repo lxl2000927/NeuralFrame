@@ -17,7 +17,8 @@ function mirrorUrl(original, prefix) {
   try { base = new URL(prefix); url = new URL(original); } catch { throw Error('无效的下载镜像地址'); }
   if (base.protocol !== 'https:' || base.username || base.password || base.search || base.hash)
     throw Error('镜像必须使用不含账号信息的 HTTPS 前缀');
-  if (url.protocol !== 'https:' || url.hostname !== 'github.com') return null;
+  if (url.protocol !== 'https:' || url.username || url.password || url.port ||
+      !['github.com','codeload.github.com','media.githubusercontent.com','raw.githubusercontent.com'].includes(url.hostname)) return null;
   const root = base.href.endsWith('/') ? base.href : base.href + '/';
   return new URL(root + url.href).href;
 }

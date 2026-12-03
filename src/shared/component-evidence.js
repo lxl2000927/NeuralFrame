@@ -15,6 +15,7 @@ const SOURCES = {
   intel302: { label: 'Intel XeSS SDK 3.0.2 发行版', url: 'https://github.com/intel/xess/releases/tag/v3.0.2' },
   universal170: { label: 'MFG Unlocker 1.7.0 项目说明', url: 'https://github.com/dashdogy/MFG-Unlocker/blob/v1.7.0/README.md' },
   encore242: {label:'Encore 2.4.2 更新记录',url:'https://github.com/SilyNoMeta/rtx-encore/releases/tag/v2.4.2'},
+  encore251: {label:'Encore 2.5.1 更新记录',url:'https://github.com/SilyNoMeta/rtx-encore/releases/tag/v2.5.1'},
   encore250: {label:'Encore 2.5.0 空间超分指南',url:'https://github.com/SilyNoMeta/rtx-encore/blob/v2.5.0/docs/GAMES-WITHOUT-DLSS.md'},
   anrB18: {label:'ANR FG B18 发布说明',url:'https://github.com/apex-compute/ANR/releases/tag/FG-V.B18'},
   anrB20: {label:'ANR FG B20 发布说明',url:'https://github.com/apex-compute/ANR/releases/tag/FG-V.B20'},
@@ -77,6 +78,8 @@ add('mfg-universal', ['1.7.0'], '已整理项目支持说明',
     record('DLSS 5 神经渲染', '模型不包含在组件中', '通过 SR / DLAA / RR 路径接入；项目不提供或自动下载模型，需另备匹配显卡的模型文件。'),
   ], ['universal170']);
 
+add('encore', ['2.5.1'], '已整理版本说明与验证范围',
+  '修复 DX12 游戏同时使用 ReShade 附加组件和 DLSS 超分时的启动崩溃。', [], ['encore251'], '2026-11-29');
 add('encore', ['2.5.0'], '已整理版本说明与验证范围',
   'MWSR 是 2.5.0 新增的空间超分引擎。也可选择 NIS 或 FSR 1，并调整锐化和抗锯齿。', [
     record('空间超分', '待游戏内验证', 'DX11 / DX12 需要较低的同宽高比窗口分辨率，Vulkan 需要兼容的呈现方式。'),

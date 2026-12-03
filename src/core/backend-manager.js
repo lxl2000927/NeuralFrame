@@ -87,9 +87,10 @@ function loadProfile(config) {
 // #328: only a ReShade this app put there, and only between its two DirectX
 // 11 names. A ReShade the game came with is reused as it is.
 function reshadeFileChanged(old, config) {
-  const file = old.reshade && old.reshade.installedByUs ? String(old.reshade.file || '').toLowerCase() : '';
-  if (config.api !== 'dxgi' || !/^(dxgi|d3d11)\.dll$/.test(file)) return false;
-  return file !== core.hookForApi(config.api, config.reshadeProxy);
+  const wrapped = config.route === 'feeder' && ['ddraw', 'd3d8', 'd3d9'].includes(config.api);
+  if (config.api !== 'dxgi' && !wrapped) return false;
+  const proxy = require('./scan').installedReShadeProxy(old);
+  return !!proxy && proxy + '.dll' !== core.hookForApi('dxgi', config.reshadeProxy);
 }
 
 function assertWritableTarget(config) {
@@ -129,15 +130,20 @@ async function install(config, log = () => {}) {
   const keepReShade = sameTarget && config.api === 'dxgi' && config.route === 'anr' &&
     ['native','renodx'].includes(old.route) && !old.mfg?.enabled && (!old.mfg?.mode || old.mfg.mode === 'off');
   const reuseMonitorLayer = sameTarget && old.route === 'hud' && config.api === 'vulkan';
+  // The private Streamline distribution and the older layouts own different files.
+  const oldBuild = old?.optiscaler?.version;
+  const switchOptiLayout = config.route === 'optiscaler' && oldBuild && config.optiVersion &&
+    oldBuild !== config.optiVersion && [oldBuild,config.optiVersion].some(version=>optiscaler.releaseFor(version).layout.streamline);
   const changed = old && !reuseMonitorLayer && !keepReShade && !keepOptiHost &&
-    (old.route !== config.route || !sameTarget || reshadeFileChanged(old, config));
+    (old.route !== config.route || !sameTarget || switchOptiLayout || reshadeFileChanged(old, config));
   const retainMonitor = sameTarget && (old.route === 'hud' || old.performanceMonitor);
   const monitorSettings = retainMonitor ? optionalGraphics.monitorSettings(ini.readText(journal.safePath(config.gameDir,
     path.relative(config.gameDir, path.join(path.dirname(config.exePath),'ReShade.ini'))))) : null;
   // Global Vulkan registration has shared ownership. Until an explicit layer
   // migration is available, require restoring first instead of changing other
   // games' registration or leaving it behind during a failed transaction.
-  if (changed && (old.game.api === 'vulkan' || config.api === 'vulkan')) {
+  if (changed && !(sameTarget && old.route === 'optiscaler' && config.route === old.route) &&
+      (old.game.api === 'vulkan' || config.api === 'vulkan')) {
     throw Object.assign(new Error('errBackendVulkanSwitch'), { code: 'errBackendVulkanSwitch' });
   }
   return journal.transaction(config.gameDir, async () => {
@@ -172,7 +178,7 @@ async function install(config, log = () => {}) {
     if (changed) {
       log({ code: 'backendSwitching', params: { from: old.route, to: config.route } });
       await saveProfile(config.gameDir, old);
-      await core.restoreFiles(config.gameDir, old, log, { registryRunner: config.registryRunner });
+      await core.restoreFiles(config.gameDir, old, log, { registryRunner: config.registryRunner, userDataDir:config.userDataDir });
       // The old target is fully restored. Start a fresh ownership record so a
       // later restore cannot delete a new file in the former EXE directory.
       const activeFile = path.join(core.backupRoot(config.gameDir), 'manifest.json');
@@ -213,16 +219,19 @@ async function install(config, log = () => {}) {
     return manifest;
   });
 }
-async function restore(gameDir, log = () => {}, onRestored, { vulkanLayerTarget, milesDriver } = {}) {
+async function restore(gameDir, log = () => {}, onRestored, { vulkanLayerTarget, registryRunner, milesDriver, finishRestore, userDataDir } = {}) {
   const recovered = await journal.recover(gameDir);
   if (recovered) log({ code: 'backendRecovered', params: {} });
   const old = readManifest(gameDir);
   // A recovered first install can leave no active deployment. Its journal is
   // authoritative; never roll back an older installation as a second step.
-  if (!old && recovered) return true;
+  if (!old && recovered) {
+    await finishRestore?.();
+    return true;
+  }
   try {
     await core.restore(gameDir, log, onRestored, {
-      vulkanLayerTarget, milesDriver,
+      vulkanLayerTarget, registryRunner, milesDriver, finishRestore, userDataDir,
       beforeFiles: old && (async () => {
         try { await saveProfile(gameDir, old); }
         catch (error) { log({ code: 'restoreProfileWarning', params: { error: error.message } }); }

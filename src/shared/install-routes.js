@@ -124,17 +124,64 @@
     if (!encoreReason(target, api)) routes.push('encore');
     return routes;
   }
-  function recommendedRoute(scan, target = scan.chosen) {
-    if (target?.launcherProtected) return 'wuwa-proxy';
+  function routeRecommendation(scan, target = scan.chosen) {
+    if (target?.launcherProtected) return {route:'wuwa-proxy',reason:null};
     const routes = routesFor(target);
     const nativeDlss = target?.hasNativeDlss ?? nativeDlssPresent(scan);
     const relativePath = value => String(value || '').replace(/\\/g,'/').toLowerCase();
     const installedTarget = !scan.install?.exe || relativePath(scan.install.exe) === relativePath(target?.rel);
-    const wanted = installedTarget && scan.install?.route === 'feeder'
-      ? 'feeder' : nativeDlss ? 'native' : 'feeder';
-    return routes.includes(wanted) ? wanted : (routes[0] || null);
+    const keepFeeder = installedTarget && scan.install?.route === 'feeder';
+    const wanted = keepFeeder || !nativeDlss ? 'feeder' : 'native';
+    const route = routes.includes(wanted) ? wanted : (routes[0] || null);
+    if (!route) return {route,reason:null};
+    if (route === 'native') return {route,reason:'已检测到原生 DLSS 超分，且该程序使用 64 位 DirectX 12。'};
+    if (route === 'feeder') {
+      if (keepFeeder && scan.install.exe) return {route,reason:'该程序已部署 Feeder，沿用现有安装路线。'};
+      if (!nativeDlss) return {route,reason:'未检测到原生 DLSS 超分，Feeder 可提供画面输入。'};
+      return {route,reason:'Feeder 可为此程序的渲染 API 提供画面输入。'};
+    }
+    return {route,reason:'此方案可用于当前程序和渲染 API。'};
+  }
+  function recommendedRoute(scan, target = scan.chosen) {
+    return routeRecommendation(scan,target).route;
   }
   const componentRoutes = ['anr', 'anr-addon', 'sm86', 'sm86-delta', 'xemfg', 'xemfg-optiscaler', 'optifg'];
+  function overlayRoutes(target) {
+    return target?.bitness === 64 && target.api === 'dxgi' && target.apiLabel !== 'DirectX 10' ? ['native', 'feeder'] : [];
+  }
+  function preferredAvailableRoute(routes, preferred) {
+    if (routes.includes(preferred)) return preferred;
+    return ['xemfg-optiscaler', 'optifg', 'xemfg', 'anr'].find(route => routes.includes(route)) || routes[0] || '';
+  }
+  const fallbackReasons = {
+    'xemfg-optiscaler':'已识别 OptiScaler 10 宿主和可用的超分输入。',
+    optifg:'已识别 OptiScaler 宿主、FSR 帧生成运行库和可用的超分输入。',
+    xemfg:'当前渲染 API 和游戏输入满足独立 XeMFG 的要求。',
+    anr:'已检测到原生 DLSS 帧生成输入，可用于 ANR FG。'
+  };
+  function availableRecommendation(routes, preferred, reason) {
+    const route = preferredAvailableRoute(routes,preferred);
+    if (!route) return {route,reason:null};
+    return {route,reason:(route === preferred && reason) || fallbackReasons[route] || '此方案可用于当前程序和渲染 API。'};
+  }
+  function platformAllowsRoute(linux, api, route) {
+    return !linux || api !== 'vulkan' || route === 'xemfg' || route === 'xemfg-optiscaler';
+  }
+  function vulkanSwitchIssue(installedApi, target) {
+    return installedApi && target?.api && !target.launcherProtected && installedApi !== target.api &&
+      (installedApi === 'vulkan' || target.api === 'vulkan')
+      ? '请先在更多操作中卸载并恢复原始文件，再切换 Vulkan 渲染 API。' : null;
+  }
+  function routeGpuReason(route, gpu) {
+    if (!gpu) return null;
+    if (route === 'anr' || route === 'anr-addon') return anrGpuReason(gpu?.name);
+    if (route === 'encore' && (gpu.nvidiaPresent === false || !/\bRTX\s*(?:20|30|40|50)\d{2}(?:\b|(?=Ti\b|Super\b|D\b))/i.test(gpu.name || '')))
+      return 'Encore 首批适配需要识别到 NVIDIA RTX 20 / 30 / 40 / 50 显卡。';
+    if (route.startsWith('sm86') && (gpu.nvidiaPresent === false || !/\bRTX\s*(?:20|30|40|50)\d\d/i.test(gpu.name || '')))
+      return 'Dlssg_for_sm86 需要 NVIDIA GeForce RTX 20–50 系列显卡。';
+    return gpu?.nvidiaPresent === false && ['native', 'feeder', 'renodx', 'optiscaler'].includes(route)
+      ? '此安装方式需要 NVIDIA 显卡运行 DLSS 神经渲染。已检测到的显示适配器均非 NVIDIA。' : null;
+  }
   function anrGpuReason(gpuName) {
     const name = String(gpuName || '').replace(/\((?:TM|R)\)|[™®]/gi,' ').replace(/\s+/g,' ').trim();
     if (/\bGTX\s*(?:[2-9]\d\d|10\d\d)\b/i.test(name))
@@ -169,6 +216,11 @@
     return target?.bitness === 64 && (target.api === 'vulkan' ||
       (target.api === 'dxgi' && target.apiLabel === 'DirectX 12'));
   }
+  function standaloneTargetIssue(target) {
+    return target && (target.bitness !== 64 || !['dxgi', 'vulkan'].includes(target.api) ||
+      /DirectX (?:10|11)$/.test(target.apiLabel))
+      ? '鸣潮独立加载器需要 64 位 DirectX 12 或 Vulkan 渲染程序。' : null;
+  }
   function supportsPerformanceMonitor(target) {
     return !!target && !target.launcherProtected && [32,64].includes(target.bitness) &&
       (['dxgi','d3d10','d3d9','vulkan','opengl'].includes(target.api) ||
@@ -194,7 +246,7 @@
     return available;
   }
   const graphicsRouteReasons = Object.freeze({xemfg:xemfgReason, 'xemfg-optiscaler':xemfgOptiReason, optifg:optiFgReason});
-  const api = { routesFor, recommendedRoute, nativeDlssPresent, nativeUpscalerPresent, nativeXeMfgDx12UpscalerPresent, nativeXeMfgVkUpscalerPresent, nativeFgPresent, encoreReason, optiReason, xemfgReason, xemfgOptiReason, optiFgReason, graphicsRouteReasons, anrGpuReason, anrNeuralReason, afmfDriverMode, componentRoutes, componentRoutesFor, supportsPerformanceMonitor, supportsMfg };
+  const api = { routesFor, recommendedRoute, routeRecommendation, preferredAvailableRoute, availableRecommendation, overlayRoutes, routeGpuReason, platformAllowsRoute, vulkanSwitchIssue, nativeDlssPresent, nativeUpscalerPresent, nativeXeMfgDx12UpscalerPresent, nativeXeMfgVkUpscalerPresent, nativeFgPresent, encoreReason, optiReason, xemfgReason, xemfgOptiReason, optiFgReason, graphicsRouteReasons, anrGpuReason, anrNeuralReason, afmfDriverMode, componentRoutes, componentRoutesFor, supportsPerformanceMonitor, supportsMfg, standaloneTargetIssue };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.installRoutes = api;
 })(typeof window !== 'undefined' ? window : globalThis);

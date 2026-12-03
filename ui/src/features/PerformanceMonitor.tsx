@@ -1,16 +1,17 @@
 import { useState } from "react";
 import { getBridge } from "../bridge";
 import { Activity, ChevronDown, Download, ExternalLink, Monitor } from "lucide-react";
-import { errorText, sameExecutable } from "../domain";
+import { errorText, gamePathKey, sameExecutable } from "../domain";
 import { Select } from "../components";
 import { t } from "../i18n";
 import type { Game, GameExecutable } from "../types";
 import type { Run } from "./Games";
 import { useGameDetails } from "./useGameInspection";
 import { effective } from "../../../src/shared/rendering-api.js";
-import { supportsPerformanceMonitor } from "../../../src/shared/install-routes.js";
+import { platformAllowsRoute, supportsPerformanceMonitor } from "../../../src/shared/install-routes.js";
 import "./PerformanceMonitor.css";
 
+type MonitorDraft = {mode?:number;corner?:number};
 export type MonitorTarget = {dir:string; path:string};
 type Props = {
   games:Game[]; dir:string; onGame:(dir:string)=>void;
@@ -20,18 +21,26 @@ type Props = {
 export type MonitorControls = Omit<Props,"active" | "refreshToken">;
 
 export function PerformanceMonitor({games,dir,onGame,target,onTarget,active,refreshToken,busy,run}:Props) {
+  const [drafts,setDrafts] = useState<Record<string,MonitorDraft>>({});
   const [retry,setRetry] = useState(0);
   const [exportBits,setExportBits] = useState("");
   const [saving,setSaving] = useState(false);
-  const [fileMessage,setFileMessage] = useState("");
+  const [fileMessage,setFileMessage] = useState<{text:string;tone:"ok"|"error"} | null>(null);
   const read = useGameDetails(dir,active,retry,refreshToken);
   const details = read?.value;
   const exes = details?.exes || [];
   const explicit = target?.dir === dir ? target.path : undefined;
   const exe = explicit ? exes.find(item=>sameExecutable(item.path,explicit)) :
-    exes.find(item=>sameExecutable(item.rel,details?.installedExe)) || exes.find(item=>sameExecutable(item.path,details?.exePath)) || exes[0];
+    exes.find(item=>sameExecutable(item.rel,details?.installedExe,item.path)) || exes.find(item=>sameExecutable(item.path,details?.exePath)) || exes[0];
   const api = exe && effective(exe,exe.apiOverride || "auto");
   const previewOnly = !!exe && (exe.launcherProtected ?? details?.launcherProtected) === true;
+  const draftKey = exe ? JSON.stringify([gamePathKey(dir),gamePathKey(exe.path),previewOnly]) : "";
+  const changeDraft = (draft:MonitorDraft) => setDrafts(previous => {
+    const next = {...previous};
+    if (draft.mode === undefined && draft.corner === undefined) delete next[draftKey];
+    else next[draftKey] = draft;
+    return next;
+  });
   let issue = read?.error || "";
   if (!dir) issue = "请先添加游戏。";
   else if (!issue) {
@@ -40,7 +49,9 @@ export function PerformanceMonitor({games,dir,onGame,target,onTarget,active,refr
     else if (!previewOnly) {
       if (!exe || !api || !supportsPerformanceMonitor(api)) issue = "当前程序或渲染 API 不支持 F7 性能监控。";
       else if (exe.installIssue) issue = exe.installIssue;
-      else if (details.installedExe && (!sameExecutable(details.installedExe,exe.rel) || details.installedApi && details.installedApi !== api.api))
+      else if (details.protonRequired) issue = "请在 Steam 中用 Proton 启动一次并确认兼容环境。";
+      else if (!platformAllowsRoute(!!details.linux,api.api,"hud")) issue = "此方案不支持 Proton 下的 Vulkan。可以选择游戏支持的 DirectX 模式。";
+      else if (details.installedExe && (!sameExecutable(details.installedExe,exe.rel,exe.path) || details.installedApi && details.installedApi !== api.api))
         issue = "请为当前已部署的游戏程序和渲染 API 配置性能监控。";
     }
   }
@@ -48,12 +59,12 @@ export function PerformanceMonitor({games,dir,onGame,target,onTarget,active,refr
   const bits = exportBits || (exe?.bitness === 32 ? "32" : "64");
   const saveFile = async () => {
     setSaving(true);
-    setFileMessage("");
+    setFileMessage(null);
     try {
       const result = await getBridge().saveMonitorAddon(Number(bits));
-      if (result.ok) setFileMessage(t("已保存 {0} 位 F7 插件。", [bits]));
-      else if (!result.cancelled) setFileMessage(t(result.message || "保存失败"));
-    } catch (error) { setFileMessage(errorText(error)); }
+      if (result.ok) setFileMessage({text:t("已保存 {0} 位 F7 插件。", [bits]),tone:"ok"});
+      else if (!result.cancelled) setFileMessage({text:t(result.message || "保存失败"),tone:"error"});
+    } catch (error) { setFileMessage({text:errorText(error),tone:"error"}); }
     finally { setSaving(false); }
   };
   return <section className="monitor-panel" aria-label={t("F7 性能监控")}>
@@ -67,21 +78,20 @@ export function PerformanceMonitor({games,dir,onGame,target,onTarget,active,refr
           options={exes.map(item=>[item.path,item.rel])} onChange={path=>onTarget({dir,path})}/></label>}
       </div>
       {issue ? <p className="monitor-issue" role="status">{t(issue)} {read?.error && <button onClick={()=>setRetry(v=>v+1)}>{t("重试")}</button>}</p>
-        : exe && <MonitorSettings key={JSON.stringify([dir,exe.path,previewOnly])} exe={exe} dir={dir} run={previewOnly ? undefined : run}/>}
+        : exe && <MonitorSettings key={draftKey} draft={drafts[draftKey] || {}} setDraft={changeDraft} exe={exe} dir={dir} run={previewOnly ? undefined : run}/>}
     </fieldset>
     <details className="monitor-export"><summary><Download size={15} aria-hidden="true"/>{t("导出插件文件")}<ChevronDown size={15} aria-hidden="true"/></summary><div className="monitor-files">
-      <Select label={t("插件位数")} value={bits} options={[["64","64-bit"],["32","32-bit"]]} onChange={value=>{setExportBits(value);setFileMessage("");}} disabled={saving}/>
+      <Select label={t("插件位数")} value={bits} options={[["64","64-bit"],["32","32-bit"]]} onChange={value=>{setExportBits(value);setFileMessage(null);}} disabled={saving}/>
       <button disabled={saving} onClick={()=>void saveFile()}><Download size={15}/>{t("保存 F7 插件文件")}</button>
-      <button onClick={()=>void getBridge().openProject("f7Source").then(ok=>{if (!ok) setFileMessage(t("无法打开项目链接"));}).catch(error=>setFileMessage(errorText(error)))}>
+      <button onClick={()=>void getBridge().openProject("f7Source").then(ok=>{if (!ok) setFileMessage({text:t("无法打开项目链接"),tone:"error"});}).catch(error=>setFileMessage({text:errorText(error),tone:"error"}))}>
         <ExternalLink size={14}/>{t("上游源码")}</button>
-      {fileMessage && <small role="status">{fileMessage}</small>}
+      {fileMessage && <small role={fileMessage.tone === "error" ? "alert" : "status"} data-tone={fileMessage.tone}>{fileMessage.text}</small>}
     </div></details>
   </section>;
 }
 
-function MonitorSettings({exe,dir,run}:{exe:GameExecutable;dir:string;run?:Run}) {
+function MonitorSettings({exe,dir,run,draft,setDraft}:{exe:GameExecutable;dir:string;run?:Run;draft:MonitorDraft;setDraft:(value:MonitorDraft)=>void}) {
   const saved = run ? exe.performanceMonitor : undefined;
-  const [draft,setDraft] = useState<{mode?:number;corner?:number}>({});
   const defaultMode = saved?.mode ?? (saved?.installed ? 0 : 1);
   const defaultCorner = saved?.corner ?? 1;
   const mode = draft.mode ?? defaultMode;
@@ -98,7 +108,7 @@ function MonitorSettings({exe,dir,run}:{exe:GameExecutable;dir:string;run?:Run})
     <div className="monitor-controls">
       <fieldset className="monitor-modes"><legend>{t("监控显示模式")}</legend>
         <div>{["隐藏","精简","详细"].map((label,index)=><label key={label}>
-          <input type="radio" name={`mode-${exe.path}`} checked={mode === index} onChange={()=>setDraft(prev=>({...prev,mode:index}))}/>
+          <input type="radio" name={`mode-${exe.path}`} checked={mode === index} onChange={()=>setDraft({...draft,mode:index === defaultMode ? undefined : index})}/>
           <span>{t(label)}</span>
         </label>)}</div>
       </fieldset>
@@ -111,7 +121,7 @@ function MonitorSettings({exe,dir,run}:{exe:GameExecutable;dir:string;run?:Run})
       <div className="monitor-screen">
         <span className="monitor-screen-center" aria-hidden="true"><Monitor size={18}/>{t(mode === 0 ? "浮窗已隐藏" : "位置预览")}</span>
         {["左上","右上","左下","右下"].map((label,index)=><label key={label}>
-          <input type="radio" aria-label={t(label)} name={`corner-${exe.path}`} checked={corner === index} onChange={()=>setDraft(prev=>({...prev,corner:index}))}/>
+          <input type="radio" aria-label={t(label)} name={`corner-${exe.path}`} checked={corner === index} onChange={()=>setDraft({...draft,corner:index === defaultCorner ? undefined : index})}/>
           <span className="monitor-anchor"><span>{t(label)}</span>
             {mode !== 0 && corner === index && <small aria-hidden="true">FPS · VRAM{mode === 2 && <><br/>1% Low · ms</>}</small>}
           </span>

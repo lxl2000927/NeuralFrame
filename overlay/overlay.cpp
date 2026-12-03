@@ -16,6 +16,7 @@
 // does NOT implement NVIDIA DLSS. The automatic per-build adapter delegates real
 // settings to RenoDX's original UI callback; unsupported masks/models stay off.
 
+#include "panel-frame.hpp"
 #include <imgui.h>
 #include <reshade.hpp>
 #include <array>
@@ -189,7 +190,11 @@ struct surface {
     connection bridge;
     reshade::api::resource texture = {};
     reshade::api::resource_view view = {};
-    uint32_t uploaded = 0;
+    uint32_t uploaded = 0, texture_height = 0;
+    reshade::api::resource staging = {};
+    reshade::api::fence upload_done = {};
+    uint64_t submission = 0;
+    bool synchronous_uploads = false;
     bool dragging = false, focused = false, hovered = false;
     int last_x = -9999, last_y = -9999;
     bool moving = false;
@@ -271,8 +276,65 @@ void release_texture(reshade::api::effect_runtime *runtime, surface &s) {
     runtime->get_command_queue()->flush_immediate_command_list();
     runtime->get_command_queue()->wait_idle();
     auto device = runtime->get_device();
+    if (s.staging.handle) device->destroy_resource(s.staging);
+    if (s.upload_done.handle) device->destroy_fence(s.upload_done);
+    s.staging = {}; s.upload_done = {}; s.submission = 0; s.texture_height = 0;
     if (s.view.handle) device->destroy_resource_view(s.view);
     device->destroy_resource(s.texture); s.texture = {}; s.view = {}; s.uploaded = 0;
+}
+bool create_upload_fence(reshade::api::device *device, reshade::api::fence &fence) {
+#ifdef LAB_OVERLAY_SMOKE
+    if (GetEnvironmentVariableW(L"DLSS_LAB_SMOKE_NO_FENCE", nullptr, 0)) {
+        reshade::log::message(reshade::log::level::info, "LAB_SMOKE_FENCE_UNAVAILABLE");
+        return false;
+    }
+#endif
+    return device->create_fence(0, reshade::api::fence_flags::none, &fence);
+}
+// Submit the replacement pixels on the render queue, after prior draws using
+// this texture. Keep the previous frame visible if the upload buffer is busy.
+bool update_surface(reshade::api::effect_runtime *runtime, surface &s, const reshade::api::subresource_data &data) {
+    using namespace reshade::api;
+    auto device = runtime->get_device();
+    auto queue = runtime->get_command_queue();
+    auto cmd = queue->get_immediate_command_list();
+    const auto shader = resource_usage::shader_resource, dest = resource_usage::copy_dest;
+    if (device->check_capability(device_caps::update_texture_region_command)) {
+        cmd->barrier(s.texture, shader, dest);
+        cmd->update_texture_region(data, s.texture, 0);
+        cmd->barrier(s.texture, dest, shader);
+        return true;
+    }
+    if (device->get_api() == device_api::d3d12 || device->get_api() == device_api::vulkan) {
+        if (!device->check_capability(device_caps::copy_buffer_to_texture)) return false;
+        if (s.submission && device->get_completed_fence_value(s.upload_done) < s.submission) return false;
+        const uint32_t pitch = (panel_width * 4 + 255) & ~255u;
+        const uint64_t size = uint64_t(pitch) * s.texture_height;
+        if (!s.upload_done.handle && !s.synchronous_uploads)
+            s.synchronous_uploads = !create_upload_fence(device, s.upload_done);
+        if (!s.staging.handle && !device->create_resource(resource_desc(size, memory_heap::upload, resource_usage::copy_source),
+                nullptr, resource_usage::copy_source, &s.staging)) return false;
+        void *pixels = nullptr;
+        if (!device->map_buffer_region(s.staging, 0, size, map_access::write_only, &pixels)) return false;
+        for (uint32_t row = 0; row < s.texture_height; ++row)
+            memcpy(static_cast<uint8_t *>(pixels) + row * pitch, static_cast<const uint8_t *>(data.data) + row * data.row_pitch, panel_width * 4);
+        device->unmap_buffer_region(s.staging);
+        cmd->barrier(s.texture, shader, dest);
+        cmd->copy_buffer_to_texture(s.staging, 0, pitch / 4, s.texture_height, s.texture, 0);
+        cmd->barrier(s.texture, dest, shader);
+        queue->flush_immediate_command_list();
+        if (!s.synchronous_uploads && queue->signal(s.upload_done, ++s.submission)) return true;
+        // A Vulkan device may not enable timeline semaphores. Finish the copy
+        // before the next frame reuses staging, including after a failed signal.
+        s.synchronous_uploads = true;
+        s.submission = 0;
+        queue->wait_idle();
+        return true;
+    }
+    // Legacy immediate APIs (D3D9/10/11 and OpenGL) serialize the upload
+    // with preceding draws and manage resource states internally.
+    device->update_texture_region(data, s.texture, 0);
+    return true;
 }
 void destroy(reshade::api::effect_runtime *runtime) {
     auto it = surfaces.find(runtime);
@@ -328,17 +390,26 @@ void draw(reshade::api::effect_runtime *runtime) {
         ImGui::TextWrapped("DLSS 5 Swapper must remain open. Waiting for the shared panel design (one test game at a time)...");
         return;
     }
-    if (s.uploaded != bridge.sequence) {
-        release_texture(runtime, s);
+    const auto upload = next_frame_upload(s.texture.handle != 0, s.texture_height, s.uploaded, bridge.height, bridge.sequence);
+    if (upload != frame_upload::unchanged) {
         using namespace reshade::api;
-        const resource_desc desc(panel_width, bridge.height, 1, 1, format::r8g8b8a8_unorm, 1, memory_heap::default_, resource_usage::shader_resource);
-        subresource_data data = { bridge.pixels.data(), panel_width * 4, panel_width * bridge.height * 4 };
-        auto device = runtime->get_device();
-        if (!device->create_resource(desc, &data, resource_usage::shader_resource, &s.texture) ||
-            !device->create_resource_view(s.texture, resource_usage::shader_resource, resource_view_desc(format::r8g8b8a8_unorm), &s.view)) {
-            release_texture(runtime, s); ImGui::TextUnformatted("The renderer could not create the panel surface."); return;
+        subresource_data pixels = {bridge.pixels.data(), panel_width * 4, panel_width * bridge.height * 4};
+        if (upload == frame_upload::replace_pixels) {
+            if (update_surface(runtime, s, pixels)) s.uploaded = bridge.sequence;
+            if (!s.texture.handle) return;
+        } else {
+            release_texture(runtime, s);
+            const resource_desc desc(panel_width, bridge.height, 1, 1, format::r8g8b8a8_unorm, 1, memory_heap::default_, resource_usage::shader_resource | resource_usage::copy_dest);
+            auto device = runtime->get_device();
+            if (!device->create_resource(desc, &pixels, resource_usage::shader_resource, &s.texture) ||
+                !device->create_resource_view(s.texture, resource_usage::shader_resource, resource_view_desc(format::r8g8b8a8_unorm), &s.view)) {
+                release_texture(runtime, s);
+                ImGui::TextUnformatted("The renderer could not create the panel surface.");
+                return;
+            }
+            s.texture_height = bridge.height;
+            s.uploaded = bridge.sequence;
         }
-        s.uploaded = bridge.sequence;
     }
     const auto origin = vector_call(imgui_function_table_instance()->GetCursorScreenPos);
     if (panel_scale <= 0.f) panel_scale = load_scale(runtime);

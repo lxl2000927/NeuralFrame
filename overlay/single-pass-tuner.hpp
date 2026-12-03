@@ -498,9 +498,6 @@ void persist_tuner_to_disk() {
         reshade::set_config_value(nullptr, "RenoDX.DLSS5", "NRFollowInputRes", "0");
         snprintf(num, sizeof(num), "%.2f", static_cast<float>(g_tuner.work_res) / 100.0f);
         reshade::set_config_value(nullptr, "RenoDX.DLSS5", "NRResolutionScale", static_cast<const char *>(num));
-        const int worksets = g_tuner.work_res <= 68 ? 2 : (g_tuner.work_res <= 80 ? 3 : 6);
-        snprintf(num, sizeof(num), "%d", worksets);
-        reshade::set_config_value(nullptr, "RenoDX.DLSS5", "NRMaxWorksets", static_cast<const char *>(num));
     } else
 #endif
     if (!g_consumer_ini_w.empty()) {
@@ -532,9 +529,6 @@ void persist_tuner_to_disk() {
         ini_set_kv(ini, "RenoDX.DLSS5", "NRFollowInputRes", "0");
         snprintf(num, sizeof(num), "%.2f", static_cast<float>(g_tuner.work_res) / 100.0f);
         ini_set_kv(ini, "RenoDX.DLSS5", "NRResolutionScale", num);
-        const int worksets = g_tuner.work_res <= 68 ? 2 : (g_tuner.work_res <= 80 ? 3 : 6);
-        snprintf(num, sizeof(num), "%d", worksets);
-        ini_set_kv(ini, "RenoDX.DLSS5", "NRMaxWorksets", num);
         write_utf8_atomic_w(g_consumer_ini_w, ini);
         get_file_mtime_w(g_consumer_ini_w, &g_last_ini_mtime);
     }
@@ -554,6 +548,11 @@ void persist_tuner_to_disk() {
         ini_set_kv(cfg, "", "hold_tolerance", "0.05");
         write_utf8_atomic_w(g_feed_cfg_w, cfg);
     }
+}
+
+tuner_save_timer pending_tuner_save;
+void flush_tuner_settings(bool finished) {
+    if (pending_tuner_save.take(GetTickCount64(), finished)) persist_tuner_to_disk();
 }
 
 void apply_tuner_preset(int idx) {
@@ -614,6 +613,7 @@ void apply_tuner_preset(int idx) {
 #ifdef _WIN64
     apply_tuner_to_renodx_memory();
 #endif
+    pending_tuner_save = {};
     persist_tuner_to_disk();
 }
 
@@ -658,6 +658,6 @@ void draw_tuner_settings() {
 #ifdef _WIN64
         apply_tuner_to_renodx_memory();
 #endif
-        persist_tuner_to_disk();
+        pending_tuner_save.changed(GetTickCount64());
     }
 }

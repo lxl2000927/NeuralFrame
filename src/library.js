@@ -9,6 +9,7 @@ const { execFileSync } = require('child_process');
 const standaloneGames = require('./library-standalone');
 const {manifestIdentity, isReporter} = require('./core/steam-identity');
 const pe = require('./core/pe');
+const { pathKey } = require('./core/path-key');
 
 // Entries that are tooling rather than games.
 const NOT_A_GAME = /redistributabl|steamworks common|directx|vcredist|proton|steam linux runtime|soundtrack/i;
@@ -384,32 +385,46 @@ function isXboxGameFolder(dir) {
 const CONFIGS = (dir) => [path.join(dir, 'Content', 'MicrosoftGame.config'),
   path.join(dir, 'MicrosoftGame.config')];
 
-function readConfig(dir, pattern) {
+function xboxProductId(xml) {
+  const clean = xml.replace(/<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>/g, '');
+  const ids = new Set();
+  const stack = [];
+  let valueStart;
+  for (const tag of clean.matchAll(/<(\/?)([\w.:-]+)\b(?:[^>"']|"[^"]*"|'[^']*')*>/g)) {
+    const name = tag[2];
+    if (tag[1]) {
+      if (stack.pop() !== name) return null;
+      if (name === 'StoreId' && stack.length === 1 && stack[0] === 'Game' && valueStart !== undefined) {
+        const id = clean.slice(valueStart,tag.index).trim();
+        if (!/^[a-z0-9]{12}$/i.test(id)) return null;
+        ids.add(id.toLowerCase());
+      }
+    } else if (!tag[0].endsWith('/>')) {
+      if (name === 'StoreId' && stack.length === 1 && stack[0] === 'Game') valueStart = tag.index + tag[0].length;
+      stack.push(name);
+    }
+  }
+  return stack.length === 0 && ids.size === 1 ? [...ids][0] : null;
+}
+
+function xboxMetadata(dir) {
+  let displayName, identity, productId;
   for (const config of CONFIGS(dir)) {
     let text;
     try { text = fs.readFileSync(config, 'utf8'); } catch { continue; }
-    const found = (text.match(pattern) || [])[1];
-    if (found) return found.trim();
+    displayName ||= text.match(/DefaultDisplayName\s*=\s*"([^"]+)"/i)?.[1].trim();
+    identity ||= text.match(/<Identity\b[^>]*\bName\s*=\s*"([^"]+)"/i)?.[1].trim();
+    productId ||= xboxProductId(text);
   }
-  return null;
-}
-
-function xboxDisplayName(dir) {
-  const name = readConfig(dir, /DefaultDisplayName\s*=\s*"([^"]+)"/i);
-  return name && !/^ms-resource:/i.test(name) ? name : null;
+  const folder = path.basename(dir);
+  return {name:displayName && !/^ms-resource:/i.test(displayName) ? displayName : null,
+    identity:(identity || (PACKAGE_FOLDER.test(folder) ? folder.split('_')[0] : '')).toLowerCase(), productId};
 }
 
 const PACKAGE_FOLDER = /^[^_]+_\d[\d.]*_[^_]*__[^_]+$/;
 function nameFromPackage(folder) {
   const identity = folder.split('_')[0].split('.').pop() || folder;
   return identity.replace(/([a-z0-9])([A-Z])/g, '$1 $2').trim();
-}
-
-function xboxIdentity(dir) {
-  const identity = readConfig(dir, /<Identity\b[^>]*\bName\s*=\s*"([^"]+)"/i);
-  if (identity) return identity;
-  const folder = path.basename(dir);
-  return PACKAGE_FOLDER.test(folder) ? folder.split('_')[0] : null;
 }
 
 function xboxPackageRoots() {
@@ -440,17 +455,19 @@ function xbox(options = {}) {
   const add = (dir, id) => {
     const resolved = path.resolve(dir);
     const key = resolved.toLowerCase();
-    const identity = (xboxIdentity(resolved) || '').toLowerCase();
+    const {identity, productId, name:displayName} = xboxMetadata(resolved);
     const already = found.get(key) || (identity ? byIdentity.get(identity) : null);
     if (already) {
       if (id && !already.id) already.id = id;
+      if (!already.storeId) already.storeId = identity || id || null;
+      if (productId && !already.productId) already.productId = productId;
       return;
     }
     const folderName = path.basename(resolved);
-    const name = xboxDisplayName(resolved) ||
+    const name = displayName ||
       (PACKAGE_FOLDER.test(folderName) ? nameFromPackage(folderName) : folderName);
     if (NOT_A_GAME.test(name)) return;
-    const game = { launcher: 'Xbox', id: id || null, name, dir: resolved, poster: null };
+    const game = { launcher: 'Xbox', id: id || null, storeId: identity || id || null, ...(productId && {productId}), name, dir: resolved, poster: null };
     found.set(key, game);
     if (identity) byIdentity.set(identity, game);
   };
@@ -503,7 +520,7 @@ function dedupe(games) {
   const seen = new Map();
   for (const entry of games) {
     const g = canonicalGame(entry);
-    const key = path.resolve(g.dir).toLowerCase();
+    const key = pathKey(g.dir);
     const existing = seen.get(key);
     // A launcher entry carries a real name and art, so it wins over a folder.
     const dlc = game => /\bdlc\b|phantom liberty/i.test(game.name || '');
@@ -530,14 +547,10 @@ function canonicalGame(game) {
   return game;
 }
 
-function normalized(file) {
-  return path.resolve(file).replace(/[\\/]+$/, '').toLowerCase();
-}
-
 function isInside(file, root) {
-  const candidate = normalized(file);
-  const parent = normalized(root);
-  return candidate === parent || candidate.startsWith(parent + path.sep.toLowerCase());
+  const candidate = pathKey(file);
+  const parent = pathKey(root);
+  return candidate === parent || candidate.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
 }
 
 function filterExcluded(games, excludedRoots = []) {

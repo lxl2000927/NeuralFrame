@@ -33,6 +33,28 @@ function originalPath(gameDir, manifest, rel) {
 }
 
 const relKey = (rel) => path.normalize(String(rel)).toLowerCase();
+const nrConsumer = /^(?:renodx-dlss5?\.addon64|dlss5-feed\.addon(?:32|64))$/i;
+
+function checkNeuralConsumer(gameDir, manifest, rel, replacement, legacy = false) {
+  const name = path.basename(rel).toLowerCase();
+  if (!nrConsumer.test(name)) return;
+  const expected = manifest.neuralConsumers?.[relKey(rel)];
+  if (!expected && !legacy) return;
+  const target = journal.safePath(gameDir,rel);
+  if (!fs.existsSync(target)) return;
+  const {digest} = require('./runtime-components');
+  const current = digest(target);
+  if (expected === current) return;
+  const original = replacement && originalPath(gameDir,manifest,replacement.rel);
+  if (original && fs.existsSync(original) && digest(original) === current) return;
+  if (!expected) {
+    const revision = manifest.componentHistory?.findLast(item => item.files?.some(file => relKey(file.rel) === relKey(rel)));
+    const installed = revision?.files.find(file => relKey(file.rel) === relKey(rel))?.after;
+    if (installed ? installed === current : require('./runtime-catalog.json').packs.some(pack =>
+      pack.files.some(file => path.basename(file.path).toLowerCase() === name && file.sha256 === current))) return;
+  }
+  throw new Error('神经渲染插件已被其他工具更改：' + rel);
+}
 
 // An active manifest describes the machine state from before the first swap,
 // not merely the most recent click on Install. Reusing it is what makes a
@@ -48,6 +70,7 @@ function beginManifest(gameDir, exePath, api, {requireSameExe = false} = {}) {
       throw fail('errBackupInvalid');
     }
     if (!previous || previous.version !== 1) throw fail('errBackupInvalid');
+    if (Array.isArray(previous.added)) previous = require('./neural-file-ownership').migrateOff(previous);
     if (previous.restorePhase) throw fail('errBackendRecovery');
     if (requireSameExe && previous.game?.exe && path.relative(path.resolve(gameDir, previous.game.exe), exePath) !== '') {
       throw new Error('请先在安装方式中切换到所选游戏程序，再修改图形参数。');
@@ -241,7 +264,13 @@ async function trackBeforeWrite(manifest, gameDir, target, meta = {}) {
   if (fs.existsSync(target)) {
     if (!wasAdded(manifest, rel)) {
       const backupPath = originalPath(gameDir, manifest, rel);
-      await saveOriginal(gameDir, target, backupPath);
+      // Older NR Off receipts can leave the former original in this slot.
+      // A newly claimed game model must back up the bytes it is replacing now.
+      if (path.basename(rel).toLowerCase() === 'nvngx_dlssnr.dll' && fs.existsSync(backupPath) &&
+          !manifest.replaced.some(row => relKey(row.rel) === relKey(rel))) {
+        await journal.capture(gameDir,backupPath);
+        await copyOver(target,backupPath);
+      } else await saveOriginal(gameDir, target, backupPath);
       rememberReplacement(manifest, {
         rel,
         oldVersion: meta.oldVersion === undefined ? pe.getFileVersion(target) : meta.oldVersion,
@@ -285,7 +314,7 @@ async function copyTracked(manifest, gameDir, src, dest, meta = {}) {
   // Component rollback has already verified the saved and installed hashes.
   // A historical snapshot can contain the user's original mislabeled DLL.
   if (meta.kind !== 'component-rollback') {
-    src = require('./component-deploy').resolveSource(gameDir, src, dest);
+    if (!meta.fixedSource) src = require('./component-deploy').resolveSource(gameDir, src, dest);
     checkRuntimeRole(gameDir, dest, src);
   }
   if (meta.runtimeBitness && (pe.getBitness(src, {dllOnly:true}) !== meta.runtimeBitness ||
@@ -294,6 +323,9 @@ async function copyTracked(manifest, gameDir, src, dest, meta = {}) {
   }
   if (meta.newVersion) meta = { ...meta, newVersion: pe.getFileVersion(src) };
   const rel = await trackBeforeWrite(manifest, gameDir, dest, meta);
+  if (nrConsumer.test(path.basename(dest))) {
+    (manifest.neuralConsumers ||= {})[relKey(rel)] = require('./runtime-components').digest(src);
+  }
   await saveActiveManifest(gameDir, manifest);
   await copyOver(src, dest);
   return rel;
@@ -467,7 +499,7 @@ async function installReShadeAt(options) {
     if (gameInstance) await backupReShadeConfig(gameDir, exeDir, manifest);
     await copyTracked(manifest, gameDir, bundled, hookPath, { kind: 'reshade' });
     if (gameInstance) {
-      manifest.reshade.installedByUs = !existed;
+      manifest.reshade.installedByUs = !existed || wasAdded(manifest, path.relative(gameDir, hookPath));
       manifest.reshade.file = hook;
     }
     await saveActiveManifest(gameDir, manifest);
@@ -631,7 +663,8 @@ async function applyFeeder(config, log) {
       log('added', { rel, version: pe.getFileVersion(winmmSrc) });
       preloaderInstalled = true;
       if (process.platform === 'win32' || registryRunner) {
-        legacyRegistration = await legacyRegistry.prepare(gameDir, exeDir, manifest.legacyRegistry, registryRunner);
+        legacyRegistration = await legacyRegistry.prepare(gameDir, exeDir, manifest.legacyRegistry, registryRunner,
+          config.userDataDir, manifest);
         if (legacyRegistration.info) manifest.legacyRegistry = legacyRegistration.info;
       }
       const configPath = path.join(exeDir, legacyCompat.CONFIG);
@@ -792,6 +825,12 @@ async function applyFeeder(config, log) {
     // The same rule as the native route: a newer DLSS already beside the game
     // stays where it is (#329).
     if (kind === 'runtime' && fs.existsSync(dest)) {
+      if (path.basename(dest).toLowerCase() === 'nvngx_dlssnr.dll' && path.relative(src,dest) === '') {
+        const rel = path.relative(gameDir,dest);
+        const owned = manifest.added.includes(rel) || manifest.replaced.some(row=>row.rel===rel);
+        require('./preview-fs').filePurpose(dest,owned ? 'required' : 'reuse');
+        continue;
+      }
       const current = pe.getFileVersion(dest), ours = pe.getFileVersion(src);
       if (current && ours && compareVersions(current, ours) > 0) {
         log('skipNewerVersion', { rel: path.relative(gameDir, dest), version: current, ours });
@@ -867,7 +906,11 @@ async function enableAddonInIni(exeDir, addonName, log, gameDir, manifest, paylo
     log('addonEnabledInIni');
   }
   if (/^renodx-dlss5\.addon64$/i.test(addonName)) {
-    const isDesktopProfile = manifest && (manifest.hardwareProfile === 'rtx40_desktop' || manifest.hardwareProfile === 'rtx50_desktop');
+    const isDesktopProfile = manifest && (
+      manifest.neuralRendering?.resourceTier === 'full' ||
+      manifest.hardwareProfile === 'rtx40_desktop' ||
+      manifest.hardwareProfile === 'rtx50_desktop'
+    );
     if (!isDesktopProfile) {
       for (const sec of ['RenoDX DLSS', 'RenoDX.DLSS5']) {
         const nrPasses = feederConfig.getIni(text, sec, 'NRPasses');
@@ -944,6 +987,49 @@ async function retireOldShaderCompiler(manifest, gameDir, exeDir, log, readVersi
   await fs.promises.unlink(stale.file);
   log('oldShaderCompiler', { rel, version: stale.version });
   return true;
+}
+
+const streamlinePlugin = /^sl\.[a-z_]+\.dll$/i;
+
+async function installMultipassStreamline(gameDir, exeDir, bitness, scan, payload, manifest, log) {
+  const own = (scan.streamlineFiles || []).some(file => /^sl\.interposer\.dll$/i.test(file.name) && file.bitness === bitness);
+  if (own) { log('streamlineKept'); return; }
+  for (const item of payload.filter(file => streamlinePlugin.test(file.name))) {
+    const dest = path.join(exeDir, item.name);
+    if (fs.existsSync(dest) || pe.getBitness(item.path) !== bitness) continue;
+    const rel = await copyTracked(manifest, gameDir, item.path, dest, {kind:'streamline',newVersion:item.version});
+    (manifest.renodxStreamline ||= {})[rel] = require('./runtime-components').digest(dest);
+    log('added', {rel, version:item.version});
+  }
+}
+
+async function releaseMultipassStreamline(gameDir, exeDir, manifest, log) {
+  // Old manifests only listed paths. For these, require a matching shipped
+  // fingerprint in addition to the route, executable directory and added entry.
+  const known = require('./runtime-catalog.json').packs.filter(p => ['sl-baseline','sl-modern'].includes(p.id))
+    .flatMap(p => p.files);
+  for (const rel of [...manifest.added]) {
+    const name = path.basename(rel);
+    if (!streamlinePlugin.test(name) || path.relative(exeDir,path.dirname(path.resolve(gameDir,rel))) !== '') continue;
+    const expected = manifest.renodxStreamline?.[rel];
+    const legacy = known.filter(f => path.basename(f.path).toLowerCase() === name.toLowerCase());
+    if (!expected && !legacy.length) continue;
+    if (manifest.replaced.some(item => relKey(item.rel) === relKey(rel))) continue;
+    const dest = journal.safePath(gameDir,rel);
+    if (fs.existsSync(dest)) {
+      const actual = require('./runtime-components').digest(dest);
+      if (expected ? actual === expected : legacy.some(f => f.sha256 === actual)) {
+        await journal.capture(gameDir,dest);
+        await replaceFile.makeWritable(dest);
+        await fs.promises.unlink(dest);
+        log('neuralModelDisabled',{rel});
+      }
+    }
+    // A game or another tool may have taken over the path since installation.
+    // Full restore must not delete that replacement later.
+    manifest.added = manifest.added.filter(item => relKey(item) !== relKey(rel));
+  }
+  delete manifest.renodxStreamline;
 }
 
 async function applySwap(config, onLog) {
@@ -1049,18 +1135,7 @@ async function applySwap(config, onLog) {
   //     carried the files; this route never copied them. A game's own
   //     Streamline is its SDK integration and is never touched or overwritten.
   if (multipass) {
-    const own = (scan.streamlineFiles || []).some((file) => /^sl\.interposer\.dll$/i.test(file.name) && file.bitness === bitness);
-    if (own) {
-      log('streamlineKept');
-    } else {
-      for (const item of source.payload.filter((file) => /^sl\.[a-z_]+\.dll$/i.test(file.name))) {
-        if (pe.getBitness(item.path) !== bitness) continue;
-        const dest = path.join(exeDir, item.name);
-        if (fs.existsSync(dest)) continue;
-        const rel = await copyTracked(manifest, gameDir, item.path, dest, { kind: 'streamline', newVersion: item.version });
-        log('added', { rel, version: item.version });
-      }
-    }
+    await installMultipassStreamline(gameDir,exeDir,bitness,scan,source.payload,manifest,log);
   }
 
   // 3) The RenoDX add-on itself - and no other beside it.
@@ -1203,29 +1278,44 @@ async function applySwap(config, onLog) {
   return manifest;
 }
 
-async function restoreFiles(gameDir, manifest, onLog, { archived = false, skipLegacyRegistry = false, registryRunner } = {}) {
+async function restoreFiles(gameDir, manifest, onLog, { archived = false, skipLegacyRegistry = false, registryRunner, userDataDir } = {}) {
   const log = (code, params) => onLog && onLog({ code, params: params || {} });
   if (manifest.version !== 1 || !Array.isArray(manifest.replaced) || !Array.isArray(manifest.added)) throw fail('errBackupInvalid');
   manifest = require('./wuthering-waves').restoreManifest(gameDir, manifest, archived, true, onLog);
+  const neuralOwnership = require('./neural-file-ownership');
+  manifest = neuralOwnership.migrateOff(manifest);
+  neuralOwnership.assertSrFiles(gameDir,manifest);
   require('./encore').assertOwnedFiles(gameDir, manifest);
+  require('./mfg-files').assertOwnedFiles(gameDir, manifest);
+  require('./optiscaler').assertOwnedFiles(gameDir, manifest);
+  manifest = require('./optiscaler').preserveTunedConfig(gameDir, manifest);
   require('./optional-graphics').checkOwned(gameDir, manifest);
   // Validate every path and backup before restoring the first file.
+  const originals = new Map();
   for (const item of manifest.replaced) {
+    originals.set(relKey(item.rel),item);
     journal.safePath(gameDir, item.rel);
+    checkNeuralConsumer(gameDir,manifest,item.rel,item);
+    await neuralOwnership.checkModel(gameDir,manifest,item.rel,item);
     if (!fs.existsSync(originalPath(gameDir, manifest, item.rel))) {
       throw Object.assign(fail('errBackupInvalid'), { message: 'Missing original backup: ' + item.rel });
     }
   }
-  for (const rel of [...manifest.added, ...(manifest.addedDirs || [])]) journal.safePath(gameDir, rel);
+  for (const rel of manifest.added) {
+    journal.safePath(gameDir,rel);
+    checkNeuralConsumer(gameDir,manifest,rel,originals.get(relKey(rel)));
+    await neuralOwnership.checkModel(gameDir,manifest,rel,originals.get(relKey(rel)));
+  }
+  for (const dir of manifest.addedDirs || []) journal.safePath(gameDir,dir);
   journal.safePath(gameDir, manifest.game.exe);
   // Legacy ASI receipts use the active universal JSON to identify an owned INI
   // field. Read it before restoring any of the originals.
   require('./optiscaler-shared-config').recoverLegacyConfig(gameDir, manifest);
-  legacyRegistry.checkOwned(manifest.legacyRegistry, gameDir);
+  legacyRegistry.checkOwned(manifest.legacyRegistry, gameDir, userDataDir, manifest);
   if (!archived) await require('./anr').removeGeneratedLoader(gameDir, manifest);
   if (!skipLegacyRegistry && manifest.legacyRegistry) {
     const info = manifest.legacyRegistry;
-    const detach = () => legacyRegistry.detach(info, gameDir, registryRunner);
+    const detach = () => legacyRegistry.detach(info, gameDir, registryRunner, userDataDir, manifest);
     if (!journal.deferExternal(gameDir, 'legacy-registry', detach)) await detach();
   }
   for (const item of manifest.replaced) {
@@ -1239,7 +1329,6 @@ async function restoreFiles(gameDir, manifest, onLog, { archived = false, skipLe
     }
   }
   // Older manifests can mark the same file both ways. Its saved original wins.
-  const originals = new Set(manifest.replaced.map(item => relKey(item.rel)));
   for (const rel of manifest.added) {
     if (originals.has(relKey(rel))) continue;
     if (await require('./optional-graphics').restoreSharedConfig(gameDir, manifest, rel)) continue;
@@ -1285,10 +1374,10 @@ async function restoreFiles(gameDir, manifest, onLog, { archived = false, skipLe
 // manifests never went anywhere. The newest one that still describes files
 // present in the game is offered instead, and restoring from it is the same
 // operation with the same backups: nothing is guessed at.
-function retiredManifests(gameDir) {
+function retiredManifests(gameDir, onReadError) {
   const root = backupRoot(gameDir);
   let names = [];
-  try { names = fs.readdirSync(root); } catch { return []; }
+  try { names = fs.readdirSync(root); } catch (error) { onReadError?.(error); return []; }
   return names
     .filter((name) => /^manifest\.json\.done(?:-\d+)?$/.test(name))
     .map((name) => {
@@ -1298,7 +1387,7 @@ function retiredManifests(gameDir) {
         const stat = fs.lstatSync(journal.safePath(gameDir, path.relative(gameDir, full)));
         if (!stat.isFile()) return null;
         at = stat.mtimeMs;
-      } catch { return null; }
+      } catch (error) { onReadError?.(error); return null; }
       return { name, path: full, at };
     })
     .filter(Boolean)
@@ -1309,9 +1398,9 @@ function retiredManifests(gameDir) {
 function fileVersionKey(version) {
   return String(version || '').replace(/(?:\.0)+$/, '');
 }
-function stillInstalled(gameDir, manifest) {
+function stillInstalled(gameDir, manifest, onReadError) {
   for (const rel of manifest.added || []) {
-    try { if (fs.statSync(journal.safePath(gameDir, rel)).isFile()) return true; } catch {}
+    try { if (fs.statSync(journal.safePath(gameDir, rel)).isFile()) return true; } catch (error) { onReadError?.(error); }
   }
   for (const item of manifest.replaced || []) {
     try {
@@ -1321,23 +1410,25 @@ function stillInstalled(gameDir, manifest) {
       if (fileVersionKey(pe.getFileVersion(target)) !== installed) continue;
       const backup = originalPath(gameDir, manifest, item.rel);
       if (fs.existsSync(backup) && fileVersionKey(pe.getFileVersion(backup)) !== installed) return true;
-    } catch {}
+    } catch (error) { onReadError?.(error); }
   }
   return false;
 }
-function recoverableManifest(gameDir) {
-  for (const entry of retiredManifests(gameDir)) {
+function recoverableManifest(gameDir, onReadError) {
+  for (const entry of retiredManifests(gameDir, onReadError)) {
     let manifest = null;
-    try { manifest = JSON.parse(fs.readFileSync(entry.path, 'utf8')); } catch { continue; }
+    try { manifest = JSON.parse(fs.readFileSync(entry.path, 'utf8')); } catch (error) { onReadError?.(error); continue; }
     if (!manifest || manifest.version !== 1 || !Array.isArray(manifest.added) || !Array.isArray(manifest.replaced)) continue;
     try { journal.safePath(gameDir, manifest.game?.exe); } catch { continue; }
     manifest = require('./wuthering-waves').restoreManifest(gameDir, manifest, true);
-    if (stillInstalled(gameDir, manifest)) return { ...entry, manifest };
+    manifest = require('./neural-file-ownership').migrateOff(manifest);
+    const evidence = require('./optiscaler').preserveTunedConfig(gameDir, manifest, {checkingArchive:true});
+    if (stillInstalled(gameDir, evidence, onReadError)) return { ...entry, manifest };
   }
   return null;
 }
 
-async function restore(gameDir, onLog, onRestored, { beforeFiles, vulkanLayerTarget, registryRunner, milesDriver } = {}) {
+async function restore(gameDir, onLog, onRestored, { beforeFiles, finishRestore, vulkanLayerTarget, registryRunner, milesDriver, userDataDir } = {}) {
   const log = (code, params) => onLog && onLog({ code, params: params || {} });
   const manifestPath = journal.safePath(gameDir, path.join(BACKUP_DIR, MANIFEST));
   let manifest = null;
@@ -1356,13 +1447,15 @@ async function restore(gameDir, onLog, onRestored, { beforeFiles, vulkanLayerTar
     log('restoreRecovered', { date: manifest.date, route: manifest.route || null });
   }
   const detachOwnedLayer = vulkanLayer.checkOwnedTarget(manifest.vulkanLayer, vulkanLayerTarget);
-  const detachOwnedRegistry = legacyRegistry.checkOwned(manifest.legacyRegistry, gameDir);
+  const detachOwnedRegistry = legacyRegistry.checkOwned(manifest.legacyRegistry, gameDir, userDataDir, manifest);
   const detachDelta = manifest.route === 'sm86-delta' && manifest.graphicsRoute?.deltaCache?.owned;
   const detachMiles = manifest.graphicsRoute?.milesProfile || require('./miles-profile').owns(gameDir,milesDriver?.base);
   const needsDetach = detachOwnedLayer || detachOwnedRegistry || detachDelta || detachMiles;
   const awaitingDetach = !archived && needsDetach && ['detach-vulkan', 'detach-external'].includes(manifest.restorePhase);
   delete manifest.restorePhase;
   async function retireManifest() {
+    const retired = require('./optiscaler').preserveTunedConfig(gameDir, manifest);
+    if (retired !== manifest) await saveActiveManifest(gameDir, retired);
     let serial = Date.now();
     let archive;
     do { archive = path.join(backupRoot(gameDir), `${MANIFEST}.done-${serial++}`); } while (fs.existsSync(archive));
@@ -1372,25 +1465,29 @@ async function restore(gameDir, onLog, onRestored, { beforeFiles, vulkanLayerTar
   if (!awaitingDetach) {
     await journal.transaction(gameDir, async () => {
       if (beforeFiles) await beforeFiles();
-      await restoreFiles(gameDir, manifest, onLog, { archived, skipLegacyRegistry: true });
+      await restoreFiles(gameDir, manifest, onLog, { archived, skipLegacyRegistry: true, userDataDir });
       if (needsDetach) {
         // The registry and shared layer are outside the game transaction. Keep
         // a live, retryable record after committing the local restore.
         await saveActiveManifest(gameDir, { ...manifest, restorePhase: detachOwnedRegistry || detachDelta || detachMiles ? 'detach-external' : 'detach-vulkan' });
-      } else if (!archived) await retireManifest();
+      } else {
+        if (!archived) await retireManifest();
+        await finishRestore?.();
+      }
     });
   }
   if (detachOwnedLayer) {
-    const removed = await vulkanLayer.detach(detachOwnedLayer, gameDir);
+    const removed = await vulkanLayer.detach(detachOwnedLayer, gameDir, registryRunner);
     log(removed ? 'vulkanLayerRemoved' : 'vulkanLayerKept');
   } else if (manifest.vulkanLayer) log('vulkanLayerKept');
   if (detachDelta) await require('./delta-cache').detach(gameDir, manifest);
   if (detachMiles) await require('./miles-profile').detach(gameDir,milesDriver);
-  if (detachOwnedRegistry) await legacyRegistry.detach(detachOwnedRegistry, gameDir, registryRunner);
+  if (detachOwnedRegistry) await legacyRegistry.detach(detachOwnedRegistry, gameDir, registryRunner, userDataDir, manifest);
   if (needsDetach) {
     await journal.transaction(gameDir, async () => {
       await saveActiveManifest(gameDir, manifest);
       await retireManifest();
+      await finishRestore?.();
     });
   }
   log('restoreDone', { date: manifest.date, route: manifest.route, game: manifest.game,
@@ -1419,4 +1516,4 @@ async function makeReShadeConfigWritable(exeDir) {
   return cleared;
 }
 
-module.exports = { hookForApi, selectSafeReShadeHook, makeReShadeConfigWritable, applySwap, restore, restoreFiles, recoverableManifest, retireVulkanDxgi, retireOldShaderCompiler, setAsideRivalConsumers, canWrite, backupRoot, compareVersions, beginManifest, originalPath, copyTracked, writeTracked, saveActiveManifest, enableAddonInIni, trackBeforeWrite };
+module.exports = { hookForApi, selectSafeReShadeHook, makeReShadeConfigWritable, applySwap, restore, restoreFiles, recoverableManifest, retireVulkanDxgi, retireOldShaderCompiler, setAsideRivalConsumers, installMultipassStreamline, releaseMultipassStreamline, checkNeuralConsumer, canWrite, backupRoot, compareVersions, beginManifest, originalPath, copyTracked, writeTracked, saveActiveManifest, enableAddonInIni, trackBeforeWrite };

@@ -66,3 +66,18 @@ test('inspecting another executable does not attach the installed Encore backend
   assert.notEqual(status.mfg.currentConfig.backend,'encore');
   assert.doesNotMatch(status.neural.overallBadge,/Encore 配置已读取/);
 });
+test('a legacy install with different module stacks reports both receipts for its own executable',async t=>{
+  const f=fixture(t);
+  f.manifest.neuralRendering={mode:'legacy',runtimeStack:'oct2026-310.9.16',updatedAt:'2026-11-01'};
+  f.manifest.mfg={mode:'x3',runtimeStack:'baseline-310.9.1',updatedAt:'2026-11-02'};
+  const file=path.join(f.dir,'_DLSS5_Backup','manifest.json');
+  fs.writeFileSync(file,JSON.stringify(f.manifest));
+  const primary=await f.inspect();
+  assert.deepEqual(primary.configuredRuntimeStacks,{neural:'oct2026-310.9.16',mfg:'baseline-310.9.1'});
+  assert.equal(primary.configuredRuntimeStack,'baseline-310.9.1');
+  f.manifest.mfg.mode='off';
+  fs.writeFileSync(file,JSON.stringify(f.manifest));
+  assert.equal((await f.inspect()).configuredRuntimeStack,'oct2026-310.9.16');
+  const other=writePe(path.join(f.dir,'Other/Game.exe'),{text:'D3D12CreateDevice',size:131072});
+  assert.deepEqual((await f.inspect({scanResult:await scanGame(f.dir,other)})).configuredRuntimeStacks,{});
+});

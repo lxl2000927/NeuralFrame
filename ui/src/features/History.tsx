@@ -1,6 +1,7 @@
 import { t, dateTime } from "../i18n";
 import { useEffect, useRef, useState } from "react";
 import {
+  ArrowRight,
   Copy,
   FolderOpen,
   Trash2,
@@ -11,8 +12,8 @@ import {
 import { getBridge } from "../bridge";
 import { useWindowReturn } from "../useWindowReturn";
 import { Empty, Loading, Select } from "../components";
-import { errorText, frameRouteLabels, profiles } from "../domain";
-import type { HistoryRow } from "../types";
+import { errorText, frameRouteLabels, gamePathKey, profiles, resourcePresets } from "../domain";
+import type { Game, HistoryRow, MessageFn } from "../types";
 
 const actionNames: Record<string, string> = {
   install: "安装 / 更新",
@@ -40,12 +41,13 @@ const routeNames: Record<string, string> = {
   sm86:"Dlssg_for_sm86", "sm86-delta":"Dlssg_for_sm86 R3 · 三角洲 / 迈尔斯", hud:"F7 性能监控",
 };
 const configurationNames: Record<string, string> = {
+  resourcePreset: "渲染资源开销",
   hardwareProfile: "硬件档位",
-  neuralMode: "神经渲染模式",
+  neuralMode: "神经渲染",
   neuralModelId: "神经渲染模型",
   mfgMode: "补帧倍率",
-  neuralRuntimeStack: "神经渲染配套运行库",
-  mfgRuntimeStack: "补帧配套运行库",
+  neuralRuntimeStack: "神经渲染底层运行库",
+  mfgRuntimeStack: "补帧底层运行库",
   qualityGuardMode: "帧生成输入源策略",
 };
 function configurationValue(key: string, value: string | null) {
@@ -54,6 +56,8 @@ function configurationValue(key: string, value: string | null) {
     if (value === "2") return t("HDR UI 保护 · QualityGuardMode 2");
     if (value === "0") return t("原生输入 · QualityGuardMode 0");
   }
+  if (key === "resourcePreset")
+    return t(resourcePresets.find(([id]) => id === value)?.[1] || value);
   if (key === "hardwareProfile")
     return t(profiles.find(([id]) => id === value)?.[1] || value);
   if (key === "mfgMode")
@@ -63,8 +67,8 @@ function configurationValue(key: string, value: string | null) {
       (
         {
           off: "关闭",
-          legacy: "旧版模型",
-          latest_compatible: "兼容模型",
+          legacy: "启用（旧版模型）",
+          latest_compatible: "启用",
         } as Record<string, string>
       )[value] || value,
     );
@@ -73,11 +77,15 @@ function configurationValue(key: string, value: string | null) {
 export function History({
   message,
   ask,
+  games,
+  onOpenGame,
   active = true,
   refreshToken = 0,
 }: {
-  message: (s: string) => void;
+  message: MessageFn;
   ask: (title: string, body: string, confirm?: string) => Promise<boolean>;
+  games?: Game[];
+  onOpenGame?: (dir: string) => void;
   active?: boolean;
   refreshToken?: number;
 }) {
@@ -115,8 +123,11 @@ export function History({
       row.dir, row.exe, [t(routeNames[row.route || ""] || row.route), row.api].filter(Boolean).join(" · "),
       changeSummary(row),
     ].filter(Boolean).join("\n")).join("\n\n");
-    try { message(t(await getBridge().copyText(text) ? "历史记录已复制" : "复制失败")); }
-    catch (e) { message(errorText(e)); }
+    try {
+      const ok = await getBridge().copyText(text);
+      message(t(ok ? "历史记录已复制" : "复制失败"), ok ? "ok" : "error");
+    }
+    catch (e) { message(errorText(e), "error"); }
   };
   const filtered = rows?.filter(
     (r) =>
@@ -156,7 +167,7 @@ export function History({
                   if (!r.ok) throw Error(r.message || t("清除失败"));
                   await load();
                 } catch (e) {
-                  message(errorText(e));
+                  message(errorText(e), "error");
                 }
               })();
             }}
@@ -291,14 +302,26 @@ export function History({
                   </p>
                 )}
                 <div className="inline-actions">
+                  {(() => {
+                    const matched = games?.find(g => gamePathKey(g.dir) === gamePathKey(r.dir));
+                    return matched && onOpenGame ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenGame(matched.dir)}
+                      >
+                        <ArrowRight size={16} />
+                        {t("前往游戏配置")}
+                      </button>
+                    ) : null;
+                  })()}
                   <button
                     onClick={() => {
                       void getBridge()
                         .open(r.dir)
                         .then((error) => {
-                          if (error) message(String(error));
+                          if (error) message(String(error), "error");
                         })
-                        .catch((e) => message(errorText(e)));
+                        .catch((e) => message(errorText(e), "error"));
                     }}
                   >
                     <FolderOpen size={16} />
@@ -308,8 +331,8 @@ export function History({
                     onClick={() => {
                       void getBridge()
                         .copyText(JSON.stringify(r, null, 2))
-                        .then(ok => message(t(ok ? "记录已复制。" : "复制失败")))
-                        .catch((e) => message(errorText(e)));
+                        .then(ok => message(t(ok ? "记录已复制。" : "复制失败"), ok ? "ok" : "error"))
+                        .catch((e) => message(errorText(e), "error"));
                     }}
                   >
                     <Copy size={16} />

@@ -2,7 +2,7 @@ import { useId } from "react";
 import { t } from "./i18n";
 import { ImagePlus, FolderOpen, EyeOff } from "lucide-react";
 import { Artwork } from "./components";
-import type { Game } from "./types";
+import type { Game, MessageFn } from "./types";
 import { getBridge } from "./bridge";
 import { errorText } from "./domain";
 
@@ -16,7 +16,7 @@ export async function showGameMenu(
   position: GameMenuPosition,
   busy: boolean,
   action: (game: Game, action: CardAction) => void,
-  message: (s: string) => void,
+  message: MessageFn,
 ) {
   try {
     const choice = await getBridge().gameMenu(game.dir, {
@@ -48,7 +48,7 @@ export async function showGameMenu(
     )
       action(game, choice);
   } catch (e) {
-    message(errorText(e));
+    message(errorText(e), "error");
   }
 }
 export function gameMenuEvents(game: Game, openMenu: GameMenuHandler) {
@@ -69,12 +69,14 @@ export function gameMenuEvents(game: Game, openMenu: GameMenuHandler) {
 export function GameCard({
   game,
   busy,
+  scanning,
   onSelect,
   onAction,
   openMenu,
 }: {
   game: Game;
   busy: boolean;
+  scanning: boolean;
   onSelect: (dir: string) => void;
   onAction: (game: Game, action: CardAction) => void;
   openMenu: GameMenuHandler;
@@ -103,27 +105,27 @@ export function GameCard({
         >
           <span className="card-cover">
             <Artwork game={game} layout="cover" />
-            <span className="card-status" id={statusId}>
-              {scan?.ok ? (
-                <>
-                  <span
-                    data-present={hasDlss || undefined}
-                    title={scan.dlss ? `DLSS ${scan.dlss}` : undefined}
-                  >
-                    {scan.dlss || t(hasDlss ? "有 DLSS" : "无 DLSS")}
-                  </span>
-                  <span data-present={hasAddon || undefined}>
-                    {scan.optiscaler ? "OptiScaler" : t(hasAddon ? "插件" : "无插件")}
-                  </span>
-                </>
-              ) : (
-                <span>
-                  {t(!scan ? "待扫描" : scan.reason === "error" ? "扫描失败" : "未检测")}
-                </span>
-              )}
-            </span>
           </span>
           <strong className="card-title">{game.name}</strong>
+          <span className="card-status" id={statusId}>
+            {scan?.ok ? (
+              <>
+                <span
+                  data-present={hasDlss || undefined}
+                  title={scan.dlss ? `DLSS ${scan.dlss}` : undefined}
+                >
+                  {scan.dlss || t(hasDlss ? "有 DLSS" : "无 DLSS")}
+                </span>
+                <span data-present={hasAddon || undefined}>
+                  {scan.optiscaler ? "OptiScaler" : t(hasAddon ? "插件" : "无插件")}
+                </span>
+              </>
+            ) : (
+              <span>
+                {t(!scan ? "待扫描" : scan.reason === "error" ? "扫描失败" : "未检测")}
+              </span>
+            )}
+          </span>
         </button>
         <div className="card-tools">
           <div
@@ -160,9 +162,11 @@ export function GameCard({
             className="card-api"
             data-dx12={apiLabel === "DirectX 12" || undefined}
             disabled={busy}
-            title={t("{0} · 点击重新检测", [api || "尚未识别图形 API"])}
+            aria-busy={scanning || undefined}
+            aria-disabled={scanning || undefined}
+            title={scanning ? t("正在检测…") : t("{0} · 点击重新检测", [api || "尚未识别图形 API"])}
             aria-label={t("检测图形 API：{0}", [game.name])}
-            onClick={() => onAction(game, "scan")}
+            onClick={() => { if (!scanning) onAction(game, "scan"); }}
           >
             {apiLabel}
           </button>

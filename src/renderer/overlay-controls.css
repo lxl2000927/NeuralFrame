@@ -24,6 +24,10 @@
 .ol-dropdown-trigger::after { content:'▾'; position:absolute; right:10px; color:#a8ba8c }
 .ol-dropdown-menu { position:fixed; z-index:10000; padding:4px; border:1px solid #768167; border-radius:6px; background:#292c29; box-shadow:0 8px 20px #0007; overflow:auto; box-sizing:border-box; scrollbar-width:thin }
 .ol-dropdown-menu[hidden] { display:none }
+@media (prefers-reduced-motion: no-preference) {
+  .ol-dropdown-menu:not([hidden]) { animation: ol-dropdown-enter 120ms cubic-bezier(.2,.7,.3,1); }
+  @keyframes ol-dropdown-enter { from { opacity:0; transform:translateY(-3px); } to { opacity:1; transform:translateY(0); } }
+}
 .ol-dropdown-option { display:block; width:100%; border:0; border-radius:3px; text-align:left; padding:8px; background:transparent; color:#d7dbde; font:11px 'Segoe UI',sans-serif; cursor:pointer; white-space:normal }
 .ol-dropdown-option[aria-selected=true] { background:#50671e; color:#e0eece }
 .ol-dropdown-option:focus, .ol-dropdown-option:hover { outline:1px solid #8bc400; background:#414c32 }
