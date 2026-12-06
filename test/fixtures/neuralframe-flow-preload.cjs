@@ -12,6 +12,8 @@ const release = {id:'smartergamers-qa',provider:'smartergamers-nr',component:'dl
   tag:'v2.3.0',catalogModelId:'310.8.SF-v2',name:'nvngx_dlssnr.dll',size:165840496,downloadable:true};
 const selectable={kind:'selectable',ready:true,label:'可选择',reason:''};
 let inventoryRows=[];
+let inventoryContext={};
+let reviewedPlan;
 let diagnosticBudget;
 let diagnosticConflicts;
 let inventoryLock=null, runtimeOverride=null, launchResult={ok:true}, backupAvailable;
@@ -185,6 +187,8 @@ contextBridge.exposeInMainWorld('qa',{
  setEncoreSettings:patch=>Object.assign(encoreConfigs['D:\\QA\\New'] || {},patch),
  setComponentSelection:(dir,selection)=>{componentSelections[dir]=selection},
  setInventoryRows:rows=>{inventoryRows=rows;},
+ setInventoryContext:value=>{inventoryContext=value;},
+ setReviewedPlan:plan=>{reviewedPlan=plan;},
  setInventoryLock:lock=>{inventoryLock=lock;},
  setRuntimeOverride:value=>{runtimeOverride=value;},
  setLaunchResult:value=>{launchResult=value;},
@@ -232,7 +236,7 @@ contextBridge.exposeInMainWorld('lab',{
  librarySelection:async (dir,includePresetRollback)=>{audit.selectionReads=(audit.selectionReads||0)+1;return {ok:true,selected:componentSelections[dir]||{},
    ...(includePresetRollback && presetRevisions[dir] && {presetRollback:presetRevisions[dir]})};},
  libraryComponents:async dir=>{
-   if(dir){audit.gameLibraryReads=(audit.gameLibraryReads||0)+1;await waitForGameRead('components');return{ok:true,inventory:{ok:true,rows:inventoryRows,lock:inventoryLock},profile:{selected:componentSelections[dir]||{}},
+   if(dir){audit.gameLibraryReads=(audit.gameLibraryReads||0)+1;await waitForGameRead('components');return{ok:true,inventory:{ok:true,rows:inventoryRows,lock:inventoryLock,...inventoryContext},profile:{selected:componentSelections[dir]||{}},
      updates:componentStatusFixture?.updates,definitions:componentStatusFixture?.definitions || {'dlss-sr':{name:'DLSS 超分辨率'}},packages:componentStatusFixture?.packages || [{id:'qa-sr',component:'dlss-sr',version:'3.7.10',source:'example/sr-only',present:true,compatibility:selectable,
        files:[{rel:'nvngx_dlss.dll',version:'3.7.10.0',bitness:64,sha256:'a'.repeat(64)}]}],runtimePacks:[]};}
    audit.libraryReads=(audit.libraryReads||0)+1;
@@ -247,14 +251,19 @@ contextBridge.exposeInMainWorld('lab',{
    if(audit.pendingDownloaded)packages.push({id:'qa-mfg',component:'mfg-renodx',version:'1.9.0',source:'mavismmg/MFGAdaUnlock-RenoDx',present:true,compatibility:pending});
    if(engineCatalog)packages.push(...[
      {id:'qa-engine-mfg-170',component:'mfg-universal',engine:engineMfgOld},
+     {id:'qa-engine-mfg-173',component:'mfg-universal',engine:{...engineMfg,version:'1.7.3',recommended:false,capabilities:{diagnosticLogging:true,xeMfgStreamline:true}}},
      {id:'qa-engine-encore-230',component:'encore',engine:engineEncoreOld},
+     {id:'qa-engine-encore-252',component:'encore',engine:{...engineEncore,version:'2.5.2',recommended:false}},
    ].map(item=>({...item,version:item.engine.version,source:'upstream/original',present:true,compatibility:routeManaged})));
    return{ok:true,definitions:{'dlss-nr':{name:'DLSS 神经渲染模型',files:['nvngx_dlssnr.dll']},'dlss-sr':{name:'DLSS 超分辨率',files:['nvngx_dlss.dll']},
      'renodx-nr':{name:'RenoDX 神经渲染插件'},'renodx-multipass':{name:'RenoDX 多通道插件'},'mfg-renodx':{name:'MFG 解锁插件 · RenoDX'},feeder:{name:'Feeder 配套组件'},overlay:{name:'F8 紧凑叠加层',internal:true}},packages,
      runtimePacks:[{id:'sr-baseline',component:'dlss-sr',name:'DLSS 超分辨率',version:'3.7.10',size:2048,downloaded:true,packageIds:['qa-sr'],compatibility:selectable},
        ...['renodx-nr','renodx-multipass'].map(id=>({id,component:id,version:'1.0',downloaded:false,compatibility:selectable})),
        ...(engineCatalog ? [{id:'mfg-universal',component:'mfg-universal',version:'1.7.2',downloaded:true,engine:engineMfg,compatibility:routeManaged},
-         {id:'encore',component:'encore',version:engineEncore.version,downloaded:true,engine:engineEncore,compatibility:routeManaged}] : [])],
+         {id:'encore',component:'encore',version:engineEncore.version,downloaded:true,engine:engineEncore,compatibility:routeManaged},
+         ...['sm86','sm86-043-stock','sm86-043','sm86-delta','sm86-delta-043'].map((id,i)=>({
+           id,component:id.includes('delta')?'sm86-delta':'sm86',name:['Dlssg_for_sm86 0.4.2','Dlssg_for_sm86 0.4.3 · 原版','Dlssg_for_sm86 0.4.3 · RTXManager','Delta 0.4.2 R3','Delta 0.4.3 R1'][i],
+           downloaded:id!=='sm86-043',size:256,version:id.includes('043')?'0.4.3':'0.4.2',compatibility:{...routeManaged,gameSelectable:true}}))] : [])],
      root:'QA',warnings:[],updates:libraryUpdates()};
  },
  libraryCheck:async()=>{audit.updateChecks=(audit.updateChecks||0)+1;if(updateCheckGate){await updateCheckGate;updateCheckGate=null;}checkedAt=new Date().toISOString();return{ok:true,...(componentStatusFixture?.updates || libraryUpdates())}},
@@ -289,7 +298,12 @@ contextBridge.exposeInMainWorld('lab',{
      return {ok:false,cancelled:true,discarded:audit.cancelOptions?.discard===true};
    }
    if(id===release.id) audit.sfDownloaded=true;
-   else if(id==='mfg-test') audit.pendingDownloaded=true;
+   else if(id==='qa-opti-0100') audit.opti0100=true;
+   else if(id==='mfg-test') {
+     audit.pendingDownloaded=true;
+     return {ok:true,componentName:'MFG 多帧生成插件 · RenoDX',package:{component:'mfg-renodx',version:'1.6.0'},
+       compatibility:{kind:'pending',assessment:'unsupported',ready:false,reason:'该插件只支持已核验的 DLSS-G 版本组合和对应的控制接口。'}};
+   }
    else if(id==='mfg-second') audit.secondDownloaded=true;
    else if(id==='mfg-third') audit.thirdDownloaded=true;
    else if(id==='rankftw-nr-310.8.SF-v2') audit.rankSfDownloaded=true;
@@ -386,7 +400,8 @@ contextBridge.exposeInMainWorld('lab',{
  },
  setApiOverride:async(_dir,exe,value)=>{apiOverrides.set(exe,value);return {ok:true};},
  setReshadeProxy:async(_dir,exe,value)=>{reshadeProxies.set(exe,value);return {ok:true};},
- optiscalerBuilds:async dir=>({current:optiBuildChoices.get(dir) || optiBuilds[0].version,builds:optiBuilds}),
+ optiscalerBuilds:async dir=>({current:optiBuildChoices.get(dir) || optiBuilds[0].version,builds:audit.opti0100 ?
+   [...optiBuilds,{version:'0.10.0',label:'0.10.0 · NR / Pre-SR / MFG · 简体中文菜单'}] : optiBuilds}),
  setOptiscalerBuild:async(dir,version)=>{optiBuildChoices.set(dir,version);return version;},
  install:async(dir,exe,route,api,token)=>{
    (audit.installRequests||=[]).push({dir,exe,route,api,token});
@@ -440,7 +455,7 @@ contextBridge.exposeInMainWorld('lab',{
  },
  componentInventory:async()=>{
    if (inventoryRows === null) throw Error('fixture inventory failure');
-   return {ok:!!inventoryRows,rows:inventoryRows || [],lock:inventoryLock};
+   return {ok:!!inventoryRows,rows:inventoryRows || [],lock:inventoryLock,...inventoryContext};
  },
  launchGameExe:async(dir,exe)=>{audit.launchTarget={dir,exe};return launchResult;},
  restoreStatus:async dir=>{await waitForGameRead('backup');return {canRestore:backupAvailable ?? !!graphicsConfigs[dir]};},
@@ -452,6 +467,7 @@ contextBridge.exposeInMainWorld('lab',{
  enhancedApply:async(_dir,patch,token)=>{audit.requests.push({patch,token:token||null});if(enhancedGate&&!token)await enhancedGate;if(!downloaded && patch.route!=='optifg')return{ok:false,dependencies:['runtime:test'],downloads:pendingDownloads};
    if(!token){
      audit.previewed++;
+     if(reviewedPlan)return{ok:true,preview:reviewedPlan};
      const rows=patch.route==='optifg'?[{rel:'OptiScaler.ini',action:'replace'}]:[{rel:'QA.dll',action:'add',after:{version:'1.0'}}];
      if(patch.route==='encore' && Array.isArray(patch.encore.runtimeFiles)){
        rows[0]={rel:'version.dll',action:'add',purpose:'required'};
@@ -460,7 +476,8 @@ contextBridge.exposeInMainWorld('lab',{
      }
      return{ok:true,preview:{token:'confirmed-plan',dir:_dir,kind:'enhanced',rows,conflicts:[]}};
    }
-   if(token!=='confirmed-plan')throw Error('wrong preview token');audit.applied++;
+   if(token !== (reviewedPlan?.token ?? 'confirmed-plan')) throw Error('wrong preview token');
+   audit.applied++;
    if(patch.replaceComponentModel && patch.expectedComponentModel === componentSelections[_dir]?.['dlss-nr']) delete componentSelections[_dir]['dlss-nr'];
    if(patch.performanceMonitor!==undefined)monitorModes.set(patch.exePath,typeof patch.performanceMonitor==='number'
      ? {mode:patch.performanceMonitor,corner:1} : {mode:1,corner:1,...monitorModes.get(patch.exePath),...patch.performanceMonitor});

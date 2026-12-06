@@ -66,7 +66,7 @@ export function StandaloneRuntimeFacts({ runtime, now }: { runtime: Runtime; now
       {actual.gpuMs >= 0 && <> · GPU {actual.gpuMs.toFixed(2)} ms</>}</p>}
     <p><b>{t("补帧")}</b> · {t(fgStale ? "运行记录已过期" : runtime.mfg.label)}<br />{t(fgStale ? "超过 30 秒没有新遥测，请刷新检测。" : runtime.mfg.detail)}</p>
     {!fgStale && runtime.mfg.requestedMode === "dynamic" && <p>{t("动态补帧支持")}: {t(runtime.mfg.dynamicSupported == null ? "等待运行库确认" : runtime.mfg.dynamicSupported ? "运行库支持" : "当前运行库不支持，未作为动态生效")}</p>}
-    {fresh && <p>{t("实际加载运行库")} · DLSS FG {s.stack.fg || "—"} / Streamline {s.stack.streamline || "—"}
+    {fresh && <p>{t("实际加载运行库")} · DLSS FG <span data-copyable={!!s.stack.fg}>{s.stack.fg || "—"}</span> / Streamline <span data-copyable={!!s.stack.streamline}>{s.stack.streamline || "—"}</span>
       {s.stack.ota && <> · NVIDIA OTA</>}</p>}
   </div>;
 }

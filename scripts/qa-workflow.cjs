@@ -3,6 +3,50 @@ const { expect } = require('@playwright/test');
 const path=require('path'),assert=require('node:assert/strict');
 const screenshots=process.env.NEURALFRAME_QA_OUT;
 if(screenshots)require('node:fs').mkdirSync(screenshots,{recursive:true});
+
+async function textEndpoints(locator) {
+  return locator.evaluate(element => {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    const lines = [];
+    while (walker.nextNode()) {
+      if (!walker.currentNode.textContent.trim()) continue;
+      range.selectNodeContents(walker.currentNode);
+      lines.push(...[...range.getClientRects()].filter(rect => rect.width && rect.height));
+    }
+    if (!lines.length) throw Error('No visible text to drag in ' + element.tagName);
+    const first = lines[0], last = lines.at(-1);
+    const startX = first.left + 1, startY = (first.top + first.bottom) / 2;
+    const endX = last.right - 1, endY = (last.top + last.bottom) / 2;
+    const hitsElement = (x, y) => element.contains(document.elementFromPoint(x, y));
+    if (!hitsElement(startX, startY) || !hitsElement(endX, endY)) {
+      throw Error('Mouse drag misses visible text: ' + element.textContent);
+    }
+    return {startX, startY, endX, endY};
+  });
+}
+
+async function dragText(page, locator, endLocator = locator) {
+  await locator.scrollIntoViewIfNeeded();
+  await locator.evaluate(element => {
+    element.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
+    window.getSelection().removeAllRanges();
+  });
+  const start = await textEndpoints(locator);
+  const {startX, startY} = start;
+  const {endX, endY} = endLocator === locator ? start : await textEndpoints(endLocator);
+  await page.mouse.move(startX, startY);
+  await page.mouse.down();
+  await page.mouse.move(endX, endY, {steps: 8});
+  await page.mouse.up();
+  return page.evaluate(() => window.getSelection().toString());
+}
+
+async function expectInterfaceText(page, locator) {
+  await expect(locator).toHaveCSS('user-select', 'none');
+  assert.equal(await dragText(page, locator), '', 'Dragging interface text should leave the selection empty: ' + await locator.innerText());
+}
+
 (async()=>{const { app, close } = await launchFixture();try{
  const p=await app.firstWindow();p.setDefaultTimeout(15_000);await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].show());await p.getByRole('navigation').getByRole('button',{name:'游戏',exact:true}).click();
  const returnToWindow=()=>p.evaluate(()=>{
@@ -21,6 +65,17 @@ if(screenshots)require('node:fs').mkdirSync(screenshots,{recursive:true});
  }));
  assert.equal(headerArt.ratio,16/9,'Game details should use the horizontal tile when Steam also supplies a portrait');
  assert.ok(Math.abs(headerArt.width-headerArt.frame)<1,'The header image should fill its frame');
+ const activeTab=p.getByRole('tab',{name:'画质与补帧',exact:true});
+ await expectInterfaceText(p,activeTab);
+ await expectInterfaceText(p,p.getByRole('heading',{name:'安装与运行环境',exact:true}));
+ await expectInterfaceText(p,p.locator('.game-setup .setup-pref-note'));
+ const gamePath=p.locator('.game-identity .path > span');
+ assert.equal(await dragText(p,gamePath),await gamePath.innerText(),'The game directory can be selected with the mouse');
+ const gameSearch=p.getByRole('textbox',{name:'搜索游戏',exact:true});
+ await gameSearch.fill(await p.locator('.game-identity h1').innerText());
+ await gameSearch.press('Control+a');
+ assert.equal(await gameSearch.evaluate(el=>el.value.slice(el.selectionStart,el.selectionEnd)),await gameSearch.inputValue());
+ await gameSearch.press('Escape');
  // Profile and generic panels label the same multiplier "x3" and "3×".
  // Match the visible multiplier independently of its translated description.
  const multiplier=p.getByRole('radiogroup',{name:'补帧倍率',exact:true}).getByRole('radio',{name:/^(?:x3|3×)/});
@@ -47,6 +102,7 @@ if(screenshots)require('node:fs').mkdirSync(screenshots,{recursive:true});
  assert.equal(await multiplier.getAttribute('aria-checked'),'true','Visiting settings preserves unapplied edits');
  assert.equal(await p.getByRole('combobox',{name:'渲染资源开销',exact:true}).getAttribute('data-value'),'auto');
  const applyBar=p.locator('.game-detail .apply-bar');
+ await require('./qa-menu-motion.cjs')(p);
  assert.equal(await applyBar.locator('button.primary').count(),1);
  assert.equal(await applyBar.getByRole('button',{name:'一键卸载并恢复'}).count(),0);
  const more=applyBar.getByRole('button',{name:'更多操作'});
@@ -157,8 +213,28 @@ if(screenshots)require('node:fs').mkdirSync(screenshots,{recursive:true});
  assert.equal(await p.getByRole('button',{name:'配置组合',exact:true}).count(),0);
  await p.getByRole('tab',{name:'画质与补帧',exact:true}).click();
  await p.getByRole('region',{name:'安装与运行环境'}).waitFor();
- await p.evaluate(()=>window.qa.setInventoryRows([{name:'nvngx_dlss.dll',rel:'nvngx_dlss.dll',present:true,selectionTarget:true,bitness:64}]));
+ const fingerprint='0123456789abcdef'.repeat(4);
+ await p.evaluate(sha256=>window.qa.setInventoryRows([{name:'nvngx_dlss.dll',rel:'nvngx_dlss.dll',present:true,selectionTarget:true,bitness:64,version:'3.6.0.0',sha256}]),fingerprint);
  await p.getByRole('tab',{name:'组件与版本',exact:true}).click();
+ const fileInfo=p.locator('.installed-files-table .file-location-details');
+ await expectInterfaceText(p,p.getByRole('heading',{name:'已安装组件与文件',exact:true}));
+ const diskHeading=p.getByRole('columnheader',{name:'磁盘版本',exact:true});
+ const fileBadge=p.locator('.installed-files-table .file-status-badge').first();
+ await expectInterfaceText(p,diskHeading);
+ await expectInterfaceText(p,fileBadge);
+ const diskVersion=p.locator('.installed-files-table').getByText('3.6.0.0',{exact:true}).first();
+ assert.equal(await dragText(p,diskVersion),'3.6.0.0','A detected file version can be selected');
+ assert.equal(await dragText(p,diskHeading,diskVersion),'','Dragging from a label into a value must not start a selection');
+ assert.equal(await dragText(p,diskVersion,fileBadge),'3.6.0.0');
+ assert.equal(await fileBadge.evaluate(el=>getSelection().containsNode(el,true)),false);
+ await p.mouse.move(0,0);
+ // Compare selection paint at the same scroll/hover position after the drag.
+ const selectedBadge=await fileBadge.screenshot({animations:'disabled'});
+ await p.evaluate(()=>getSelection().removeAllRanges());
+ assert.ok(selectedBadge.equals(await fileBadge.screenshot({animations:'disabled'})),'Dragging out of a version must not highlight the adjacent status');
+ await fileInfo.locator('summary').click();
+ assert.equal(await dragText(p,fileInfo.locator('.sha-copy-row code')),fingerprint,'All 64 digest characters can be selected across lines');
+ await fileInfo.locator('summary').click();
  await p.getByText('自定义组件版本',{exact:true}).click();
  await componentChoice.click();await p.getByRole('option',{name:'3.7.10 · example/sr-only',exact:true}).click();
  const beforeComponentReturn=await p.evaluate(()=>window.qa.audit().gameLibraryReads);
@@ -209,6 +285,11 @@ if(screenshots)require('node:fs').mkdirSync(screenshots,{recursive:true});
  assert.equal(await componentChoice.innerText(),'跟随推荐组合');
  assert.equal(await p.getByRole('button',{name:'预览版本变更',exact:true}).isEnabled(),true);
  await p.getByRole('tab',{name:'运行诊断',exact:true}).click();await p.waitForFunction(()=>window.qa.audit().runtimeReads>=1);
+ await expectInterfaceText(p,p.getByRole('heading',{name:'运行时检测',exact:true}));
+ await expectInterfaceText(p,p.locator('.runtime-card .runtime-state-pill').first());
+ await expectInterfaceText(p,p.locator('.runtime-card > p').first());
+ const runningExe=p.locator('.runtime-exe-banner .path');
+ assert.equal(await dragText(p,runningExe),'D:\\QA\\Game\\game.exe','The running executable can be selected');
  assert.equal(await sessionLog.count(),0);
  assert.equal(await p.locator('.appbar').getByRole('button',{name:'刷新',exact:true}).count(),0);
  const refresh=p.getByRole('button',{name:'立即检测',exact:true});
@@ -221,7 +302,10 @@ if(screenshots)require('node:fs').mkdirSync(screenshots,{recursive:true});
  await p.waitForFunction(prev=>window.qa.audit().runtimeReads>prev,beforeRuntimeReturn);
  assert.equal(await p.getByRole('tabpanel').getByRole('heading',{name:'兼容性与诊断'}).count(),0);
  await p.getByRole('tab',{name:'兼容与显存',exact:true}).click();
- await p.getByRole('tabpanel').getByRole('heading',{name:'兼容性与诊断'}).waitFor();
+ await expectInterfaceText(p,p.getByRole('heading',{name:'兼容性与诊断',exact:true}));
+ await expectInterfaceText(p,p.locator('.checks-panel .section-toolbar .muted'));
+ await expectInterfaceText(p,p.locator('.check-card .check-head strong span').first());
+ await expectInterfaceText(p,p.locator('.check-card .module-badge').first());
  await p.getByRole('tab',{name:'运行诊断',exact:true}).click();
  await p.evaluate(()=>window.qa.emitJob({dir:'D:\\QA\\Game',code:'restored',params:{rel:'runtime-test.dll'}}));
  const readsBeforePolling=await p.evaluate(()=>window.qa.audit().runtimeReads);
@@ -231,8 +315,15 @@ if(screenshots)require('node:fs').mkdirSync(screenshots,{recursive:true});
  await p.getByRole('navigation').getByRole('button',{name:'游戏',exact:true}).click();await p.waitForFunction(n=>window.qa.audit().runtimeReads>n,paused);
  await p.getByRole('tab',{name:'画质与补帧',exact:true}).click();
  await sessionLog.getByRole('button',{name:/本次操作日志/}).click();
- await sessionLog.getByText('runtime-test.dll',{exact:true}).first().waitFor();
+ const logRecord=sessionLog.locator('.session-log-record').filter({hasText:'runtime-test.dll'});
+ assert.equal(await dragText(p,logRecord.locator('.session-log-file')),'runtime-test.dll');
+ await expect(logRecord).not.toHaveAttribute('open','');
+ await logRecord.locator('summary').click();
+ await expect(logRecord).toHaveAttribute('open','');
+ await logRecord.locator('summary').press('Enter');
+ await expect(logRecord).not.toHaveAttribute('open','');
  await p.getByRole('combobox',{name:'渲染资源开销',exact:true}).click();
+ await expect(p.getByRole('option',{name:/^原生满血/})).toHaveCSS('user-select','none');
  await p.getByRole('option',{name:/^原生满血/}).click();
  assert.equal(await p.getByRole('combobox',{name:'渲染资源开销',exact:true}).getAttribute('data-value'),'full');
  await p.evaluate(()=>window.qa.failNextLibraryRead());
@@ -302,7 +393,7 @@ if(screenshots)require('node:fs').mkdirSync(screenshots,{recursive:true});
  if(screenshots)await p.screenshot({path:path.join(screenshots,'component-details.png'),animations:'disabled'});
  await drawer.getByRole('button',{name:'下载并校验',exact:true}).click();
  await drawer.getByRole('button',{name:'校验缓存',exact:true}).waitFor();
- await drawer.locator('.component-support-badge').filter({hasText:'NeuralFrame 尚未接入'}).waitFor();
+ await drawer.locator('.component-support-badge[data-state="unsupported"]').filter({hasText:/^待适配$/}).waitFor();
  await p.keyboard.press('Escape');
  await drawer.waitFor({state:'detached'});
  assert.equal(await drawer.count(),0);
@@ -312,7 +403,7 @@ if(screenshots)require('node:fs').mkdirSync(screenshots,{recursive:true});
  await p.locator('.select-popup [role="option"][data-value="missing"]').click();
  await library.getByText('没有匹配的组件',{exact:true}).waitFor();
  await library.getByRole('button',{name:'清空筛选',exact:true}).first().click();
- await library.locator('[data-component="feeder"]').getByText('未提供单独替换',{exact:true}).waitFor();
+ await library.locator('[data-component="feeder"]').getByRole('button',{name:'待适配',exact:true}).waitFor();
  await srCard.locator('.component-history-toggle').click();
  assert.equal(await srCard.getByRole('row').count(),2,'Paired/local/matching upstream share one row');
  const srUpdate=srCard.getByRole('row').filter({hasText:'v3.7.20'});
@@ -472,10 +563,13 @@ if(screenshots)require('node:fs').mkdirSync(screenshots,{recursive:true});
  assert.equal(await themes.getByRole('button').count(),4);
  assert.equal((await p.evaluate(()=>window.qa.audit())).overlaySaves?.length||0,0,'Previewing a theme must not save it');
  await overlay.getByText('等待游戏连接',{exact:true}).waitFor();
+ await overlay.getByRole('button',{name:'交互预览',exact:true}).click();
  await p.frameLocator('iframe').getByRole('tab',{name:'Feeder'}).click();
  assert.equal(await p.locator('iframe').count(),1);
  assert.ok(await overlay.locator('.overlay-preview-canvas').evaluate(el=>el.scrollHeight<=el.clientHeight+1),'Only the panel contents scroll, not a second preview container');
  assert.ok(await p.frameLocator('iframe').locator('.ol-panel').evaluate(el=>el.getBoundingClientRect().bottom<=innerHeight+2),'The preview panel fits its viewport');
+ await overlay.getByRole('button',{name:'关闭预览',exact:true}).click();
+ assert.equal(await p.locator('iframe').count(),0,'Closing preview modal must release the interactive preview');
  await nav.getByRole('button',{name:'组件',exact:true}).click();
  assert.equal(await p.locator('iframe').count(),0,'Hidden pages must release the interactive preview');
  await nav.getByRole('button',{name:'叠加层',exact:true}).click();

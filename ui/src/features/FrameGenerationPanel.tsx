@@ -8,7 +8,7 @@ export function FrameSettingsReadout({ installed }: { installed: GraphicsRouteSt
   const flag = (value?:boolean|null) => t(value == null ? "未记录" : value ? "开启" : "关闭");
   const optiFg = installed.route === "optifg";
   return <dl className="module-facts">
-    <div><dt>{t(optiFg ? "已识别宿主" : "已部署的补帧插件")}</dt><dd>{optiFg ? "OptiScaler" : "MFG Unlocker"} · {installed.providerVersion || t("版本待核验")}</dd></div>
+    <div><dt>{t(optiFg ? "已识别宿主" : "已部署的补帧插件")}</dt><dd>{optiFg ? "OptiScaler" : "MFG Unlocker"} · <span data-copyable={!!installed.providerVersion}>{installed.providerVersion || t("版本待核验")}</span></dd></div>
     {optiFg ? <>
       <div><dt>{t("已保存的 OptiFG 开关")}</dt><dd>{flag(installed.enabled)}</dd></div>
       <div><dt>{t("补帧设置")}</dt><dd>{t("OptiScaler 游戏内菜单")}</dd></div>

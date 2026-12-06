@@ -97,8 +97,7 @@ async function verifyOptiFg(page, setup, scheme, targetDir, input, fullCheck) {
   await expect(enabled).toHaveText('开启');
   const more = page.locator('.apply-bar').getByRole('button',{name:'更多操作',exact:true});
   async function refresh() {
-    await more.click();
-    await page.getByRole('button',{name:'重新检测文件',exact:true}).click();
+    await page.locator('.apply-bar').getByRole('button',{name:'重新检测文件',exact:true}).click();
   }
   await page.evaluate(dir=>window.qa.setGraphicsOnDisk(dir,{enabled:false}),targetDir);
   await refresh();
@@ -125,11 +124,20 @@ async function runCase(label, input, eligible, pluginEligible, machine = {}) {
     await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].show());
     if(label === cases[0][0] || machine.multiExe) await page.setViewportSize({width:960,height:800});
     const targetDir = machine.multiExe ? 'D:\\QA\\New' : dir;
-    await page.evaluate(async ({dir, input, catalog, optiFg}) => {
+    await page.evaluate(async ({dir, input, catalog, optiFg, testIntelPair}) => {
       window.qa.setGraphicsEvidence(dir, input);
       window.qa.setGraphicsCatalog(catalog);
+      window.qa.setEngineCatalog(true);
       if (!optiFg) await window.lab.componentPrepare();
-    }, {dir:targetDir, input: {...base, ...input}, optiFg:machine.optiFg, catalog: {
+      if (testIntelPair) {
+        const library=await window.lab.libraryComponents();
+        const pair={component:'xemfg-intel',source:'intel/xess',present:true,files:[],compatibility:{ready:false,kind:'route',gameSelectable:true}};
+        window.qa.setComponentStatusFixture({...library,packages:[...library.packages,
+          {...pair,id:'a'.repeat(64),version:'3.0.2',compatibility:{...pair.compatibility,releaseVersions:['3.0.3']}},
+          {...pair,id:'b'.repeat(64),version:'3.0.4',compatibility:{ready:false,kind:'pending'}},
+          {...pair,id:'c'.repeat(64),version:'3.0.5',present:false}]});
+      }
+    }, {dir:targetDir, input: {...base, ...input}, optiFg:machine.optiFg,testIntelPair:label===cases[0][0], catalog: {
       profiles: HARDWARE_PROFILES, models: MODEL_DATABASE, stacks: RUNTIME_STACKS, neuralMode: 'latest_compatible',
       os: machine.os || 'Windows_NT 10.0.26100 (x64)',
       gpu: {name: machine.gpu || 'AMD Radeon RX 7800 XT', nvidiaPresent: !!(machine.gameSwitch || machine.nvidia), architecture: {sm: machine.gameSwitch || machine.nvidia ? 'sm_86' : null}},
@@ -171,10 +179,15 @@ async function runCase(label, input, eligible, pluginEligible, machine = {}) {
       await expect(scheme.locator('[data-route="xemfg-optiscaler"]')).toBeChecked();
       await scheme.locator('[data-route="xemfg-optiscaler"]').click();
       const plugin = page.getByRole('region', {name: pluginName, exact:true});
+      await expect(plugin.getByRole('combobox',{name:'Intel XeSS 帧生成与 XeLL'})).toHaveCount(0);
       await expect(scheme).toHaveAttribute('data-value', 'xemfg-optiscaler');
       await expect(plugin.getByText(/Upscaler 输入和 XeFG 输出/)).toBeVisible();
       await expect(scheme.getByRole('radio',{name:/XeMFG · OptiScaler 插件/})).toBeFocused();
-      await expect(plugin.getByRole('combobox')).toHaveCount(0);
+      const engineVersion=plugin.getByRole('combobox',{name:'XeMFG 引擎版本',exact:true});
+      await engineVersion.click();
+      await expect(page.getByRole('option',{name:/1\.7\.0/})).toHaveCount(0);
+      await page.getByRole('option',{name:/1\.7\.3/}).click();
+      await expect(plugin.getByRole('combobox',{name:'XeMFG 固定倍率'})).toHaveCount(0);
       const upgrade=plugin.getByRole('checkbox',{name:/同步更新已识别的 OptiScaler 宿主/});
       await expect(upgrade).not.toBeChecked();
       await upgrade.check();
@@ -182,7 +195,7 @@ async function runCase(label, input, eligible, pluginEligible, machine = {}) {
       await plugin.getByRole('button', {name:'预览帧生成设置'}).click();
       await page.getByRole('heading', {name:'应用前变更预览'}).waitFor();
       const patch = await page.evaluate(() => window.qa.audit().requests.at(-1).patch);
-      assert.deepEqual(patch,{route:'xemfg-optiscaler',exePath:dir + '\\game.exe',apiOverride:'auto',graphics:{upgradeHost:true}});
+      assert.deepEqual(patch,{route:'xemfg-optiscaler',exePath:dir + '\\game.exe',apiOverride:'auto',graphics:{upgradeHost:true,mfgPackageId:'qa-engine-mfg-173'}});
       await page.getByRole('button', {name:'确认应用',exact:true}).click();
       await expect(plugin.getByText('倍率设置').locator('+ dd')).toHaveText('OptiScaler 游戏内菜单');
       await page.getByRole('tab',{name:'运行诊断',exact:true}).click();
@@ -215,6 +228,16 @@ async function runCase(label, input, eligible, pluginEligible, machine = {}) {
     } else {
       await expect(engine).toBeChecked();
       await expect(engine).toContainText('推荐');
+      if (label === cases[0][0]) {
+        const bar=page.locator('.apply-bar');
+        await expect(bar.getByRole('button',{name:'撤销',exact:true})).toHaveCount(0);
+        await bar.getByRole('button',{name:'预览并应用',exact:true}).click();
+        await expect(page.getByRole('dialog',{name:'应用前变更预览'})).toBeVisible();
+        const first=await page.evaluate(()=>window.qa.audit().requests.at(-1));
+        assert.equal(first.patch.route,'xemfg');
+        assert.equal(first.token,null);
+        await page.getByRole('button',{name:'取消',exact:true}).click();
+      }
       await expect(scheme.locator('[data-route="feeder"]')).toBeDisabled();
       if (machine.nvidia) await expect(scheme.locator('[data-route="feeder"]')).toHaveAttribute('title',/Proton/);
       const alternate = scheme.locator('[data-route="anr"]:enabled');
@@ -270,6 +293,16 @@ async function runCase(label, input, eligible, pluginEligible, machine = {}) {
       return page.evaluate(() => window.qa.audit().requests.at(-1).patch);
     }
     const cancel = () => page.getByRole('button', {name: '取消', exact: true}).click();
+    const sdk=panel.getByRole('combobox',{name:'Intel XeSS 帧生成与 XeLL',exact:true});
+    const requestCount=await page.evaluate(()=>window.qa.audit().requests.length);
+    await sdk.click();
+    await expect(page.getByRole('option',{name:/3\.0\.[45]/})).toHaveCount(0);
+    await page.getByRole('option',{name:'3.0.3 / 3.0.2（文件相同）',exact:true}).click();
+    assert.equal(await page.evaluate(()=>window.qa.audit().requests.length),requestCount);
+    assert.deepEqual((await preview()).graphics,{multiplier:2,intelPackageId:'a'.repeat(64)});
+    await cancel();
+    await sdk.click();
+    await page.getByRole('option',{name:'跟随推荐组合',exact:true}).click();
     const initial = await preview();
     assert.deepEqual(initial, {route: 'xemfg', exePath: dir + '\\game.exe', apiOverride: 'auto', graphics: {multiplier: 2}});
     await cancel();
@@ -283,15 +316,23 @@ async function runCase(label, input, eligible, pluginEligible, machine = {}) {
     const gameRow = page.locator('.game-list').getByRole('button', {name:/Workflow test/});
     const dirtyDot = gameRow.getByLabel('有待应用的修改');
     const applyBar = page.locator('.apply-bar');
+    const scan=applyBar.getByRole('button',{name:'重新检测文件',exact:true});
+    await expect(scan).toBeEnabled();
+    const cleanBar=await applyBar.boundingBox();
     await chooseMultiplier(3);
     await expect(dirtyDot).toBeVisible();
     await expect(panel.locator('.pending-setting')).toHaveText('已保存 5× → 待应用 3×');
     await expect(applyBar).toContainText('配置待应用');
+    await expect(applyBar.locator('button.primary')).toHaveCount(1);
+    const dirtyBar=await applyBar.boundingBox();
+    assert.ok(Math.abs(cleanBar.height-dirtyBar.height)<=1,'The 960px footer keeps its height when a draft is created');
+    assert.ok(await applyBar.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Draft actions stay inside the footer');
     await chooseMultiplier(5);
     await expect(dirtyDot).toHaveCount(0);
     await expect(panel.locator('.pending-setting')).toHaveCount(0);
     await expect(applyBar).toContainText('配置已读取');
-    await expect(applyBar.getByRole('button', {name:'撤销',exact:true})).toBeDisabled();
+    await expect(applyBar.getByRole('button', {name:'撤销',exact:true})).toHaveCount(0);
+    await expect(scan).toBeEnabled();
     await page.locator('.game-list').getByRole('button', {name:/Unconfigured game/}).click();
     await expect(dirtyDot).toHaveCount(0);
     await gameRow.click();
@@ -301,8 +342,8 @@ async function runCase(label, input, eligible, pluginEligible, machine = {}) {
     await expect(page.locator('.installed-hotkeys')).toHaveText(/Backspace\s*XeMFG/);
     const more = page.locator('.apply-bar').getByRole('button', {name: '更多操作', exact: true});
     async function refresh() {
-      await more.click();
-      await page.getByRole('button', {name: '重新检测文件', exact: true}).click();
+      if (!await scan.isVisible()) await more.click();
+      await scan.click();
     }
     await page.evaluate(dir => window.qa.setGraphicsOnDisk(dir, {dynamic: true, enabled: false, multiplier: 3}), dir);
     await refresh();
@@ -310,7 +351,9 @@ async function runCase(label, input, eligible, pluginEligible, machine = {}) {
     await expect(panel.getByText('已保存的 XeMFG 开关').locator('+ dd')).toHaveText('关闭');
     assert.equal((await preview()).graphics, undefined, 'Reapplying must preserve settings changed in the game');
     await cancel();
-    await page.getByRole('button',{name:'配置预设',exact:true}).click();
+    const presetsButton=page.getByRole('button',{name:'配置预设',exact:true});
+    if (!await presetsButton.isVisible()) await more.click();
+    await presetsButton.click();
     const gamePreset=page.getByRole('dialog',{name:'本地配置预设'});
     await expect(gamePreset.getByText(/当前补帧模式由游戏菜单管理/)).toBeVisible();
     await gamePreset.getByRole('textbox',{name:'预设名称'}).fill('Game-controlled mode');
@@ -323,14 +366,25 @@ async function runCase(label, input, eligible, pluginEligible, machine = {}) {
     await expect(panel.locator('.pending-setting')).toHaveText('已保存 关闭 → 待应用 3×');
     assert.deepEqual((await preview()).graphics, {multiplier: 3});
     await cancel();
-    await applyBar.getByRole('button',{name:'撤销',exact:true}).click();
+    await applyBar.getByRole('button',{name:'撤销',exact:true}).press('Enter');
+    await expect(scan).toBeFocused();
     await page.evaluate(dir => window.qa.setGraphicsOnDisk(dir, {dynamic:true, enabled:true, multiplier:3}), dir);
     await refresh();
     await expect(panel.getByText('已保存的 XeMFG 开关').locator('+ dd')).toHaveText('开启');
     await panel.getByRole('button',{name:'切换为固定 3×'}).click();
     await expect(panel.locator('.pending-setting')).toHaveText('已保存 动态 → 待应用 3×');
+    await page.evaluate(dir=>{
+      const at=Date.now(), exe=dir+'\\game.exe';
+      window.qa.setInventoryContext({exePath:exe});
+      window.qa.setRuntimeOverride({processState:'running',process:{exe,startedAt:new Date(at).toISOString()},modules:[],
+        nr:{state:'idle'},mfg:{state:'active',at,fpsAt:at,sourceFps:40,reportedOutputFps:80}});
+    }, dir);
     await page.getByRole('tab', {name: '运行诊断', exact: true}).click();
     const readout = page.getByRole('region', {name: 'XeMFG 磁盘配置'});
+    const verification=page.locator('.deployment-verification');
+    await expect(verification.locator('.verification-next')).toContainText('按 Backspace 查看输出');
+    await expect(verification).toContainText('需在游戏内确认');
+    await expect(verification).not.toContainText('实测');
     await expect(readout).toContainText('没有 XeMFG 专用的实时帧率或倍率读数');
     await expect(readout.getByText('已保存的固定倍率').locator('+ dd')).toHaveText('3×');
     await page.getByRole('tab', {name: '画质与补帧', exact: true}).click();

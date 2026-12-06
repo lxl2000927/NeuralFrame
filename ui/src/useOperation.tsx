@@ -6,7 +6,9 @@ import { Modal } from "./components";
 import { DownloadContext, type DownloadKind, type QueueItem } from "./features/DownloadAction";
 import { getBridge } from "./bridge";
 import { errorText, size } from "./domain";
-import type { DownloadCancelOptions, NoticeTone, Preview, Result } from "./types";
+import { groupImpactEntries, locateRows, shortenedGroup, toggleImpactLocation } from "./features/previewImpact";
+import type { ImpactLocation } from "./features/previewImpact";
+import type { DownloadCancelOptions, NoticeTone, Preview, PreviewImpact, Result } from "./types";
 function FileChanges({ rows }: { rows: Preview["rows"] }) {
   const actions: Record<string, string> = {
     add: "新增",
@@ -57,8 +59,8 @@ function FileChanges({ rows }: { rows: Preview["rows"] }) {
                 </span>
               </td>
             <td>
-              <span title={row.before?.sha256}>{version(row.before)}</span> →{" "}
-              <span title={row.after?.sha256}>{version(row.after)}</span>
+              <span title={row.before?.sha256} data-copyable={!!row.before}>{version(row.before)}</span> →{" "}
+              <span title={row.after?.sha256} data-copyable={!!row.after}>{version(row.after)}</span>
               {(row.after?.size || row.before?.size) ? (
                 <small className="preview-row-size"> · {size(row.after?.size || row.before?.size || 0)}</small>
               ) : null}
@@ -69,6 +71,198 @@ function FileChanges({ rows }: { rows: Preview["rows"] }) {
     </table>
   </div>
   );
+}
+// The reviewed plan already explains every write in file terms; this block
+// states what those writes change for the game: image input, the model, the
+// frame generation provider and the runtime libraries, kept apart from files
+// the plan only reuses. Confirmation re-checks the same summary.
+const IMPACT_ROLES: Record<PreviewImpact["entries"][number]["role"], string> = {
+  model: "神经渲染模型",
+  "frame-generation": "补帧提供方",
+  runtime: "运行库",
+  loader: "加载器",
+  motion: "运动矢量光流",
+  input: "画面输入",
+  plugin: "插件",
+  config: "配置",
+  shader: "着色器 / 资源",
+  record: "管理器记录",
+};
+const IMPACT_ACTIONS: Record<PreviewImpact["entries"][number]["action"], string> = {
+  write: "写入",
+  restore: "还原",
+  remove: "移除",
+  reuse: "复用",
+  keep: "保留",
+};
+const IMPACT_BADGES: Record<PreviewImpact["entries"][number]["action"], string> = {
+  write: "add",
+  restore: "replace",
+  remove: "remove",
+  reuse: "keep",
+  keep: "keep",
+};
+// A summary group is one line; clicking it narrows the file table to that
+// group, and clicking it again (or the clear button) restores the full table.
+function ImpactSummary({ impact, changed, located, onLocate }: {
+  impact: PreviewImpact;
+  changed: Preview["rows"];
+  located: ImpactLocation | null;
+  onLocate: (group: ImpactLocation) => void;
+}) {
+  const groups = groupImpactEntries(impact.entries);
+  const game = impact.counts.game;
+  const gameWrites = game.write + game.restore + game.remove;
+  // Reuse is only worth stating when the plan really writes nothing anywhere:
+  // an unclassified write outside the game still belongs to this preview.
+  const reuseOnly = gameWrites === 0 && impact.sharedChanges === 0 && impact.unclassified === 0 && game.reuse > 0;
+  const separator = locale() === "en-US" ? ", " : "、";
+  if (!groups.length && !reuseOnly && impact.sharedChanges === 0 && impact.unclassified === 0) return null;
+  return (
+    <>
+      {impact.unclassified > 0 && (
+        <div className="inline-actions preview-unclassified">
+          <span>{t("其余 {0} 个变更文件未归入已识别的功能分类，无法判断其功能影响。", [impact.unclassified])}</span>
+          <button type="button" aria-pressed={located?.key === "unclassified"} onClick={() => {
+            const known = new Set(impact.entries.map(entry => entry.path));
+            onLocate({key:"unclassified", files:changed.map(row => row.rel).filter(rel => !known.has(rel))});
+          }}>{t("查看未归类文件")}</button>
+        </div>
+      )}
+      {impact.sharedChanges > 0 && (
+        <p className="muted">{t("跨游戏共享资源变更后，使用同一共享组件的其他游戏也会受影响。")}</p>
+      )}
+      {groups.length > 0 && (
+        <div className="preview-summary" role="group" aria-label={t("功能影响")}>
+          <strong>{t("功能影响")}</strong>
+          {groups.map(group => {
+            const { shown, hidden } = shortenedGroup(group);
+            return <button
+              key={group.key}
+              type="button"
+              aria-pressed={located?.key === group.key}
+              title={`${t("定位到对应文件")}\n${group.items.join(separator)}`}
+              onClick={() => onLocate(group)}
+              className="preview-impact-filter"
+            >
+              <span className="file-action-badge" data-action={IMPACT_BADGES[group.action as keyof typeof IMPACT_BADGES]}>
+                {t(IMPACT_ACTIONS[group.action as keyof typeof IMPACT_ACTIONS])}
+              </span>{" "}
+              {t(IMPACT_ROLES[group.role as keyof typeof IMPACT_ROLES])}
+              {group.provider ? ` · ${group.provider}` : ""}
+              {group.scope === "shared" && group.action !== "reuse" ? ` · ${t("跨游戏共享")}` : ""}
+              {"："}{shown.join(separator)}
+              {hidden > 0 && ` · ${t("另有 {0} 项", [hidden])}`}
+            </button>;
+          })}
+        </div>
+      )}
+      {reuseOnly && <p className="muted">{t("本次不会写入新文件，只复用游戏已有组件。")}</p>}
+    </>
+  );
+}
+// Impact summary plus the file tables it locates. The plan still owns every
+// write/reuse/cross-game line and the confirmation signature; this component
+// only narrows what is shown.
+function PreviewFiles({ plan, changed, kept }: {
+  plan: Preview; changed: Preview["rows"]; kept: Preview["rows"];
+}) {
+  const [located, setLocated] = useState<ImpactLocation | null>(null);
+  const locate = (group: ImpactLocation) => setLocated(current => toggleImpactLocation(current, group));
+  const changedShown = locateRows(changed, located), keptShown = locateRows(kept, located);
+  const addedCount = changed.filter(row => row.action === "add").length;
+  const replaced = changed.filter(row => row.action === "replace");
+  const removed = changed.filter(row => row.action === "remove");
+  const writeBytes = changed
+    .filter(row => row.action === "add" || row.action === "replace")
+    .reduce((sum, row) => sum + (row.after?.size || 0), 0);
+  const backupBytes = plan.backupBytes ?? changed
+    .filter(row => row.action === "replace" && row.backup?.create)
+    .reduce((sum, row) => sum + (row.before?.size || 0), 0);
+  return <div className="deployment-preview-files">
+    {plan.conflicts.length > 0 && (
+      <div className="error" role="alert">
+        {t("版本锁定或文件冲突阻止了此次操作。")}
+        <ul>
+          {plan.conflicts.map((reason) => (
+            <li key={reason} className="path">{t(reason)}</li>
+          ))}
+        </ul>
+      </div>
+    )}
+    {plan.antiCheat && (
+      <div className="warning-banner" role="note">
+        <ShieldAlert size={16} aria-hidden="true" />
+        <div>
+          <strong>
+            {plan.antiCheat.components.length
+              ? t("检测到反作弊组件：{0}。", [
+                  plan.antiCheat.components.join(locale() === "en-US" ? ", " : "、"),
+                ])
+              : t("此游戏有反作弊提示。")}
+          </strong>{" "}
+          {t("安装第三方 DLL 或叠加层前，请确认该游戏允许使用这些组件。")}
+        </div>
+      </div>
+    )}
+    {changed.length > 0 && (
+      <div className="preview-summary preview-counts">
+        <strong>{t("共 {0} 项文件变更", [changed.length])}</strong>
+        {replaced.length > 0 && (
+          <button className="file-action-badge" data-action="replace" type="button"
+            aria-pressed={located?.key === "replace"} title={t("定位到对应文件")}
+            onClick={() => locate({key:"replace", files:replaced.map(row => row.rel)})}>
+            {t("替换")} {replaced.length}
+          </button>
+        )}
+        {removed.length > 0 && (
+          <button className="file-action-badge" data-action="remove" type="button"
+            aria-pressed={located?.key === "remove"} title={t("定位到对应文件")}
+            onClick={() => locate({key:"remove", files:removed.map(row => row.rel)})}>
+            {t("删除")} {removed.length}
+          </button>
+        )}
+        {addedCount > 0 && (
+          <span className="file-action-badge" data-action="add">{t("新增")} {addedCount}</span>
+        )}
+        {(writeBytes > 0 || backupBytes > 0) && (
+          <span className="preview-size-meta">
+            {writeBytes > 0 ? t("预计写入 {0}", [size(writeBytes)]) : ""}
+            {writeBytes > 0 && backupBytes > 0 ? " · " : ""}
+            {backupBytes > 0 ? t("新增备份 {0}", [size(backupBytes)]) : ""}
+          </span>
+        )}
+      </div>
+    )}
+    {plan.impact && <ImpactSummary impact={plan.impact} changed={changed} located={located} onLocate={locate} />}
+    {located && (
+      <div className="inline-actions">
+        <span className="muted">{t("仅显示该组的 {0} 个文件。", [located.files.length])}</span>
+        <button type="button" onClick={() => setLocated(null)}>{t("显示全部文件")}</button>
+      </div>
+    )}
+    {located ? (
+      <>
+        {changedShown.length > 0 && <FileChanges rows={changedShown} />}
+        {keptShown.length > 0 && <FileChanges rows={keptShown} />}
+        {!changedShown.length && !keptShown.length && <p className="muted">{t("没有找到该组对应的文件。")}</p>}
+      </>
+    ) : (
+      <>
+        {changed.length ? (
+          <FileChanges rows={changed} />
+        ) : (
+          <p>{t("没有需要修改的文件。")}</p>
+        )}
+        {!!kept.length && (
+          <details className="advanced">
+            <summary>{t("保留的文件（{0}）", [kept.length])}</summary>
+            <FileChanges rows={kept} />
+          </details>
+        )}
+      </>
+    )}
+  </div>;
 }
 type Transfer = {
   sessionId: number;
@@ -234,15 +428,6 @@ export function useOperation(
         let prepareOptional = false;
         const changed = plan.rows.filter((row) => row.action !== "keep");
         const kept = plan.rows.filter((row) => row.action === "keep");
-        const addedCount = changed.filter((row) => row.action === "add").length;
-        const replacedCount = changed.filter((row) => row.action === "replace").length;
-        const removedCount = changed.filter((row) => row.action === "remove").length;
-        const writeBytes = changed
-          .filter((row) => row.action === "add" || row.action === "replace")
-          .reduce((sum, row) => sum + (row.after?.size || 0), 0);
-        const backupBytes = plan.backupBytes ?? changed
-          .filter((row) => row.action === "replace" && row.backup?.create)
-          .reduce((sum, row) => sum + (row.before?.size || 0), 0);
         if (
           !(await ask(
             t("应用前变更预览"),
@@ -252,71 +437,7 @@ export function useOperation(
               {plan.kind === "restore" && plan.lock && <p>{t("恢复原始文件将同时解除此游戏的版本锁定。")}</p>}
               {!!plan.clearedSelections && <p>{t("恢复后，此游戏的 {0} 项自定义组件版本选择将清除。",[plan.clearedSelections])}</p>}
               {offerLumenite && <p>{t("此预览使用内置 vort_Motion 光流，可离线应用。")}</p>}
-              {changed.length > 0 && (
-                <div className="preview-summary">
-                  <strong>{t("共 {0} 项文件变更", [changed.length])}</strong>
-                  {addedCount > 0 && (
-                    <span className="file-action-badge" data-action="add">
-                      {t("新增")} {addedCount}
-                    </span>
-                  )}
-                  {replacedCount > 0 && (
-                    <span className="file-action-badge" data-action="replace">
-                      {t("替换")} {replacedCount}
-                    </span>
-                  )}
-                  {removedCount > 0 && (
-                    <span className="file-action-badge" data-action="remove">
-                      {t("删除")} {removedCount}
-                    </span>
-                  )}
-                  {(writeBytes > 0 || backupBytes > 0) && (
-                    <span className="preview-size-meta">
-                      {writeBytes > 0 ? t("预计写入 {0}", [size(writeBytes)]) : ""}
-                      {writeBytes > 0 && backupBytes > 0 ? " · " : ""}
-                      {backupBytes > 0 ? t("新增备份 {0}", [size(backupBytes)]) : ""}
-                    </span>
-                  )}
-                </div>
-              )}
-              {plan.antiCheat && (
-                <div className="warning-banner" role="note">
-                  <ShieldAlert size={16} aria-hidden="true" />
-                  <div>
-                    <strong>
-                      {plan.antiCheat.components.length
-                        ? t("检测到反作弊组件：{0}。", [
-                            plan.antiCheat.components.join(locale() === "en-US" ? ", " : "、"),
-                          ])
-                        : t("此游戏有反作弊提示。")}
-                    </strong>{" "}
-                    {t("安装第三方 DLL 或叠加层前，请确认该游戏允许使用这些组件。")}
-                  </div>
-                </div>
-              )}
-              {plan.conflicts.length > 0 && (
-                <div className="error" role="alert">
-                  {t("版本锁定或文件冲突阻止了此次操作。")}
-                  <ul>
-                    {plan.conflicts.map((reason) => (
-                      <li key={reason} className="path">
-                        {t(reason)}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-              {changed.length ? (
-                <FileChanges rows={changed} />
-              ) : (
-                <p>{t("没有需要修改的文件。")}</p>
-              )}
-              {!!kept.length && (
-                <details className="advanced">
-                  <summary>{t("保留的文件（{0}）", [kept.length])}</summary>
-                  <FileChanges rows={kept} />
-                </details>
-              )}
+              <PreviewFiles plan={plan} changed={changed} kept={kept} />
               {plan.externalSteps?.map((s, i) => (
                 <p className="path" key={i}>
                   {s.file} {s.args.join(" ")}
@@ -352,6 +473,18 @@ export function useOperation(
         ? t("神经渲染配置已处理，当前游戏的 API 或位数不支持多帧生成。")
         : t("操作完成。");
       if (result.recordWarning) onMessage(result.recordWarning, "info");
+      else if (result.package && result.componentName && result.compatibility) {
+        const label=t(result.componentName)+" "+(result.componentVersion || result.package.version), state=result.compatibility;
+        if (state.assessment==="unsupported" || state.assessment==="route-version" || state.kind==="pending")
+          onMessage(t("{0} 已入库，待适配。{1}",[label,t(state.reason)]),"info");
+        else if (result.package.component==="dlss-nr")
+          onMessage(t("{0} 已入库。游戏页会按显卡架构筛选模型。",[label]),"ok");
+        else if (state.gameSelectable && state.kind==="route")
+          onMessage(t("{0} 已入库。{1}",[label,t(state.reason)]),"ok");
+        else if (state.gameSelectable || state.ready)
+          onMessage(t("{0} 已入库，可在匹配的游戏中选择。",[label]),"ok");
+        else onMessage(t("{0} 已入库。{1}",[label,t(state.reason)]),"info");
+      }
       else onMessage(completion, "ok");
       onCompleted?.();
       return true;

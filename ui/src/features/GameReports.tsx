@@ -1,7 +1,28 @@
-import { RefreshCw } from "lucide-react";
+import { useRef } from "react";
+import {
+  Activity,
+  ArrowRight,
+  Gauge,
+  HardDrive,
+  Link2,
+  RefreshCw,
+  RotateCcw,
+  ShieldAlert,
+  SunMedium,
+} from "lucide-react";
 import { t } from "../i18n";
 import { diagnosticChecks, diagnosticConflicts, vramEstimateLevel } from "../diagnostics";
 import type { StatusDiagnostics } from "../types";
+
+const checkIcons = [
+  ShieldAlert,
+  Link2,
+  Activity,
+  SunMedium,
+  HardDrive,
+  Gauge,
+  RotateCcw,
+];
 
 function DiagnosticValue({ text }: { text: string }) {
   const last = text.slice(-1);
@@ -15,12 +36,17 @@ export function DiagnosticsPanel({
   busy = false,
   onRefresh,
   onFixEarlyLoad,
+  onOpenGraphics,
+  onOpenComponents,
 }: {
   diagnostics: StatusDiagnostics;
   busy?: boolean;
   onRefresh?: () => void;
   onFixEarlyLoad?: () => void;
+  onOpenGraphics?: () => void;
+  onOpenComponents?: () => void;
 }) {
+  const evidenceRef = useRef<HTMLDetailsElement>(null);
   const d = diagnostics.coExecution || {};
   const conflictRows = diagnosticConflicts(diagnostics);
   const conflicts = conflictRows?.length || 0;
@@ -31,7 +57,23 @@ export function DiagnosticsPanel({
   const budgetLevel = vramEstimateLevel(budget);
   const combinedTone = diagnostics.combinedStatus === "verified" ? "ok"
     : ["experimental", "incompatible"].includes(diagnostics.combinedStatus || "") ? "warn" : "";
-  const pct = Math.max(0, Math.min(100, Number(budget?.usagePercent) || 0));
+  const usagePct = Math.max(0, Number(budget?.usagePercent) || 0);
+  const pct = Math.min(100, usagePct);
+  const totalMb = Number(budget?.vramTotalMB) || 0;
+  const estTotalMb = Number(budget?.estimatedTotalMB) || 0;
+  const nrMb = Math.max(0, Number(budget?.neuralOverheadMB) || 0);
+  const mfgMb = Math.max(0, Number(budget?.mfgOverheadMB) || 0);
+  const baseMb = Math.max(0, estTotalMb - nrMb - mfgMb);
+  const hasSegments = totalMb > 0 && budget?.usagePercent != null;
+  const rawBasePct = hasSegments ? (baseMb / totalMb) * 100 : 0;
+  const rawNrPct = hasSegments ? (nrMb / totalMb) * 100 : 0;
+  const rawMfgPct = hasSegments ? (mfgMb / totalMb) * 100 : 0;
+  const rawSum = rawBasePct + rawNrPct + rawMfgPct;
+  const segmentScale = rawSum > 0 ? pct / rawSum : 0;
+  const basePct = rawBasePct * segmentScale;
+  const nrPct = rawNrPct * segmentScale;
+  const mfgPct = rawMfgPct * segmentScale;
+  const vramTone = budgetLevel === "critical" ? "danger" : budgetLevel === "caution" ? "warn" : budgetLevel === "safe" ? "ok" : "";
   const resourceLabel = diagnostics.resourceLabel || (diagnostics.resourceTier === "full" ? "100% 原生满血" : diagnostics.resourceTier === "saving" ? "75% 省显存" : undefined);
   const rows: [string, string, ("ok" | "warn" | "danger")?][] = [
     [t("神经渲染状态"), diagnostics.neuralStatus || "—"],
@@ -41,6 +83,12 @@ export function DiagnosticsPanel({
     [t("错误日志"), !diagnostics.errorLogs ? t("尚无检查数据") : errors ? t("{0} 项异常", [String(errors)]) : t("无错误记录（0 项异常）"), !diagnostics.errorLogs ? undefined : errors ? "warn" : "ok"],
     [t("备份状态"), diagnostics.backupStatus || "—", d.backupCheck?.ok === false ? "warn" : d.backupCheck?.hasManifest ? "ok" : undefined],
   ];
+  const scrollToEvidence = () => {
+    const el = evidenceRef.current;
+    if (!el) return;
+    el.open = true;
+    el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  };
   return (
     <section className="runtime-block checks-panel">
       <div className="section-toolbar">
@@ -58,7 +106,7 @@ export function DiagnosticsPanel({
           )}
           {onRefresh && (
             <button type="button" disabled={busy} onClick={onRefresh}>
-              <RefreshCw size={15} />
+              <RefreshCw size={15} className={busy ? "refresh-spinning" : undefined} />
               {t("重新检查")}
             </button>
           )}
@@ -80,7 +128,7 @@ export function DiagnosticsPanel({
           ))}
         </div>
         {budget && (
-          <div className="vram-bar">
+          <div className="vram-bar" data-tone={vramTone || undefined}>
             <div className="vram-head">
               <span>
                 {t("1080p 显存参考估算")}
@@ -88,19 +136,40 @@ export function DiagnosticsPanel({
                   ? ` · ${t("附加开销 +{0} MiB", [budget.totalAddedOverheadMB])}`
                   : ""}
               </span>
-              <DiagnosticValue text={budget.estimatedTotalMB == null ? t(budget.summary || "暂无显存估算") : budget.usagePercent == null || !budget.vramTotalMB
-                  ? t("参考占用 {0} MiB，未检测到显存容量", [budget.estimatedTotalMB ?? "—"])
-                  : t("参考占用 {0} / {1} MiB（{2}% · 预计余量 {3} MiB）", [
-                  budget.estimatedTotalMB ?? "—", budget.vramTotalMB,
-                  budget.usagePercent, budget.headroomMB ?? "—",
-                ])} />
+              {hasSegments ? (
+                <div className="vram-hero">
+                  <strong className="vram-pct num-flash" key={usagePct} data-tone={vramTone || undefined}>{usagePct}%</strong>
+                  <span className="vram-hero-detail">
+                    <DiagnosticValue text={t("参考占用 {0} / {1} MiB（预计余量 {2} MiB）", [
+                      budget.estimatedTotalMB ?? "—", budget.vramTotalMB, budget.headroomMB ?? "—",
+                    ])} />
+                  </span>
+                </div>
+              ) : (
+                <DiagnosticValue text={budget.estimatedTotalMB == null ? t(budget.summary || "暂无显存估算") : t("参考占用 {0} MiB，未检测到显存容量", [budget.estimatedTotalMB ?? "—"])} />
+              )}
             </div>
-            {!!budget.vramTotalMB && budget.usagePercent != null && <div className="vram-track" role="meter" aria-label={t("1080p 显存参考估算")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
-              <i style={{ width: `${pct}%` }} className={budgetLevel === "critical" ? "danger" : budgetLevel === "caution" ? "warn" : ""} />
-            </div>}
-            {budget.neuralOverheadMB != null && budget.mfgOverheadMB != null && (
-              <small className="vram-breakdown">{t("神经渲染 +{0} MiB · 多帧生成 +{1} MiB", [budget.neuralOverheadMB, budget.mfgOverheadMB])}</small>
+            {hasSegments && (
+              <div className="vram-track" role="meter" aria-label={t("1080p 显存参考估算")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-valuetext={`${usagePct}%`}>
+                {basePct > 0 && (
+                  <i
+                    className={`vram-seg-base ${budgetLevel === "critical" ? "danger" : budgetLevel === "caution" ? "warn" : ""}`}
+                    style={{ width: `${basePct}%` }}
+                  />
+                )}
+                {nrPct > 0 && <i className="vram-seg-nr" style={{ width: `${nrPct}%` }} />}
+                {mfgPct > 0 && <i className="vram-seg-mfg" style={{ width: `${mfgPct}%` }} />}
+                <span className="vram-threshold" aria-hidden="true" title={t("92% 高占用警戒线")} />
+              </div>
             )}
+            {budget.neuralOverheadMB != null && budget.mfgOverheadMB != null && (
+              <div className="vram-legend">
+                {baseMb > 0 && <span className="vram-legend-item"><i className={`vram-dot-base ${vramTone}`} />{t("游戏基线 {0} MiB", [baseMb])}</span>}
+                <span className="vram-legend-item"><i className="vram-dot-nr" />{t("神经渲染 +{0} MiB", [budget.neuralOverheadMB])}</span>
+                <span className="vram-legend-item"><i className="vram-dot-mfg" />{t("多帧生成 +{0} MiB", [budget.mfgOverheadMB])}</span>
+              </div>
+            )}
+            <small className="vram-res-note">{t("1440p / 4K 分辨率下显存占用会进一步升高，实际余量以游戏运行为准。")}</small>
           </div>
         )}
       </div>
@@ -145,26 +214,44 @@ export function DiagnosticsPanel({
           </div>
         </div>
       )}
-      {!!(conflicts || errors) && <details className="diagnostic-evidence" open>
+      {!!(conflicts || errors) && <details className="diagnostic-evidence" ref={evidenceRef} open>
         <summary>{t("冲突与错误详情")}</summary>
-        <ul>{conflictRows?.map((c, i) => <li key={`conflict-${i}`}><strong>{c.code || t("DLL 冲突")}</strong> · {t(c.message || t("未知冲突"))}</li>)}
+        <ul data-copyable>{conflictRows?.map((c, i) => <li key={`conflict-${i}`}><strong>{c.code || t("DLL 冲突")}</strong> · {t(c.message || t("未知冲突"))}</li>)}
           {(diagnostics.errorLogs || []).map((text, i) => <li key={`error-${i}`}>{t(text)}</li>)}
         </ul>
       </details>}
       <div className="check-grid">
         {diagnosticChecks(diagnostics).map((check, index) => {
           const title = check.title;
+          const Icon = checkIcons[index] || ShieldAlert;
+          const action =
+            check.state !== "warn"
+              ? null
+              : index === 0 && (conflicts || errors)
+                ? { label: t("查看冲突详情"), onClick: scrollToEvidence }
+                : (index === 2 || index === 3 || index === 4) && onOpenGraphics
+                  ? { label: t("前往画质与补帧"), onClick: onOpenGraphics }
+                  : index === 6 && onOpenComponents
+                    ? { label: t("前往组件与版本"), onClick: onOpenComponents }
+                    : null;
           return (
-            <div className="check-card" key={title}>
+            <div className="check-card" key={title} data-state={check.state}>
               <div className="check-head">
                 <strong>
-                  {index + 1}. {t(title)}
+                  <Icon size={14} className="check-icon" aria-hidden="true" />
+                  <span>{t(title)}</span>
                 </strong>
                 <span className={`module-badge ${check.state === "pass" ? "ok" : check.state === "warn" ? "warn" : ""}`}>
                   {t(check.state === "pass" ? "配置检查通过" : check.state === "warn" ? "需注意" : check.state === "estimate" ? "参考估算" : check.state === "idle" ? "无需检查" : "尚未确认")}
                 </span>
               </div>
               <small>{t(check.message)}</small>
+              {action && (
+                <button type="button" className="check-action-btn" onClick={action.onClick}>
+                  {action.label}
+                  <ArrowRight size={12} aria-hidden="true" />
+                </button>
+              )}
             </div>
           );
         })}

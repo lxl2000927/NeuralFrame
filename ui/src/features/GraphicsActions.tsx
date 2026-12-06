@@ -3,17 +3,36 @@ import { Ellipsis, Undo2 } from "lucide-react";
 import type { Draft, Status } from "../types";
 import type { applyPatch } from "../domain";
 import { t } from "../i18n";
-import { moveMenuFocus } from "../menuFocus";
+import { moveMenuFocus, useMenuDisclosure } from "../menuFocus";
 
-export function ActionMenu({ children, label = "更多操作" }: { children: ReactNode; label?: string }) {
-  const [open, setOpen] = useState(false);
+export function ActionMenu({ children, label = "更多操作", triggerRef }: {
+  children: ReactNode; label?: string; triggerRef?: (node: HTMLButtonElement | null) => void;
+}) {
+  const { open, present, panel, setOpen } = useMenuDisclosure();
+  const [side, setSide] = useState<"above" | "below">("above");
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const panel = useRef<HTMLDivElement>(null);
   const initialFocus = useRef<"Home" | "End">("Home");
+  // A menu near the bottom of the window must open upward, and one with room
+  // below should expand downward; otherwise the anchored panel is clipped.
   useLayoutEffect(() => {
-    if (open) moveMenuFocus(panel.current, initialFocus.current);
-  }, [open]);
+    if (!open || !trigger.current || !panel.current) return;
+    const button = trigger.current, menu = panel.current;
+    const place = () => {
+      const anchor = button.getBoundingClientRect();
+      const below = innerHeight - anchor.bottom - 12;
+      const above = anchor.top - 12;
+      setSide(below >= menu.offsetHeight || below >= above ? "below" : "above");
+    };
+    place();
+    moveMenuFocus(menu, initialFocus.current, { preventScroll: true });
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [open, panel]);
   useEffect(() => {
     if (!open) return;
     const outside = (event: PointerEvent) => {
@@ -21,7 +40,7 @@ export function ActionMenu({ children, label = "更多操作" }: { children: Rea
     };
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
-  }, [open]);
+  }, [open, setOpen]);
   return <div className="action-menu" ref={root} onBlur={e => {
     if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setOpen(false);
   }} onKeyDown={e => {
@@ -45,12 +64,12 @@ export function ActionMenu({ children, label = "更多操作" }: { children: Rea
       setOpen(true);
     }
   }}>
-    <button ref={trigger} type="button" className="icon-button" aria-label={t(label)} title={t(label)} aria-expanded={open}
+    <button ref={node => { trigger.current = node; triggerRef?.(node); }} type="button" className="icon-button" aria-label={t(label)} title={t(label)} aria-expanded={open}
       onClick={() => {
         initialFocus.current = "Home";
         setOpen(!open);
       }}><Ellipsis size={17} /></button>
-    {open && <div ref={panel} className="action-menu-items" onPointerDownCapture={e => {
+    {present && <div ref={panel} className="action-menu-items" data-side={side} inert={!open} aria-hidden={!open || undefined} onPointerDownCapture={e => {
       if (!(e.target as Element).closest("button:enabled")) e.preventDefault();
     }} onClick={e => {
       if (!(e.target as Element).closest("button:enabled")) return;
@@ -61,25 +80,41 @@ export function ActionMenu({ children, label = "更多操作" }: { children: Rea
 }
 
 type Scope = NonNullable<Parameters<typeof applyPatch>[2]>;
-export function GraphicsActions({ draft, status, changed, busy, canRestore, undo, apply, restore, rescan, setupAction, setupBlocked, applyIssue }: {
-  draft?: Draft | null; status?: Status; changed: boolean; busy: boolean; canRestore: boolean;
+export function GraphicsActions({ draft, status, configured, changed, busy, canRestore, undo, apply, restore, rescan, setupAction, setupBlocked, applyIssue, menuPreset }: {
+  draft?: Draft | null; status?: Status; configured?: boolean; changed: boolean; busy: boolean; canRestore: boolean;
   undo: () => void; apply: (scope: Scope) => void; restore: () => void;
   rescan: () => void;
   setupAction?: () => void;
   setupBlocked: boolean;
+  menuPreset: ReactNode;
   applyIssue: (scope: Scope) => string | null | undefined;
 }) {
   const disabled = busy || !draft || !status?.ok;
   const enableBoth = !!status?.launcherProtected && !changed && draft?.neuralMode === "off" && draft.mfgMode === "off";
   const issue = !setupAction && (changed || enableBoth) ? applyIssue(enableBoth ? "enableBoth" : "changed") : null;
+  // A deployed classic route with no pending edits keeps one useful action:
+  // rescan, instead of a disabled preview and a disabled revert.
+  const rescanPrimary = !!configured && !changed && !setupAction && !enableBoth;
+  const primaryBlocked = setupAction ? busy || setupBlocked : disabled || (!changed && !enableBoth) || !!issue;
+  const blockedReason = primaryBlocked
+    ? !status?.ok ? t("读取游戏配置…")
+      : issue ? t(issue)
+        : t("先选择安装方式或路线")
+    : undefined;
   return <>
-    <button disabled={!changed || busy} onClick={undo}>{t("撤销")}</button>
-    <button className="primary" title={issue ? t(issue) : undefined} disabled={setupAction ? busy || setupBlocked : disabled || (!changed && !enableBoth) || !!issue}
-      onClick={() => setupAction ? setupAction() : apply(enableBoth ? "enableBoth" : "changed")}>
-      {t(setupAction ? "预览并应用安装方式" : enableBoth ? "一键启用神经渲染与补帧" : "预览并应用")}
-    </button>
+    {changed && <button disabled={busy} onClick={undo}>{t("撤销")}</button>}
+    {rescanPrimary ? (
+      <button className="primary" disabled={busy} onClick={rescan}>{t("重新检测文件")}</button>
+    ) : (
+      <button className="primary" title={blockedReason}
+        disabled={primaryBlocked}
+        onClick={() => setupAction ? setupAction() : apply(enableBoth ? "enableBoth" : "changed")}>
+        {t(setupAction ? (changed ? "预览并应用安装方式" : "预览推荐方案") : enableBoth ? "一键启用神经渲染与补帧" : "预览并应用")}
+      </button>
+    )}
     <ActionMenu>
-      <button disabled={busy} onClick={rescan}>{t("重新检测文件")}</button>
+      {menuPreset}
+      {!rescanPrimary && <button disabled={busy} onClick={rescan}>{t("重新检测文件")}</button>}
       {status?.launcherProtected && !enableBoth && <button disabled={disabled || !!applyIssue("enableBoth")}
         onClick={() => apply("enableBoth")}>{t("一键启用神经渲染与补帧")}</button>}
       <button disabled={disabled || !!applyIssue("both")} onClick={() => apply("both")}>{t("重新应用当前配置")}</button>

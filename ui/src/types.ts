@@ -283,7 +283,7 @@ export type Runtime = {
   message?: string;
   checkedAt: number;
   processState: string;
-  process?: {exe: string} | null;
+  process?: {exe: string; startedAt?: string; moduleError?: string | null} | null;
   nr: RuntimeItem;
   mfg: RuntimeItem;
   warnings?: string[];
@@ -293,13 +293,16 @@ export type ProxySettings = Record<string, number | boolean | string>;
 export type FileRow = {
   scope?: 'game' | 'shared';
   selectionTarget?: boolean;
+  nativeRuntimeTarget?: boolean;
   featureMismatch?: boolean;
   nativeNeural?: boolean;
   externalOwner?: string;
   bitness?: number | null;
   routeSha256?: string;
+  receiptSha256?: string;
   proxyRoute?: string;
   recordedVersion?: string;
+  writtenAt?: string | null;
   name: string;
   rel: string;
   version?: string;
@@ -312,9 +315,38 @@ export type FileRow = {
 };
 export type Inventory = {
   ok: boolean;
+  exePath?: string;
+  lastApplied?: { at: string; restartRequired?: boolean } | null;
   message?: string;
   rows: FileRow[];
   lock?: { at: string } | null;
+};
+export type PreviewImpactRole =
+  | "input" | "model" | "frame-generation" | "runtime" | "loader" | "motion"
+  | "plugin" | "config" | "shader" | "record";
+export type PreviewImpactAction = "write" | "restore" | "remove" | "reuse" | "keep";
+export type PreviewImpactEntry = {
+  role: PreviewImpactRole;
+  scope: "game" | "shared";
+  action: PreviewImpactAction;
+  /** Game-relative path for in-game files, file name for cross-game resources. */
+  file: string;
+  /** Exact plan row key, used to locate the row in the file table. */
+  path: string;
+  provider?: string;
+  version?: string;
+};
+export type PreviewImpact = {
+  schema: "neuralframe-preview-impact";
+  version: 1;
+  kind: string;
+  entries: PreviewImpactEntry[];
+  counts: {
+    game: Record<PreviewImpactAction, number>;
+    shared: Record<PreviewImpactAction, number>;
+  };
+  unclassified: number;
+  sharedChanges: number;
 };
 export type Preview = {
   notices?: string[];
@@ -322,6 +354,7 @@ export type Preview = {
   clearedSelections?: number;
   optionalDependencies?: string[];
   backupBytes?: number;
+  impact?: PreviewImpact;
   token: string;
   dir: string;
   kind: string;

@@ -18,6 +18,104 @@ const hash = data => crypto.createHash('sha256').update(data).digest('hex');
 const binary = file => /\.(dll|addon32|addon64|asi|exe)$/i.test(file);
 const known = name => /^(nvngx|_nvngx|sl\.|libxess|amd_fidelityfx|ffx_fsr|renodx|dlss5|ReShade|OptiScaler|RTXMFG|MFGUnlocker|dxgi\.dll$|d3d\d+\.dll$|opengl32\.dll$|dinput8\.dll$|winmm\.dll$)/i.test(name);
 const category = name => /nvngx_dlssnr/i.test(name) ? '神经模型' : /\.addon|\.asi/i.test(name) ? '插件' : /\.(ini|cfg|jsonc?)$/i.test(name) ? '配置' : /\.(fx|fxh|png|dds)$/i.test(name) ? '着色器 / 资源' : binary(name) ? '运行库 / 加载器' : '辅助文件';
+// Functional impact is what the change means for the game, not just which
+// files move. Every statement is derived from the reviewed plan itself (rows,
+// request kind, purposes and scopes) and is folded into the plan signature, so
+// a preview never describes work that confirmation would reject.
+const impactPatterns = [
+  [/^nvngx_dlssnr\.dll$/, 'model', 'DLSS'],
+  [/^(?:nvngx_dlssg|sl\.dlss_g)\.dll$/, 'frame-generation', 'DLSS-G'],
+  [/^libxess_fg\.dll$/, 'frame-generation', 'XeSS FG'],
+  [/^(?:ffx_fsr3frameinterpolation(?!_?swapchain)\w*|amd_fidelityfx_framegeneration_(?:dx12|vk))\.dll$/, 'frame-generation', 'FSR FG'],
+  [/^lumenite_kernel\.fx$/, 'motion', 'LumeniteFX'],
+  [/^vort_motion\.fx$/, 'motion', 'vort_Motion'],
+  [/^(?:nvngx_dlss|nvngx_dlssd)\.dll$/, 'runtime', 'DLSS'],
+  [/^sl\.[a-z0-9_]+\.dll$/, 'runtime', 'Streamline'],
+  [/^(?:libxess|libxess_dx11)\.dll$/, 'runtime', 'XeSS'],
+  [/^(?:ffx_fsr2\w*|ffx_fsr3upscaler\w*|amd_fidelityfx_(?:dx12|vk|upscaler\w*))\.dll$/, 'runtime', 'FSR'],
+  [/^reshade(?:32|64)\.dll$/, 'runtime', 'ReShade'],
+  [/^optiscaler\.(?:asi|dll)$/, 'runtime', 'OptiScaler'],
+  [/^(?:dxgi|d3d9|d3d11|d3d12|opengl32|dinput8|winmm|version)\.dll$/, 'loader'],
+];
+// Files that ship as part of a known component are described by the metadata
+// that component already carries, so the summary does not re-guess their role.
+const componentImpact = {
+  feeder: ['input', 'Feeder'],
+  'renodx-nr': ['plugin', 'RenoDX'],
+  'renodx-multipass': ['plugin', 'RenoDX'],
+  'mfg-renodx': ['frame-generation', 'RenoDX'],
+  'mfg-universal': ['frame-generation', 'MFG Unlocker'],
+  localization: ['plugin', 'NeuralFrame'],
+  overlay: ['plugin', 'NeuralFrame'],
+  encore: ['runtime', 'RTX Encore'],
+};
+let componentFiles;
+function definedImpact(lower) {
+  if (!componentFiles) {
+    const { DEFINITIONS } = require('./component-definitions');
+    componentFiles = new Map();
+    for (const [component, [role, provider]] of Object.entries(componentImpact))
+      for (const file of DEFINITIONS[component]?.files || []) componentFiles.set(file.toLowerCase(), { role, provider });
+    // Universal releases through v1.4.x shipped this older DLL name.
+    componentFiles.set('rtxmfg.dll', { role: 'frame-generation', provider: 'MFG Unlocker' });
+  }
+  return componentFiles.get(lower) || null;
+}
+// A generic PE extension alone cannot identify a file's role in the game.
+function impactRole(name, scope) {
+  const lower = String(name).toLowerCase();
+  const defined = definedImpact(lower);
+  if (defined) return defined;
+  for (const [pattern, role, provider] of impactPatterns)
+    if (pattern.test(lower)) return provider ? { role, provider } : { role };
+  if (scope === 'shared' && lower === 'installs.json') return { role: 'record' };
+  // dgVoodoo writes `.conf`, which the coarse category calls an auxiliary file.
+  if (/\.(?:conf|ini|cfg|jsonc?|toml|ya?ml)$/i.test(lower)) return { role: 'config' };
+  if (/\.(?:fx|fxh|png|dds)$/.test(lower)) return { role: 'shader' };
+  if (/\.(?:asi|addon32|addon64)$/.test(lower)) return { role: 'plugin' };
+  return null;
+}
+// A kept file was not written; purpose 'reuse' additionally says the plan
+// deliberately reuses the game's own copy instead of installing one.
+function impactAction(row, kind) {
+  if (row.action === 'add' || row.action === 'replace')
+    return ['restore', 'component-rollback'].includes(kind) ? 'restore' : 'write';
+  if (row.action === 'remove') return 'remove';
+  return row.purpose === 'reuse' ? 'reuse' : 'keep';
+}
+function impactFor(kind, rows, sharedRoot) {
+  const empty = () => ({ write: 0, restore: 0, remove: 0, reuse: 0, keep: 0 });
+  const counts = { game: empty(), shared: empty() }, entries = [];
+  let unclassified = 0;
+  for (const row of rows) {
+    const action = impactAction(row, kind), outsideGame = row.scope === 'shared';
+    const changesFile = row.action !== 'keep';
+    // Only the manager's shared layer is cross-game. Another path outside the
+    // game (settings, cache) is not a shared component and gets no claim.
+    if (outsideGame && key(path.dirname(String(row.rel))) !== key(sharedRoot)) {
+      if (changesFile) unclassified += 1;
+      continue;
+    }
+    const scope = outsideGame ? 'shared' : 'game';
+    counts[scope][action] += 1;
+    if (action === 'keep') continue;
+    const file = scope === 'game' ? row.rel : (row.name || path.basename(row.rel));
+    const target = impactRole(path.basename(file), scope);
+    if (!target) {
+      if (changesFile) unclassified += 1;
+      continue;
+    }
+    const info = action === 'write' || action === 'restore' ? row.after : row.before;
+    entries.push({ role: target.role, scope, action, file, path: String(row.rel),
+      ...(target.provider && { provider: target.provider }),
+      ...(info?.version && { version: info.version }) });
+  }
+  const shared = counts.shared;
+  // Reusing or keeping a shared file changes nothing for the other games, so
+  // only actual writes, restores and removals count as a cross-game change.
+  return { schema: 'neuralframe-preview-impact', version: 1, kind, entries, counts, unclassified,
+    sharedChanges: shared.write + shared.restore + shared.remove };
+}
 const err = (code, message) => Object.assign(new Error(message), { code });
 function regularFile(file) {
   const stat = fs.lstatSync(file, {throwIfNoEntry:false});
@@ -74,6 +172,7 @@ class ComponentReview {
     const files = new Map();
     const add = rel => { const file = journal.safePath(dir, rel); files.set(key(file), file); };
     const deploy = require('./component-deploy'), pinned = deploy.routeFileHashes(manifest);
+    const nativeRuntime = includeTargets && deploy.nativeRuntimeTargets(scan,manifest);
     const candidates = new Set();
     for (const file of deploy.candidateFiles(dir, scan, manifest, known)) {
       if (fs.existsSync(file) && !fs.statSync(file).isFile()) continue;
@@ -148,6 +247,8 @@ class ComponentReview {
       rows.push({ rel, scope:'game', name: path.basename(file), category: category(file), ...info, present: !!info, featureMismatch,
         proxyRoute, externalOwner, nativeNeural: nativePair.has(pathKey(file)) || undefined,
         routeSha256: pinned.get(id),
+        nativeRuntimeTarget: nativeRuntime && nativeRuntime.has(path.resolve(file).toLowerCase()) || undefined,
+        receiptSha256: receipt?.sha256,
         recordedVersion: original?.newVersion || undefined,
         selectionTarget: includeTargets && !!scan.chosen && (!installedExe || key(scan.chosen.path) === key(installedExe)) &&
           candidates.has(key(file)) && !externalOwner && !featureMismatch && !pinned.has(id) && !isProtected(file),
@@ -345,11 +446,12 @@ class ComponentReview {
     const optionalDependencies = [...state.optionalDependencies];
     const lock = inventory.lock;
     const notices = [...state.notices];
+    const impact = impactFor(request.kind, rows, vulkanDirectory(path.dirname(this.root)));
     const signature = hash(JSON.stringify({ request, rows: rows.map(r => [r.rel, r.action, r.before?.sha256, r.after?.sha256, r.source,r.purpose]), optionalDependencies, ownershipConflicts, notices, externalSteps: state.externalSteps, antiCheat, backupBytes,
-      restoreLock:request.kind === 'restore' ? lock : undefined }));
+      restoreLock:request.kind === 'restore' ? lock : undefined, impact }));
     return { rows, conflicts, optionalDependencies, ...(notices.length && {notices}), ...(result?.clearedSelections && {clearedSelections:result.clearedSelections}),
       ...(ownershipConflicts.length && {ownershipConflicts}), ...(kitDirs.length && {kitDirs}),
-      signature, lock, externalSteps: state.externalSteps, internalFiles: new Set(internal).size, antiCheat, backupBytes };
+      signature, lock, impact, externalSteps: state.externalSteps, internalFiles: new Set(internal).size, antiCheat, backupBytes };
   }
   async run(dir, request, work, token) {
     if (typeof dir !== 'string' || !path.isAbsolute(dir) || !fs.existsSync(dir)) throw err('errUnsafeTarget', '无效的游戏目录');
@@ -401,7 +503,10 @@ class ComponentReview {
         if (actual && actual.sha256 === row.after?.sha256) record.receipts[row.rel] = { ...actual, source: row.source || '管理器', writtenAt: at };
         else delete record.receipts[row.rel];
       }
-      record.lastApplied = { at, request, restartRequired: request.kind !== 'restore' };
+      // Reusing the same files leaves the current session and its evidence valid.
+      const changedDeployment = plan.rows.some(row => row.action !== 'keep') || plan.externalSteps?.length;
+      if (changedDeployment || request.kind === 'restore')
+        record.lastApplied = { at, request, restartRequired: request.kind !== 'restore' };
       if (request.kind === 'restore') record.lock = null;
       await this.save(dir, record);
     } catch (error) { result.recordWarning = `操作完成，但组件记录未保存：${error.message}`; }

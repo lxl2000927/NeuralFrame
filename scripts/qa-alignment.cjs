@@ -8,24 +8,93 @@ async function verifyLargeType() {
     env:{NEURALFRAME_QA_LANGUAGE:'en'}});
   try {
     const page=await app.firstWindow();
+    const errors=[];
+    page.on('pageerror',error=>errors.push(error.message));
+    page.on('console',message=>{if(message.type()==='error') errors.push(message.text());});
+    page.setDefaultTimeout(8000);
+    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].showInactive());
     await page.setViewportSize({width:960,height:640});
     const nav=page.getByRole('navigation');
     const sizes=async value=>{
       await page.evaluate(size=>localStorage.setItem('neuralframe.fontScale',String(size)),value);
       await page.reload();
+      await expect(nav).toHaveAttribute('data-pill-ready','true');
       await nav.getByRole('button',{name:'Overlay',exact:true}).click();
-      const intro=page.locator('.overlay-intro p'), hint=page.locator('.overlay-connection-hint');
-      await expect(hint).toBeVisible();
-      return Promise.all([intro,hint].map(locator=>locator.evaluate(el=>parseFloat(getComputedStyle(el).fontSize))));
+      const labels=[page.locator('.overlay-intro p'),page.locator('.overlay-connection-hint')];
+      for(const label of labels)await expect(label).toBeVisible();
+      const fontSize=label=>label.evaluate(el=>parseFloat(getComputedStyle(el).fontSize));
+      const measured=await Promise.all(labels.map(fontSize));
+      await page.getByRole('button',{name:'Interactive preview',exact:true}).click();
+      const note=page.locator('.overlay-preview-modal').getByText('Changes apply in preview only',{exact:true});
+      await expect(note).toBeVisible();
+      measured.push(await fontSize(note));
+      await page.keyboard.press('Escape');
+      await expect(note).toHaveCount(0);
+      return measured;
     };
     const small=await sizes(12), large=await sizes(18);
     assert.ok(large.every((px,i)=>px>small[i]*1.4),JSON.stringify({small,large}));
+    await page.evaluate(async()=>{
+      const game='D:\\QA\\Game';
+      await window.lab.install(game, game+'\\game.exe', 'native', 'auto', 'route-plan');
+      window.qa.setReceiptExe('game.exe');
+    });
     await nav.getByRole('button',{name:'Games',exact:true}).click();
+    await page.getByRole('tab',{name:'Compatibility & VRAM',exact:true}).click();
+    await page.getByRole('tabpanel').getByRole('button',{name:'Recheck',exact:true}).click();
+    await page.getByRole('tab',{name:'Graphics & frame generation',exact:true}).click();
+    const strip=page.locator('.tabs-capsule');
+    const runtimeTab=page.getByRole('tab',{name:'Runtime diagnostics',exact:true});
+    const outputLink=page.locator('.deployment-verification').getByRole('button',{name:/^Output/});
+    const selectedTabInStrip=()=>runtimeTab.evaluate(el=>{
+      const strip=el.parentElement, box=el.getBoundingClientRect(), viewport=strip.getBoundingClientRect();
+      return strip.scrollWidth>strip.clientWidth && strip.scrollLeft>0 &&
+        getComputedStyle(strip,'::-webkit-scrollbar').display!=='none' &&
+        box.left>=viewport.left && box.right<=viewport.left+strip.clientLeft+strip.clientWidth+1;
+    });
+    for (let jump=0;jump<2;jump++) {
+      // Repeat while already on the diagnostics tab after browsing the strip manually.
+      await strip.evaluate(el=>{el.scrollLeft=0;});
+      await outputLink.click();
+      await expect(runtimeTab).toHaveAttribute('aria-selected','true');
+      await expect(page.locator('[data-verification-target="output"]')).toBeFocused();
+      await expect.poll(selectedTabInStrip).toBe(true);
+    }
+    if(output)await page.screenshot({path:path.join(output,'game-verification-output-960.png'),animations:'disabled'});
+    await page.setViewportSize({width:1440,height:850});
+    await expect.poll(()=>strip.evaluate(el=>el.scrollWidth-el.clientWidth)).toBe(0);
+    await page.setViewportSize({width:960,height:640});
+    await expect.poll(selectedTabInStrip).toBe(true);
+    await runtimeTab.press('Home');
+    await expect(page.getByRole('tab',{name:'Graphics & frame generation',exact:true})).toBeFocused();
+    await page.getByRole('radiogroup',{name:'Frame multiplier',exact:true}).getByRole('radio',{name:/^3×/}).click();
+    const footer=page.locator('.apply-bar'), status=footer.locator('.apply-scope > span').first();
+    const presets=footer.getByRole('button',{name:'Configuration presets',exact:true});
+    await expect(footer.getByRole('button',{name:'Review & apply',exact:true})).toBeEnabled();
+    await expect(status).toHaveText('1 pending change');
+    const verification=page.locator('.deployment-verification');
+    const [headingBox, verificationBox]=await Promise.all([page.locator('.game-overview').boundingBox(),verification.boundingBox()]);
+    assert.ok(headingBox && verificationBox && Math.abs(headingBox.x-verificationBox.x)<=1,'verification aligns to the game header');
+    assert.ok(await verification.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'verification wraps at the larger English font size');
+    assert.ok(await status.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'pending change count fits next to the primary action');
     const target=page.locator('.apply-target bdi');
     await expect(target).toHaveText('game.exe');
     assert.ok(await target.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'short executable name fits at 18px in English');
     const buttons=page.locator('.apply-bar button:visible');
     for(const button of await buttons.all())await expect(button).toBeInViewport();
+    if(output)await page.screenshot({path:path.join(output,'game-en-18-draft-960.png'),animations:'disabled'});
+    await expect(presets).toHaveCount(0);
+    const more=footer.getByRole('button',{name:'More actions',exact:true});
+    await more.press('ArrowDown');await expect(presets).toBeFocused();
+    await page.keyboard.press('Enter');
+    const presetDialog=page.getByRole('dialog',{name:'Local configuration presets'});
+    await expect(presetDialog.getByRole('textbox',{name:'Preset name'})).toBeFocused();
+    await page.keyboard.press('Escape');await expect(more).toBeFocused();
+    await page.setViewportSize({width:1440,height:850});
+    await expect(footer.locator(':scope > div > button').filter({hasText:'Configuration presets'})).toBeVisible();
+    await require('./qa-surface-motion.cjs')(app,page,output);
+    await expect(page.locator('vite-error-overlay')).toHaveCount(0);
+    assert.deepEqual(errors,[]);
   } finally {await close();}
 }
 
@@ -70,7 +139,11 @@ async function verifyHomeCards() {
     for (const [width, count] of [[1440,4], [960,3], [540,2], [420,1]]) {
       await page.setViewportSize({width, height:700});
       await page.mouse.move(0, 0);
-      await expect(card.locator('.card-actions')).toHaveCSS('opacity', '1');
+      const actions = card.locator('.card-actions');
+      assert.ok(await actions.evaluate(el => Number(getComputedStyle(el).opacity) >= 0.75), 'Idle cover actions remain visible');
+      await actions.getByRole('button').first().focus();
+      await expect(actions).toHaveCSS('opacity', '1');
+      await actions.getByRole('button').first().blur();
       await expect(card.locator('.card-actions button')).toHaveCount(3);
       await expect(row).toHaveCSS('mask-image', 'none');
       const names = Array.from({length:count}, (_, i) => 'Card ' + i);
@@ -129,10 +202,10 @@ async function verifyHomeCards() {
         const edges = [4, height - 5].map(y =>
           [...image.crop({x:Math.floor(width / 2), y, width:1, height:1}).toBitmap().subarray(0,3)]);
         const middle = image.crop({x:0, y:Math.floor(height / 2), width, height:1}).toBitmap();
-        const rightSubject = middle.some((blue, i) => i % 4 === 0 && blue > 235 && middle[i+1] < 20 && middle[i+2] > 235);
+        const rightSubject = middle.some((blue, i) => i % 4 === 0 && Math.min(blue, middle[i+2]) - middle[i+1] > 100);
         return {edges, rightSubject};
       }, png.toString('base64'));
-      assert.ok(paint.edges.every(([b,g,r]) => g > 235 && b < 20 && r < 20), 'The source image must reach both edges of the card: ' + JSON.stringify(paint.edges));
+      assert.ok(paint.edges.every(([b,g,r]) => g - Math.max(b,r) > 85), 'Green artwork reaches both edges through the cover gradient: ' + JSON.stringify(paint.edges));
       if (index === 1) assert.ok(paint.rightSubject, 'The wide Steam hero keeps the right-side subject in frame');
       if (index === 2) assert.ok(await cover.locator('img').evaluate(img => {
         const rect = img.getBoundingClientRect();
@@ -190,8 +263,12 @@ async function verifyGameFooter(page) {
   await aligned();
   const wrapped = await footer.boundingBox();
   await page.getByRole('tab', {name:'组件与版本', exact:true}).click();
-  await expect(footer.getByRole('button', {name:'导出诊断报告'})).toBeVisible();
-  assert.ok((await footer.boundingBox()).height < wrapped.height, 'The shared row shrinks with fewer actions');
+  await footer.getByRole('button',{name:'更多操作'}).click();
+  await expect(page.getByRole('button', {name:'导出诊断报告'})).toBeVisible();
+  await page.keyboard.press('Escape');
+  const afterTab = await footer.boundingBox();
+  assert.ok(afterTab.height <= wrapped.height + 1,
+    `The shared row does not grow when the tab changes its actions (${wrapped.height} -> ${afterTab.height})`);
   await aligned();
 }
 
@@ -350,7 +427,8 @@ async function verifyFilteredListKeyboard(page) {
    const card=document.createElement('div'); card.className=name; document.body.append(card);
    const radius=getComputedStyle(card).borderTopLeftRadius; card.remove(); return radius;
  }));
- assert.deepEqual(radii,['8px','8px']);
+ const cardRadius=await p.locator('html').evaluate(el=>getComputedStyle(el).getPropertyValue('--radius').trim());
+ assert.ok(parseFloat(cardRadius)>0);assert.deepEqual(radii,[cardRadius,cardRadius]);
  await font.focus();await p.keyboard.press('Home');for(let index=0;index<4;index++)await p.keyboard.press('ArrowRight');
  await expect(font).toHaveValue('16');assert.equal(await p.evaluate(()=>localStorage.getItem('neuralframe.fontScale')),'16');
  assert.equal(await p.evaluate(()=>document.documentElement.style.getPropertyValue('--user-font-size')),'16px');
@@ -360,9 +438,12 @@ async function verifyFilteredListKeyboard(page) {
    await themePicker.click();await p.getByRole('option',{name:theme,exact:true}).click();
    await expect(themePicker).toHaveText(theme);
    await expect(p.locator('html')).toHaveAttribute('data-theme',width===720?'dark':'light');
-   const content=await selected.getByRole('heading',{name:'界面外观'}).boundingBox();
-   const primary=await p.locator('.sidebar').boundingBox();
-   assert.ok(content.x-primary.x-primary.width<=32,'Settings content begins beside the main sidebar');
+   const aligned=await selected.evaluate(panel=>{
+     const strip=panel.closest('.settings-page').querySelector('.settings-tabs').getBoundingClientRect();
+     const heading=panel.querySelector('h2').getBoundingClientRect();
+     return Math.abs(strip.left-heading.left)<=1 && Math.abs(strip.right-heading.right)<=panel.offsetWidth-panel.clientWidth+1;
+   });
+   assert.ok(aligned,'Settings content and categories share their responsive column');
    assert.ok(await selected.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'The selected page fits the viewport');
    await expect(font).toHaveValue('16');
    const dimensions=await p.evaluate(()=>({client:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth}));assert.ok(dimensions.scroll<=dimensions.client+1,JSON.stringify(dimensions));
@@ -375,7 +456,11 @@ async function verifyFilteredListKeyboard(page) {
  await expect(presetName).toBeFocused();await expect(save).toBeDisabled();
  await expect.poll(()=>p.evaluate(()=>window.qa.audit().selectionReads)).toBeGreaterThan(0);
  assert.equal(await p.evaluate(()=>window.qa.audit().gameLibraryReads || 0),readsBeforePreset,'Opening presets only reads the saved component choices');
- await expect(presetName).toHaveCSS('outline-offset','-2px');await expect(presetName).toHaveCSS('box-shadow','none');
+ assert.ok(await presetName.evaluate(el=>{
+   const style=getComputedStyle(el);
+   return el.matches(':focus') && style.outlineStyle!=='none' && parseFloat(style.outlineWidth)>=1 &&
+     style.outlineColor!=='rgba(0, 0, 0, 0)' && parseFloat(style.outlineOffset)<=0;
+ }),'The focused preset name has a visible inset outline');
  const inputBox=await presetName.boundingBox(), saveBox=await save.boundingBox();
  assert.ok(Math.abs(inputBox.height-saveBox.height)<=1,'Preset name and save button align');
  await presetName.fill('QA quality');await expect(save).toBeEnabled();await presetName.press('Enter');await expect(save).toBeDisabled();

@@ -1,12 +1,14 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { Check, ChevronDown } from "lucide-react";
 import { t } from "../i18n";
 import { getBridge } from "../bridge";
 import { navigateRadioGroup, Select } from "../components";
 import { errorText, gameRouteLabels as routes, getRouteCardMeta, isNvidiaOnlyRoute, neuralGpuReason, sameExecutable, size, usesFramePanel } from "../domain";
 import type { Details, ForeignInstallInfo, MessageFn, Status } from "../types";
+import { buildSetupSummary, type ExecutableWithEvidence, type SetupSummaryContext } from "./setupSummary";
 import * as installRoutes from "../../../src/shared/install-routes.js";
 import * as renderingApi from "../../../src/shared/rendering-api.js";
+export type { SetupSummaryContext };
 
 export function formatForeignInstall(item: ForeignInstallInfo) {
   if (item.id === "dlss5-master") {
@@ -75,9 +77,11 @@ export function resolveSetup(details: Details, selection: SetupSelection | null,
   return { exe, target, available, selectable, routeIssues, route, encoreIssue, graphicsIssue, afmf, frameNotice, protectedGame, recommended, recommendationReason, installed, ownsInstall, deploymentIssue };
 }
 
-export function GameSetup({ dir, details, status, busy, selection, onChange, onSelectExe, onViewFrameRoute, message, onUpdated }: {
+export function GameSetup({ dir, details, status, busy, selection, summaryContext, componentRevision, onChange, onSelectExe, onViewFrameRoute, message, onUpdated }: {
   dir: string; details: Details; status?: Status; busy: boolean;
-  selection: SetupSelection | null; onChange: (selection: SetupSelection | null) => void; onSelectExe: (exePath:string) => void; onViewFrameRoute: (selection: SetupSelection) => void;
+  selection: SetupSelection | null;
+  summaryContext?: SetupSummaryContext; componentRevision:number;
+  onChange: (selection: SetupSelection | null) => void; onSelectExe: (exePath:string) => void; onViewFrameRoute: (selection: SetupSelection) => void;
   message: MessageFn; onUpdated: () => void;
 }) {
   const { exe, target, available, selectable, routeIssues, route, protectedGame, recommended, recommendationReason, installed, ownsInstall, frameNotice, afmf, deploymentIssue } = resolveSetup(details, selection, status?.hardware);
@@ -94,7 +98,7 @@ export function GameSetup({ dir, details, status, busy, selection, onChange, onS
     getBridge().optiscalerBuilds(dir).then(result => { if (alive) setBuilds(result); })
       .catch(e => { if (alive) message(errorText(e), "error"); });
     return () => { alive = false; };
-  }, [dir, route, protectedGame, details.preferredOptiVersion, message]);
+  }, [dir, route, protectedGame, details.preferredOptiVersion, componentRevision, message]);
   const save = async (fn: () => Promise<void>) => {
     if (lock.current || busy) return;
     lock.current = true; setSaving(true);
@@ -125,10 +129,24 @@ export function GameSetup({ dir, details, status, busy, selection, onChange, onS
   });
   const activeRoute = protectedGame ? "wuwa-proxy" : route;
   const focusRoute = selectable.includes(activeRoute) ? activeRoute : orderedRoutes.find(id => selectable.includes(id));
-  const activeMeta = getRouteCardMeta(activeRoute, target);
+  const pendingRoute = !protectedGame && !!selection && selectable.includes(route) && installed !== route;
+  const pendingTitle = pendingRoute ? t(getRouteCardMeta(route, target).title) : "";
   const currentVersion = protectedGame ? status?.nativeRuntimeStack?.sr?.version || details.currentDlss?.version : details.currentDlss?.version;
   const inspectedTarget = sameExecutable(exe?.path, details.exePath);
   const hasNeuralConsumer = status?.neural?.dependencies?.hasConsumer;
+  const summary = buildSetupSummary({
+    exe: exe as ExecutableWithEvidence | undefined,
+    target: target as ExecutableWithEvidence | null,
+    activeRoute,
+    installed,
+    protectedGame,
+    details,
+    status,
+    inspectedTarget,
+    setupPending: pendingRoute,
+    summaryContext,
+    t,
+  });
   const installedBackend = installed === "wuwa-proxy" ? "version.dll"
     : installed === "hud" ? t("无")
     : installed === "encore" ? "RTX Encore"
@@ -207,13 +225,19 @@ export function GameSetup({ dir, details, status, busy, selection, onChange, onS
         <div className="setup-field setup-wide route-picker">
           <div className="mode-caption">
             <span>{t("实现方案")}</span>
-            <small id={routeGroupId + "-scope"}>{t(protectedGame ? "由启动器保护路线固定" : "自动推荐 · 可直接切换对比")}</small>
+            {protectedGame && <small id={routeGroupId + "-scope"}>{t("由启动器保护路线固定")}</small>}
             {!protectedGame && preferredRecommended && route !== preferredRecommended && available.includes(preferredRecommended) && (
               <button type="button" className="component-text-button route-reset-btn" onClick={() => chooseRoute(preferredRecommended)}>
                 {t("恢复推荐方案")}
               </button>
             )}
           </div>
+          {!protectedGame && preferredRecommended && (
+            <p className="route-recommendation" id={routeGroupId + "-reason"}>
+              <strong>{t("推荐使用 {0}", [t(getRouteCardMeta(preferredRecommended, target).title)])}</strong>
+              {recommendationReason && <span>{t(recommendationReason)}</span>}
+            </p>
+          )}
           <div className="route-cards" role="radiogroup" aria-label={t("实现方案")} data-value={activeRoute} onKeyDown={navigateRadioGroup}>
             {orderedRoutes.map(id => {
               const meta = getRouteCardMeta(id, target);
@@ -222,7 +246,7 @@ export function GameSetup({ dir, details, status, busy, selection, onChange, onS
               const needsNvidiaTag = gpu?.nvidiaPresent === false && isNvidiaOnlyRoute(id);
               const issue = routeIssues.get(id);
               const cardId = routeGroupId + "-" + id;
-              const note = isRecommended ? recommendationReason : issue && issue !== commonIssue ? issue : null;
+              const note = issue && issue !== commonIssue ? issue : null;
               return (
                 <button
                   key={id}
@@ -232,7 +256,9 @@ export function GameSetup({ dir, details, status, busy, selection, onChange, onS
                   data-route={id}
                   aria-checked={activeRoute === id}
                   aria-labelledby={cardId + "-head " + cardId + "-tags"}
-                  aria-describedby={note ? cardId + "-note" : commonIssue ? routeGroupId + "-issue" : protectedGame ? routeGroupId + "-scope" : undefined}
+                  aria-describedby={[meta.summary && cardId + "-summary", note && cardId + "-note",
+                    commonIssue && routeGroupId + "-issue", isRecommended && routeGroupId + "-reason",
+                    protectedGame && routeGroupId + "-scope"].filter(Boolean).join(" ") || undefined}
                   tabIndex={id === focusRoute ? 0 : -1}
                   disabled={protectedGame || !selectable.includes(id)}
                   title={issue ? t(issue) : undefined}
@@ -240,10 +266,14 @@ export function GameSetup({ dir, details, status, busy, selection, onChange, onS
                 >
                   <span id={cardId + "-head"} className="route-card-head">
                     <strong>{t(meta.title)}</strong>
-                    {isInstalled && <span className="route-pill installed">{t("已安装")}</span>}
-                    {isRecommended && <span className="route-pill recommended">{t("推荐")}</span>}
+                    <Check size={15} className="route-check" aria-hidden="true" />
                   </span>
+                  {meta.summary && <span id={cardId + "-summary"} className="route-card-description">{t(meta.summary)}</span>}
                   <span id={cardId + "-tags"} className="route-card-tags">
+                    {isRecommended && <span className="route-pill recommended">{t("推荐")}</span>}
+                    {isInstalled && <span className="route-pill installed">{t("已安装")}</span>}
+                    {id === activeRoute && !protectedGame && !installed && !pendingRoute && !issue &&
+                      <span className="route-tag">{t("尚未部署")}</span>}
                     {needsNvidiaTag && <span className="route-tag warn">{t("需 N 卡")}</span>}
                     {!needsNvidiaTag && issue && <span className="route-tag warn">{t("不可用")}</span>}
                     {meta.tags.map(tag => <span key={tag} className="route-tag">{t(tag)}</span>)}
@@ -256,7 +286,9 @@ export function GameSetup({ dir, details, status, busy, selection, onChange, onS
           {commonIssue && <p id={routeGroupId + "-issue"} className="error" role="alert">{t(commonIssue)}</p>}
           {exe?.installIssue && deploymentIssue && deploymentIssue !== commonIssue &&
             <p className="error" role="alert">{t(deploymentIssue)}</p>}
-          {activeMeta.summary && <p className="route-summary">{t(activeMeta.summary)}</p>}
+          {pendingRoute && <p className="route-change" role="status">{installed
+            ? t("已安装 {0} → 待应用 {1}", [t(getRouteCardMeta(installed, target).title), pendingTitle])
+            : t("此程序尚未安装 · 待应用 {0}", [pendingTitle])}</p>}
         </div>
         {protectedGame && <p className="footnote setup-wide">{t("官方启动器会校验游戏文件。主程序与实现方案固定；模型、加载器版本和补帧倍率可在下方调整。")}</p>}
         {!protectedGame && backend === "reshade" && target && ["dxgi", "d3d8", "d3d9", "ddraw"].includes(target.api) && target.apiLabel !== "DirectX 12" &&
@@ -292,18 +324,62 @@ export function GameSetup({ dir, details, status, busy, selection, onChange, onS
         {afmf === "afmf-fullscreen" && " " + t("RX 6000 系列需要独占全屏。")}</p>
       <button onClick={()=>void getBridge().openProject("amd-afmf").then(ok=>{if (!ok) message(t("无法打开项目链接"), "error");}).catch(e=>message(errorText(e), "error"))}>{t("查看 AMD 官方 AFMF 说明")}</button>
     </div>}
-    <dl className="setup-status">
-      <div><dt>{t("架构")}</dt><dd>{exe?.bitness ? `${exe.bitness}-bit` : t("未知")}</dd></div>
-      <div><dt>{t("渲染 API")}</dt><dd className="setup-positive">{target?.apiLabel || t("未知")}</dd></div>
-      {inspectedTarget && <div><dt>{t("已安装的后端")}</dt><dd>{installedBackend}</dd></div>}
-      {inspectedTarget ? <div><dt>DLSS</dt><dd>{currentVersion || t("未检测到")}
-        {protectedGame ? <span className="setup-version-note">{t("保留游戏原版")}</span>
-          : details.newDlss && details.newDlss !== currentVersion && selection && backend === "reshade"
-            ? <><span className="setup-version-arrow">→</span><span className="setup-positive">{details.newDlss}</span></> : null}</dd></div>
-        : <div><dt>DLSS</dt><dd>{t(exe?.hasNativeDlss === undefined ? "尚未检测" : exe.hasNativeDlss ? "检测到原生超分" : "未检测到原生超分")}</dd></div>}
-      {inspectedTarget && <><div><dt>{t("神经渲染插件")}</dt><dd>{t(hasNeuralConsumer === undefined ? "尚未检测" : hasNeuralConsumer ? "已安装" : "未安装")}</dd></div>
-      <div><dt>ReShade</dt><dd>{details.reshade?.installed ? details.reshade.version || t("已安装") : t("未安装")}</dd></div></>}
-    </dl>
+    <div className="setup-status">
+      <div className="setup-combo" aria-label={t("方案组合摘要")}>
+        <div className="setup-combo-head">
+          <span>{t("当前方案组合")}</span>
+          <span className="setup-state-text" data-state={summary.overallState}>{summary.overallLabel}</span>
+        </div>
+        <dl className="setup-combo-grid">
+          {summary.items.map(item => (
+            <div className="setup-combo-item" key={item.label}>
+              <dt>
+                <span>{item.label}</span>
+                {item.stateLabel && <span className="setup-state-tag" data-state={item.state}>{item.stateLabel}</span>}
+              </dt>
+              <dd data-state={item.state}>
+                <span>{item.value}</span>
+                {item.diff && (
+                  <small className="setup-combo-diff">
+                    <span>{item.diff.before}</span>
+                    <span className="setup-combo-arrow" aria-hidden="true">→</span>
+                    <span className="setup-combo-after">{item.diff.after}</span>
+                  </small>
+                )}
+              </dd>
+            </div>
+          ))}
+        </dl>
+        {summaryContext?.setupPending && ["native","feeder","renodx","optiscaler"].includes(activeRoute) &&
+          <p className="footnote">{t("先应用安装方式以准备路线配套文件。上方显示所选参数，首次写入和复用的文件请查看部署预览。")}</p>}
+      </div>
+      <dl className="setup-facts">
+        {summary.sharedRuntime && (
+          <div>
+            <dt>{t("共享运行库")}</dt>
+            <dd>{summary.sharedRuntime.summary}</dd>
+          </div>
+        )}
+        <div><dt>{t("架构")}</dt><dd>{exe?.bitness ? `${exe.bitness}-bit` : t("未知")}</dd></div>
+        <div>
+          <dt>{t("渲染 API")}</dt>
+          <dd className="setup-positive">
+            <span>{summary.apiEvidence.label}</span>
+            {summary.apiEvidence.evidence && (
+              <span className="setup-version-note" data-copyable>{summary.apiEvidence.evidence}</span>
+            )}
+          </dd>
+        </div>
+        {inspectedTarget && <div><dt>{t("已安装的后端")}</dt><dd>{installedBackend}</dd></div>}
+        {inspectedTarget ? <div><dt>DLSS</dt><dd><span data-copyable={!!currentVersion}>{currentVersion || t("未检测到")}</span>
+          {protectedGame ? <span className="setup-version-note">{t("保留游戏原版")}</span>
+            : details.newDlss && details.newDlss !== currentVersion && selection && backend === "reshade"
+              ? <><span className="setup-version-arrow">→</span><span className="setup-positive" data-copyable>{details.newDlss}</span></> : null}</dd></div>
+          : <div><dt>DLSS</dt><dd>{t(exe?.hasNativeDlss === undefined ? "尚未检测" : exe.hasNativeDlss ? "检测到原生超分" : "未检测到原生超分")}</dd></div>}
+        {inspectedTarget && <><div><dt>{t("神经渲染插件")}</dt><dd>{t(hasNeuralConsumer === undefined ? "尚未检测" : hasNeuralConsumer ? "已安装" : "未安装")}</dd></div>
+        <div><dt>ReShade</dt><dd data-copyable={!!(details.reshade?.installed && details.reshade.version)}>{details.reshade?.installed ? details.reshade.version || t("已安装") : t("未安装")}</dd></div></>}
+      </dl>
+    </div>
     {!protectedGame && target && installRoutes.encoreReason(target) && <p className="footnote">RTX Encore：{t(installRoutes.encoreReason(target)!)}</p>}
     {!protectedGame && frameNotice && !usesFramePanel(route) && <p className="footnote">{t(frameNotice)}</p>}
     {!protectedGame && unavailableRoutes.length > 0 && (
@@ -337,7 +413,7 @@ export function GameSetup({ dir, details, status, busy, selection, onChange, onS
       <summary><span>{t("检测到的组件文件")}</span><span>{t("{0} 个", [files.length])}</span><ChevronDown size={15} /></summary>
       <div className="setup-file-list">
         {files.length ? files.map(file => <div className="setup-file" key={file.rel}>
-          <code>{file.rel}</code><span>{file.featureMismatch ? t("组件身份与文件名不符") : file.version || "—"}</span>
+          <code>{file.rel}</code><span data-copyable={!!file.version && !file.featureMismatch}>{file.featureMismatch ? t("组件身份与文件名不符") : file.version || "—"}</span>
         </div>) : <p className="setup-empty">{t("未检测到组件文件")}</p>}
       </div>
     </details>}

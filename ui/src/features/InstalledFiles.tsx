@@ -1,5 +1,5 @@
-import { Fragment, useState } from "react";
-import { ChevronRight, Copy } from "lucide-react";
+import { Fragment, useEffect, useRef, useState } from "react";
+import { Check, ChevronRight, Copy, FolderOpen } from "lucide-react";
 import { getBridge } from "../bridge";
 import { t } from "../i18n";
 import { errorText } from "../domain";
@@ -7,6 +7,17 @@ import type { FileRow, Library, MessageFn } from "../types";
 
 type StatusTone = "ok" | "warn" | "danger";
 type TargetTone = "update" | "mismatch" | "recorded" | "idle";
+
+function hasTargetVersion(tone: TargetTone) {
+  return tone === "update" || tone === "recorded";
+}
+
+function summarizeVersions(group: FileRow[], read: (row: FileRow) => string, canCopy: (row: FileRow) => boolean) {
+  const labels = new Map(group.map(row => [read(row), canCopy(row)] as const));
+  return <span>{Array.from(labels, ([label, copyable], index) =>
+    <Fragment key={label}>{index > 0 && " / "}<span data-copyable={copyable}>{label}</span></Fragment>
+  )}</span>;
+}
 
 function status(row: FileRow) {
   if (!row.present) return t("文件缺失");
@@ -26,6 +37,14 @@ export function InstalledFiles({dir, rows, packages, selection, message}: {
   message: MessageFn;
 }) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [copiedKey, setCopiedKey] = useState<string>("");
+  const copyTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => { if (copyTimer.current) window.clearTimeout(copyTimer.current); }, []);
+  const markCopied = (key: string) => {
+    setCopiedKey(key);
+    if (copyTimer.current) window.clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => setCopiedKey(""), 1600);
+  };
   const selectedFiles = new Map<string, NonNullable<Library["packages"][number]["files"]>[number]>();
   const selectedNames = new Set<string>();
   for (const pkg of packages) {
@@ -95,30 +114,41 @@ export function InstalledFiles({dir, rows, packages, selection, message}: {
     } catch (error) { message(errorText(error), "error"); }
   }
   function location(row: FileRow) {
-    return <>
+    const shaKey = `${row.rel}:${row.sha256 || ""}`;
+    const copied = copiedKey === shaKey;
+    return <div className="file-location-body">
       <p className="path">{row.rel}</p>
-      <p>{t(row.source)}</p>
+      <p className="file-location-source">{t(row.source)}</p>
       {row.sha256 && (
         <p className="sha-copy-row">
           <code className="path" title={row.sha256}>{row.sha256}</code>
           <button
             type="button"
             className="icon-button sha-copy-btn"
+            data-copied={copied || undefined}
             aria-label={t("复制文件指纹")}
-            title={t("复制文件指纹")}
+            title={t(copied ? "已复制文件指纹" : "复制文件指纹")}
             onClick={() => {
               void getBridge()
                 .copyText(row.sha256!)
-                .then((done) => message(done ? t("已复制文件指纹") : t("复制失败"), done ? "ok" : "error"))
+                .then((done) => {
+                  if (done) markCopied(shaKey);
+                  message(done ? t("已复制文件指纹") : t("复制失败"), done ? "ok" : "error");
+                })
                 .catch((e) => message(errorText(e), "error"));
             }}
           >
-            <Copy size={12} aria-hidden="true" />
+            {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
           </button>
         </p>
       )}
-      {row.present && <button type="button" onClick={() => void openFolder(row)}>{t("打开所在文件夹")}</button>}
-    </>;
+      {row.present && (
+        <button type="button" className="file-open-folder-btn" onClick={() => void openFolder(row)}>
+          <FolderOpen size={12} aria-hidden="true" />
+          {t("打开所在文件夹")}
+        </button>
+      )}
+    </div>;
   }
   function toggle(name: string) {
     setExpanded(previous => {
@@ -128,27 +158,36 @@ export function InstalledFiles({dir, rows, packages, selection, message}: {
     });
   }
   const onDisk = (row: FileRow) => row.version || t(row.present ? "无版本信息" : "文件缺失");
-  const summarize = (group: FileRow[], read: (row: FileRow) => string) => [...new Set(group.map(read))].join(" / ");
   return <div className="table-wrap"><table className="installed-files-table">
     <thead><tr><th>{t("组件 / 文件")}</th><th>{t("磁盘版本")}</th><th>{t("目标版本")}</th><th>{t("状态")}</th></tr></thead>
     <tbody>{Array.from(groups, ([name, group]) => {
       const row = group[0], multiple = group.length > 1;
       const tone = groupTargetTone(group);
-      return <Fragment key={name}><tr data-pending-update={tone === "update" || undefined}>
-        <td><strong>{t(row.name)}</strong>
+      const hasMissing = group.some(item => !item.present);
+      const hasDrift = group.some(item => item.lockState === "drift" || item.featureMismatch);
+      return <Fragment key={name}><tr
+        data-pending-update={tone === "update" || undefined}
+        data-missing={hasMissing || undefined}
+        data-drift={(!hasMissing && hasDrift) || undefined}
+      >
+        <td><strong data-copyable>{t(row.name)}</strong>
           {multiple
             ? <div><button type="button" className="file-locations-toggle" aria-expanded={expanded.has(name)} onClick={() => toggle(name)}><ChevronRight size={13} aria-hidden="true" />{t("{0} 个文件位置", [group.length])}</button></div>
-            : <details><summary>{t("路径与来源")}</summary>{location(row)}</details>}
+            : <details className="file-location-details"><summary><ChevronRight size={12} aria-hidden="true" /><span>{t("路径与来源")}</span></summary>{location(row)}</details>}
         </td>
-        <td>{summarize(group, onDisk)}</td>
-        <td><span className="file-target-value" data-state={tone}>{summarize(group, target)}</span></td>
+        <td>{summarizeVersions(group, onDisk, item => !!item.version)}</td>
+        <td><span className={`file-target-value${tone === "update" ? " num-flash" : ""}`} data-state={tone}>{summarizeVersions(group, target, item => hasTargetVersion(targetTone(item)))}</span></td>
         <td>{renderStatusBadges(group)}</td>
       </tr>{multiple && expanded.has(name) && group.map(copy => {
         const copyTone = targetTone(copy);
-        return <tr key={copy.rel} className="file-copy-subrow" data-pending-update={copyTone === "update" || undefined}>
+        return <tr key={copy.rel} className="file-copy-subrow"
+          data-pending-update={copyTone === "update" || undefined}
+          data-missing={!copy.present || undefined}
+          data-drift={(copy.present && (copy.lockState === "drift" || copy.featureMismatch)) || undefined}
+        >
           <td>{location(copy)}</td>
-          <td>{onDisk(copy)}</td>
-          <td><span className="file-target-value" data-state={copyTone}>{target(copy)}</span></td>
+          <td data-copyable={!!copy.version}>{onDisk(copy)}</td>
+          <td><span className="file-target-value" data-state={copyTone} data-copyable={hasTargetVersion(copyTone)}>{target(copy)}</span></td>
           <td><span className="file-status-badge" data-tone={statusTone(copy)}>{status(copy)}</span></td>
         </tr>;
       })}</Fragment>;

@@ -41,12 +41,9 @@ async function checkAnrMultiplierRevert(page) {
  await chooseMultiplier(3);
  await expect(bar).toContainText('配置待应用');
  await chooseMultiplier(4);
- await expect(bar.getByRole('button',{name:'撤销',exact:true})).toBeDisabled();
+ await expect(bar.getByRole('button',{name:'撤销',exact:true})).toHaveCount(0);
+ await expect(bar.getByRole('button',{name:'重新检测文件',exact:true})).toBeEnabled();
  await expect(page.locator('.game-row.selected .game-row-dirty')).toHaveCount(0);
- await bar.getByRole('button',{name:'预览并应用',exact:true}).click();
- await expect(preview).toBeVisible();
- assert.equal(await page.evaluate(()=>window.qa.audit().requests.at(-1).patch.graphics),undefined);
- await preview.getByRole('button',{name:'取消',exact:true}).click();
  await page.evaluate(()=>window.qa.setGraphicsOnDisk('D:\\QA\\Game',{multiplier:5,sceneCut:true}));
  await bar.getByRole('button',{name:'更多操作'}).click();
  await bar.getByRole('button',{name:'重新检测文件',exact:true}).click();
@@ -105,7 +102,9 @@ async function checkModelOverrides(page) {
  };
  await choose('310.9 · QA');
  const primary=page.locator('.game-detail button.primary:enabled:visible');
+ const launch=page.getByRole('button',{name:'启动游戏',exact:true});
  await expect(primary).toHaveText(['预览版本变更']);
+ await expect(launch).toHaveAttribute('data-secondary','true');
  if(process.env.NEURALFRAME_QA_OUT) await page.screenshot({path:path.join(process.env.NEURALFRAME_QA_OUT,'component-version-primary.png'),animations:'disabled'});
  await tab('画质与补帧');
  await expect(note).toContainText('当前指定的组件模型 · 310.8.SF-v2 · SmarterGamers');
@@ -128,7 +127,9 @@ async function checkModelOverrides(page) {
  await page.getByRole('button',{name:'预览版本变更',exact:true}).click();
  await page.getByRole('button',{name:'确认应用',exact:true}).click();
  await page.waitForFunction(async dir=>(await window.lab.librarySelection(dir)).selected['dlss-nr']==='pin-b',dir);
- await expect(primary).toHaveText(['启动游戏']);
+ await expect(primary).toHaveCount(0);
+ await expect(launch).toBeEnabled();
+ await expect(launch).not.toHaveAttribute('data-secondary','true');
  await tab('画质与补帧');
  await expect(note).toContainText('当前指定的组件模型 · 310.8.SF-v2 · RankFTW');
  await expect(note).not.toContainText('待应用的组件模型');
@@ -246,7 +247,8 @@ async function checkModelOverrides(page) {
       ...(scenario==='mixed GPU model' && model.id==='310.8.SF-v2' ? {architectures:['89']} : {}),
       ...(scenario==='standalone draft guards' && model.id==='310.8.SF-v2' ? {architectures:['120']} : {})})) : catalog.MODEL_DATABASE,
     ...(scenario==='Radeon ANR' ? {neuralMode:'latest_compatible',mfgMode:'x3'} : {}),
-    ...(scenario==='component model drafts' ? {alternateModelTarget:true,modelStatus:{currentModel:catalog.MODEL_DATABASE[0],latestCompatibleModel:catalog.MODEL_DATABASE[2]}} : {})
+    alternateModelTarget:scenario==='afterApply' || scenario==='component model drafts',
+    ...(scenario==='component model drafts' ? {modelStatus:{currentModel:catalog.MODEL_DATABASE[0],latestCompatibleModel:catalog.MODEL_DATABASE[2]}} : {})
    });
    if(scenario==='F7 Proton routes'){
     await p.evaluate(()=>{
@@ -475,15 +477,19 @@ async function checkModelOverrides(page) {
     await p.clock.install({time:new Date()});
     await p.getByRole('tab',{name:'运行诊断',exact:true}).click();
     const summary=p.locator('.runtime-summary');
+    const liveDot=p.getByRole('tab',{name:'运行诊断',exact:true}).locator('[data-tone="live"]');
     await summary.getByText('游戏运行中',{exact:true}).waitFor();
+    await expect(liveDot).toHaveCount(1);
     await p.getByRole('tab',{name:'画质与补帧',exact:true}).click();
     await p.clock.fastForward(30001);
     await summary.getByText('运行记录已过期',{exact:true}).waitFor();
     assert.equal(await summary.getAttribute('data-running'),null,'Expired observations must not keep the green running indicator');
+    await expect(liveDot).toHaveCount(0);
     // Playwright's renderer clock does not replace Date inside the preload.
     await p.evaluate(()=>window.qa.setRuntimeCheckedAt(Date.now()));
     await p.getByRole('tab',{name:'运行诊断',exact:true}).click();
     await summary.getByText('游戏运行中',{exact:true}).waitFor();
+    await expect(liveDot).toHaveCount(1);
     // Verify StandaloneStatus expires synchronously at 30s without extra IPC calls.
     await p.getByRole('tab',{name:'画质与补帧',exact:true}).click();
     const wuwaNow=await p.evaluate(()=>Date.now());

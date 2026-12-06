@@ -24,6 +24,45 @@ function fixture(t) {
   return { root, game, payload, review, config, install, request: { kind: 'install' } };
 }
 
+test('a reuse-only confirmation preserves the receipt that identifies the running deployment', async t => {
+  const {game, review} = fixture(t);
+  const confirm = async (request, work) => {
+    const {preview: plan} = await review.run(game, request, work);
+    assert.equal((await review.run(game, request, work, plan.token)).ok, true);
+    return plan;
+  };
+  const reuse = async () => {
+    preview.filePurpose(path.join(game, 'nvngx_dlss.dll'), 'reuse');
+    return {ok:true};
+  };
+  const plan = await confirm({kind:'enhanced'}, reuse);
+  assert.ok(plan.rows.length && plan.rows.every(row => row.action === 'keep'));
+  assert.equal(review.read(game).lastApplied, undefined);
+
+  const change = {kind:'install', exePath:path.join(game, 'Game.exe')};
+  await confirm(change, async () => {
+    await preview.fs.promises.writeFile(path.join(game, 'ReShade.ini'), '[GENERAL]');
+    return {ok:true};
+  });
+  const receipt = review.read(game).lastApplied;
+  assert.deepEqual(receipt.request, change);
+  assert.equal(receipt.restartRequired, true);
+  await confirm({kind:'enhanced'}, reuse);
+  assert.deepEqual(review.read(game).lastApplied, receipt);
+
+  const external = {kind:'enhanced', exePath:change.exePath};
+  const stepOnly = await confirm(external, async () => {
+    preview.active()?.externalSteps.push({file:'QA driver profile', args:[]});
+    return {ok:true};
+  });
+  assert.ok(stepOnly.rows.every(row => row.action === 'keep'));
+  assert.equal(stepOnly.externalSteps.length, 1);
+  assert.deepEqual(review.read(game).lastApplied.request, external);
+
+  await confirm({kind:'restore'}, reuse);
+  assert.equal(review.read(game).lastApplied.restartRequired, false);
+});
+
 test('RHI custom DLL receipts protect the installed name and are rechecked at confirmation', async t => {
   const {root, game, review} = fixture(t);
   const foreign = require('../src/core/foreign-installs');

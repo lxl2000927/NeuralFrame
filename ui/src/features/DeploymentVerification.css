@@ -1,0 +1,36 @@
+.deployment-verification {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  margin-block: 6px;
+  margin-inline: var(--editor-gutter);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.deployment-verification > button {
+  min-height: 24px;
+  padding: 2px 4px;
+  font: inherit;
+  color: var(--text);
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+.verification-next {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 9px;
+  padding-block: 2px;
+}
+.verification-next strong { color: var(--text); }
+.verification-next .launch-button { min-height: 25px; padding: 2px 8px; }
+/* When the next step offers Launch, leave a single launch target in the tab order. */
+.game-detail-body:has(.verification-next .launch-button) :is(.game-detail-top, .runtime-offline-card) .launch-button {
+  display: none;
+}
+@media (hover: hover) {
+  .deployment-verification > button:hover { background: var(--button-hover-bg); }
+}

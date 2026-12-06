@@ -7,6 +7,7 @@ import { dateTime, t } from "../i18n";
 import type { Draft, Model, ResourcePreset, Runtime, Status } from "../types";
 import { StandaloneStatus } from "./StandaloneStatus";
 import { frameModeLabel, PendingSetting } from "./PendingSetting";
+import { describeRouteSharedRuntimes } from "./setupSummary";
 import "./GraphicsPanels.css";
 
 const originalInputs: string[][] = [
@@ -14,9 +15,10 @@ const originalInputs: string[][] = [
   ["true", "HDR UI 保护模式 · QualityGuardMode 2（特定 HDR 游戏）"],
 ];
 
-function Facts({ rows }: { rows: [string, ReactNode][] }) {
-  return <dl className="module-facts">{rows.filter(([, value]) => value !== undefined).map(([label, value]) =>
-    <div key={label}><dt>{t(label)}</dt><dd>{value}</dd></div>
+type Fact = [label: string, value: ReactNode, copyable?: boolean];
+function Facts({ rows }: { rows: Fact[] }) {
+  return <dl className="module-facts">{rows.filter(([, value]) => value !== undefined).map(([label, value, copyable]) =>
+    <div key={label}><dt>{t(label)}</dt><dd data-copyable={copyable}>{value}</dd></div>
   )}</dl>;
 }
 
@@ -25,7 +27,7 @@ function isLegacyModel(role?: string) {
 }
 
 function nativeFileVersion(file?: { rel: string; version: string | null }) {
-  return file ? <span title={file.rel}>{file.version || t("版本未知")}</span> : t("未检测到");
+  return file ? <span title={file.rel} data-copyable={!!file.version}>{file.version || t("版本未知")}</span> : t("未检测到");
 }
 
 function MultiplierReading({ dir, exePath, active }: { dir: string; exePath?: string; active:boolean }) {
@@ -76,7 +78,7 @@ function MultiplierReading({ dir, exePath, active }: { dir: string; exePath?: st
   const fpsRatio = !stale && !fpsStale && sample?.state === "active" && sample.sourceFps && sample.sourceFps > 0 &&
     sample.reportedOutputFps && sample.reportedOutputFps > 0 ? sample.reportedOutputFps / sample.sourceFps : null;
   return <div className="multiplier-reading">
-    <span aria-live="polite">{error || (stale ? t("运行记录已过期") : other ? t("正在运行的是其他程序：{0}",[other]) : sample ? t(sample.label) : t("等待本次运行采样"))}</span>
+    <span aria-live="polite" data-copyable={!!error || (!stale && !!other)}>{error || (stale ? t("运行记录已过期") : other ? t("正在运行的是其他程序：{0}",[other]) : sample ? t(sample.label) : t("等待本次运行采样"))}</span>
     {fpsRatio != null && <small>{t("插件输出 / 基础帧率 ≈ {0}×", [fpsRatio.toFixed(2)])}</small>}
     {reading && <small>{dateTime(reading.checkedAt)}
       {!stale && sample?.state === "active" && sample.appliedMultiplier ? " · " + t("已应用请求 {0}×", [sample.appliedMultiplier]) : ""}
@@ -198,28 +200,37 @@ export function GraphicsPanels({ status, exePath, base, draft, onChange, onApply
   const comparedModel = model || modelsById.get(draft.neuralModelId);
   const kernels = sm && comparedModel?.smCounts?.[sm];
   const octoberModel = modelsById.get("310.9.16");
-  const neuralFacts: [string, ReactNode][] = [
+  const neuralFacts: Fact[] = [
     ["渲染资源开销", singlePassResource ? resourceSummary : undefined],
-    ["当前模型", model ? (model.name || model.id) + (model.version ? " (" + model.version + ")" : "") : t(nr?.installed ? "未识别" : "未安装")],
-    ["最新模型", latest ? [latest.name || latest.id, latest.version].filter(Boolean).join(" · ") : t("未识别")],
+    ["当前模型", model ? (model.name || model.id) + (model.version ? " (" + model.version + ")" : "") : t(nr?.installed ? "未识别" : "未安装"), !!model],
+    ["最新模型", latest ? [latest.name || latest.id, latest.version].filter(Boolean).join(" · ") : t("未识别"), !!latest],
     ["2026-10 模型追踪", octoberModel
-      ? [octoberModel.name, t(octoberModel.availableOnDisk ? "已入库" : "按需下载")].join(" · ") : t("无目录记录")],
-    ["本地推荐模型", recommended?.name || recommended?.id || t("未找到本地兼容模型")],
+      ? [octoberModel.name, t(octoberModel.availableOnDisk ? "已入库" : "按需下载")].join(" · ") : t("无目录记录"), !!octoberModel],
+    ["本地推荐模型", recommended?.name || recommended?.id || t("未找到本地兼容模型"), !!recommended],
     ["GPU 兼容性", [gpu?.name || t("未识别"), sm && (gpu?.architecture?.family ? `${gpu.architecture.family} · sm_${sm}` : `sm_${sm}`), t(gpuCheck?.reason || gpuCheck?.badge || recommended?.compatBadge || "尚未检测")].filter(Boolean).join(" · ")],
     ["安装状态", t(nr?.installed == null ? "尚未检测" : nr.installed ? "已安装" : "未安装")],
   ];
   if (sm && kernels) neuralFacts.push([model ? "当前模型 CUDA 模块" : "所选模型 CUDA 模块",
     t("sm_{0} · {1} 个模块",[sm,kernels])]);
-  const sharedStackFacts: [string, ReactNode][] = !protectedGame && !hostStack ? [
-    ["已保存运行库组合", savedNrStack || savedFgStack ? [
-      savedNrStack && "DLSS SR " + savedNrStack.dlssVersion,
-      savedFgStack && "DLSS FG " + savedFgStack.dlssgVersion,
-      savedNrStack && nrRoute === "feeder" && savedNrStack.feederVersion && "Feeder " + savedNrStack.feederVersion,
-    ].filter(Boolean).join(" / ") : savedStack ? formatRuntimeStack(savedStack, nrRoute) : t("未记录")],
-  ] : [];
-  const diskVersion = (version?: string | null, present?: boolean) => targetInspected
-    ? version || t(present === false ? "未部署" : "版本未知") : t("尚未检测");
-  const stackFiles: [string, string, string][] = [];
+  const routeSharedInfo = describeRouteSharedRuntimes(nrRoute, protectedGame, t, draft);
+  const sharedStackFacts: Fact[] = [
+    ["作用范围", routeSharedInfo?.scope || t("本游戏内共享（仅影响当前游戏）")],
+    ["本路线涉及运行库", routeSharedInfo?.runtimes.length ? routeSharedInfo.runtimes.join(" / ") : undefined, true],
+    ...(!protectedGame && !hostStack ? [[
+      "已保存运行库组合",
+      savedNrStack || savedFgStack ? [
+        savedNrStack && "DLSS SR " + savedNrStack.dlssVersion,
+        savedFgStack && "DLSS FG " + savedFgStack.dlssgVersion,
+        savedNrStack && nrRoute === "feeder" && savedNrStack.feederVersion && "Feeder " + savedNrStack.feederVersion,
+      ].filter(Boolean).join(" / ") : savedStack ? formatRuntimeStack(savedStack, nrRoute) : t("未记录"),
+      !!(savedNrStack || savedFgStack || savedStack),
+    ] as Fact] : []),
+  ];
+  const diskVersion = (version?: string | null, present?: boolean) => {
+    if (!targetInspected) return t("尚未检测");
+    return version ? <span data-copyable>{version}</span> : t(present === false ? "未部署" : "版本未知");
+  };
+  const stackFiles: [string, ReactNode, string][] = [];
   if (!hostStack && selectedStack && draft.neuralMode !== "off") {
     stackFiles.push(["nvngx_dlss.dll", diskVersion(nr?.runtimeVersion, nr?.dependencies?.hasDlssSrDll), selectedStack.dlssVersion]);
     if (nrRoute === "feeder" && selectedStack.feederVersion) {
@@ -234,18 +245,19 @@ export function GraphicsPanels({ status, exePath, base, draft, onChange, onApply
     : protectedGame && mfg?.version ? "MFG Universal" : installed?.backend === "renodx-mfgunlock" ? "MFGAdaUnlock-RenoDX"
     : installed?.backend === "mfg-unlocker-asi" ? "MFG-Unlocker ASI" : undefined;
   const providerVersion = status.graphicsRoute ? status.graphicsRoute.providerVersion : mfg?.version || installed?.version;
-  const mfgFacts: [string, ReactNode][] = [
+  const dlssgVersion = dlssg?.exists ? dlssg.version : dlssg?.exists === false ? targetVersion : undefined;
+  const mfgFacts: Fact[] = [
     ["当前所选引擎", selectedEngineName || (protectedGame ? t("鸣潮独立加载器") : t("NVIDIA DLSS 帧生成"))],
-    [status.graphicsRoute?.route === "optifg" ? "已识别宿主" : "已部署的补帧插件", provider ? provider + " · " + (providerVersion || t("版本未知")) : t("未检测到")],
+    [status.graphicsRoute?.route === "optifg" ? "已识别宿主" : "已部署的补帧插件", provider ? provider + " · " + (providerVersion || t("版本未知")) : t("未检测到"), !!(provider && providerVersion)],
     ["当前显卡", gpu?.name || t("未识别")],
     ["DLSS-G 版本", protectedGame ? (nativeStack?.indexAvailable ? nativeFileVersion(nativeStack.fg) : nativeStackHint) : dlssg?.exists ? (dlssg.version || "—") + " (" + t(dlssg.valid ? "原生 NVIDIA NGX DLSS-G" : "非原生 DLL") + ")" :
-      dlssg?.exists === false && targetVersion ? t("未部署 (应用时自动部署 {0})", [targetVersion]) : t("未检测到")],
+      dlssgVersion ? t("未部署 (应用时自动部署 {0})", [dlssgVersion]) : t("未检测到"), !protectedGame && !!dlssgVersion],
     ["支持模式", alternative?.supportedModes || t(noNvidia ? mfgGpuReason : mfgSupported ? detectedModes : mfgIssue || "多帧生成需要 64 位 DirectX 12 或 Vulkan 游戏。")],
     [protectedGame ? "已保存补帧控制" : "实际生效倍率", protectedGame ? savedModeLabel : gameDir && <MultiplierReading key={gameDir} dir={gameDir} exePath={exePath} active={active} />],
     ["当前游戏兼容性", protectedGame ? t("鸣潮启动器兼容路线 · version.dll") : knownGame ? knownGame.title + " (" + t(knownGame.notes) + ")" : gameCompatibility],
     savedModeFact,
     ["日志记录的生效倍率", mfg?.runtimeVerification?.effectiveMultiplier ? mfg.runtimeVerification.effectiveMultiplier + "×" : t("未记录")],
-    ["目标程序", exePath || t("未识别")],
+    ["目标程序", exePath || t("未识别"), !!exePath],
   ];
   const nrModes: ModeOption[] = [
     ["off", t("关闭"), "关闭神经渲染"],
@@ -355,7 +367,7 @@ export function GraphicsPanels({ status, exePath, base, draft, onChange, onApply
         </div>}
         {noNvidia ? <p className="module-note">{t(mfgGpuReason)}</p> : !mfgSupported || hostStack ? null : protectedGame ? <p className="module-note">{t("应用后在游戏中开启 DLSS 帧生成。实际倍率可在运行诊断中查看。")}</p> : <>
           <p className="module-note">{t("默认使用原生输入。仅在开启 HDR 后出现 UI 闪烁等问题时尝试 HDR UI 保护。实际倍率请查看运行诊断。")}</p>
-          <section className="module-compat"><h3>{t("当前游戏兼容说明")}</h3><p>{gameCompatibility}</p><p className="path">{exePath || t("未识别")}</p></section>
+          <section className="module-compat"><h3>{t("当前游戏兼容说明")}</h3><p>{gameCompatibility}</p><p>{exePath ? <span className="path">{exePath}</span> : t("未识别")}</p></section>
         </>}
       </div>
       <div className="module-actions">
@@ -364,20 +376,20 @@ export function GraphicsPanels({ status, exePath, base, draft, onChange, onApply
       </>}
     </section>
     {showSharedStack && <section className="graphics-module graphics-shared-stack" data-module="runtime-stack" aria-label={t("共享底层运行库")}>
-      <header className="module-heading"><div><span className="module-eyebrow">{t("模块 A & B 共享底座")}</span>
+      <header className="module-heading"><div><span className="module-eyebrow">{t("本游戏内共享 · 模块 A & B 底座")}</span>
         <h2>{t("共享底层运行库")}</h2></div>
       </header>
       <p className="manager-description">{t(protectedGame
-        ? "鸣潮保留启动器校验的原版 DLSS 运行库，此处只读展示磁盘版本；与上方神经渲染模型独立管理。"
+        ? "仅本游戏内共享：鸣潮保留启动器校验的原版 DLSS 运行库，此处只读展示磁盘版本；与上方神经渲染模型独立管理。"
         : hostStack
-          ? "OptiScaler 管理超分与 Streamline。启用补帧时会准备 DLSS-G，并保留游戏已有的较新版本。"
-          : "同时作用于神经渲染与多帧生成，仅控制底层 DLSS 运行库版本，不影响上方已选的神经渲染模型。")}</p>
+          ? "仅本游戏内共享：OptiScaler 管理超分与 Streamline。启用补帧时会准备 DLSS-G，并保留游戏已有的较新版本。"
+          : "仅本游戏内共享，同时作用于神经渲染与多帧生成；只控制本游戏底层 DLSS 运行库版本，不影响其他游戏及上方神经渲染模型。")}</p>
       {targetInspected && sharedStackFacts.length > 0 && <Facts rows={sharedStackFacts} />}
       {!protectedGame && (stackFiles.length ? <>
         <table className="runtime-file-versions" aria-label={t("共享底层运行库")}>
           <thead><tr><th scope="col">{t("组件 / 文件")}</th><th scope="col">{t("磁盘版本")}</th><th scope="col">{t("所选组合版本")}</th></tr></thead>
           <tbody>{stackFiles.map(([file, current, planned]) => <tr key={file}>
-            <th scope="row">{file}</th><td>{current}</td><td>{planned}</td>
+            <th scope="row" data-copyable>{file}</th><td>{current}</td><td data-copyable>{planned}</td>
           </tr>)}</tbody>
         </table>
         <p className="footnote">{t("应用预览会列出最终写入或保留的文件，包括组件页指定的版本。")}</p>

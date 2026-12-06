@@ -101,7 +101,7 @@ export function EncorePanel({value,baseline,pin,status,hasNativeDlss,issue,onCha
     </details>
     <div className="graphics-modules">
       <section className="graphics-module" aria-label={t("Encore 帧生成配置")}>
-        <header className="module-heading"><div><span className="module-eyebrow">RTX Encore {engine?.version || status.encore?.version || ''}</span><h2>{t("新增帧生成")}</h2></div>
+        <header className="module-heading"><div><span className="module-eyebrow">RTX Encore <span data-copyable>{engine?.version || status.encore?.version}</span></span><h2>{t("新增帧生成")}</h2></div>
           <span className="module-badge">{t(status.encore?.installed ? status.encore.filesPresent ? "已部署 · 待运行验证" : "配套文件缺失或已变化" : "尚未部署")}</span></header>
         <div className="module-fields">
           {engineControl}

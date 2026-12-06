@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { Check, ChevronRight, Copy, Eraser, ScrollText } from "lucide-react";
 import { getBridge } from "../bridge";
+import { RecordSummary } from "../components";
 import { errorText } from "../domain";
 import { t } from "../i18n";
 import { JOB_LOG_LIMIT, type JobRow } from "../useJobLog";
@@ -59,7 +60,7 @@ function LogItem({ row }: { row: JobRow }) {
   );
   return <li>{fields.length ? (
     <details className="session-log-record">
-      <summary className="session-log-row">{body}</summary>
+      <RecordSummary className="session-log-row">{body}</RecordSummary>
       <dl className="session-log-fields">{fields.map(([key, text]) =>
         <div key={key}><dt>{fieldLabel(key)}</dt><dd>{key === "kind" && text === "runtime" ? t("运行库") : text}</dd></div>
       )}</dl>

@@ -1,12 +1,18 @@
 import { t, locale, dateTime } from "../i18n";
+import sm86Modes from "../../../src/shared/sm86-modes.js";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
+  Activity,
   Play,
   FolderOpen,
+  Package,
   ShieldAlert,
+  ShieldCheck,
+  SlidersHorizontal,
   ChevronRight,
   LockKeyhole,
   Copy,
+  Check,
   RefreshCw,
   Star,
   Search,
@@ -17,8 +23,10 @@ import { useWindowReturn } from "../useWindowReturn";
 import { useJobLog } from "../useJobLog";
 import { SessionLog } from "./SessionLog";
 import { Artwork, Empty, Loading, Row, Select, Switch } from "../components";
+import { SlidingPill } from "../SlidingPill";
 import { InstalledFiles } from "./InstalledFiles";
-import { GameComponentVersions, canPreviewComponentSelection } from "./GameComponentVersions";
+import { DeploymentVerification, inventoryPath } from "./DeploymentVerification";
+import { GameComponentVersions, canPreviewComponentSelection, packageVersionLabel } from "./GameComponentVersions";
 import { GameBrowser } from "./GameBrowser";
 import type { GameMenuHandler } from "../GameCard";
 import { GameSetup, resolveSetup, type SetupSelection } from "./GameSetup";
@@ -27,6 +35,8 @@ import * as renderingApi from "../../../src/shared/rendering-api.js";
 import type { GraphicsRouteSettings, NativeRuntimeKind } from "../types";
 import { ActionMenu, GraphicsActions } from "./GraphicsActions";
 import { DiagnosticsPanel } from "./GameReports";
+import { diagnosticChecks } from "../diagnostics";
+import { VERIFICATION_FRESH_MS, freshVerificationSample } from "./verificationTrace";
 import { GraphicsPanels } from "./GraphicsPanels";
 import { EncorePanel, defaultEncore, encoreSettingsIssue } from "./EncorePanel";
 import {selected as encoreRuntimeFiles} from "../../../src/shared/encore-runtimes.js";
@@ -78,6 +88,7 @@ import type {
 export type Run = (
   operation: (token?: string) => Promise<Result>,
 ) => Promise<boolean>;
+type DeploymentOperation = Parameters<Run>[0];
 type Props = {
   onBrowseEngines: () => void;
   games: Game[];
@@ -102,6 +113,7 @@ type EditorDraft = { setup: SetupSelection | null; components: Record<string, st
   graphics?:Record<string,GraphicsRouteSettings | undefined>;
   encoreEngines?:Record<string,string|undefined>; mfgPackageId?:string; mfgAdvanced?:MfgAdvanced; resetNeuralTuning?:boolean };
 const emptyEditorDraft: EditorDraft = { setup: null, components: {} };
+type AppliedSetup = { dir: string; exe: string; route: string; at: number };
 function editorDraftHasEdits(draft?: EditorDraft) {
   if (!draft) return false;
   return Boolean(
@@ -126,12 +138,15 @@ export function Games(props: Props) {
   // Component values are only user overrides; "" explicitly means paired default.
   const [editorDrafts, setEditorDrafts] = useState<Record<string, EditorDraft>>({});
   const [dirtyByDir, setDirtyByDir] = useState<Record<string, boolean>>({});
+  const [runtimeAutoRefresh, setRuntimeAutoRefresh] = useState(false);
+  const [lastApply, setLastApply] = useState<AppliedSetup | null>(null);
   const reportDirty = useCallback((dir: string, dirty: boolean) => {
     setDirtyByDir((previous) => (previous[dir] === dirty ? previous : { ...previous, [dir]: dirty }));
   }, []);
   useEffect(() => {
     if (!props.draftReset?.seq) return;
     const targetDir = props.draftReset.dir;
+    setLastApply(current => !targetDir || current?.dir === targetDir ? null : current);
     if (!targetDir) {
       setEditorDrafts({});
       setDirtyByDir({});
@@ -164,6 +179,9 @@ export function Games(props: Props) {
       {selected ? (
         <GameEditor key={selected.dir} {...props} game={selected}
           editorDraft={editorDrafts[selected.dir] || emptyEditorDraft}
+          lastApply={lastApply?.dir === selected.dir ? lastApply : null} onApplied={setLastApply}
+          runtimeAutoRefresh={runtimeAutoRefresh}
+          onRuntimeAutoRefreshChange={setRuntimeAutoRefresh}
           onDirtyChange={reportDirty}
           onEdit={patch => setEditorDrafts(previous => ({ ...previous,
             [selected.dir]: { ...(previous[selected.dir] || emptyEditorDraft),
@@ -179,6 +197,10 @@ function GameEditor({
   onBrowseEngines,
   game,
   editorDraft,
+  lastApply,
+  onApplied,
+  runtimeAutoRefresh,
+  onRuntimeAutoRefreshChange,
   onDirtyChange,
   onEdit,
   drafts,
@@ -190,7 +212,16 @@ function GameEditor({
   onToggleFavorite,
   active = true,
   refreshToken = 0,
-}: Props & { game: Game; editorDraft: EditorDraft; onDirtyChange?: (dir: string, dirty: boolean) => void; onEdit: (patch: Partial<EditorDraft>) => void }) {
+}: Props & {
+  game: Game;
+  editorDraft: EditorDraft;
+  lastApply: AppliedSetup | null;
+  onApplied: (apply: AppliedSetup | null) => void;
+  runtimeAutoRefresh: boolean;
+  onRuntimeAutoRefreshChange: (auto: boolean) => void;
+  onDirtyChange?: (dir: string, dirty: boolean) => void;
+  onEdit: (patch: Partial<EditorDraft>) => void;
+}) {
   const setupSelection = editorDraft.setup;
   const [tint, setTint] = useState<string>();
   const updateTint = useCallback((image: HTMLImageElement | null) => setTint(image ? coverTint(image) : undefined), []);
@@ -210,10 +241,37 @@ function GameEditor({
   }, [game.dir, active, tab, revision, refreshToken]);
   // Window return reads lists/telemetry only. Re-inspecting a game's files is
   // explicit, so focus changes never replace the configuration being edited.
-  const returnRevision = useWindowReturn(active && (tab === "components" || tab === "runtime"), operationBusy);
   const { rows: logRows, lines: activity, clear: clearActivity } = useJobLog(game.dir);
   const panelId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
+  const runtimeSummary = useRuntimeSummary(runtime);
+  const [inventorySnapshot, setInventorySnapshot] = useState<{revision: number; refreshToken: number; value: Inventory | null}>();
+  const receiveInventory = useCallback((value: Inventory | null) => {
+    setInventorySnapshot({revision, refreshToken, value});
+  }, [revision, refreshToken]);
+  const verifiedInventory = inventorySnapshot?.revision === revision && inventorySnapshot.refreshToken === refreshToken
+    ? inventorySnapshot.value : null;
+  const [verificationTarget, setVerificationTarget] = useState<"files" | "modules" | "output" | null>(null);
+  useEffect(() => {
+    const panel = panelRef.current;
+    if (!panel || !verificationTarget) return;
+    function focusSection() {
+      const target = panel?.querySelector<HTMLElement>(`[data-verification-target="${verificationTarget}"]`) ||
+        (verificationTarget === "modules" && panel?.querySelector<HTMLElement>(".runtime-offline-card, .runtime-checked-note"));
+      if (!target) return false;
+      if (target instanceof HTMLDetailsElement) target.open = true;
+      const focus = target.querySelector<HTMLElement>("summary") || target;
+      if (!target.matches("details")) focus.tabIndex = -1;
+      focus.focus({preventScroll:true});
+      focus.scrollIntoView({block:"nearest"});
+      setVerificationTarget(null);
+      return true;
+    }
+    if (focusSection()) return;
+    const observer = new MutationObserver(focusSection);
+    observer.observe(panel, {childList:true, subtree:true});
+    return () => observer.disconnect();
+  }, [verificationTarget, tab]);
   const focusFrameEngine = useRef(false);
   const focusModel = useRef(false);
   const [focusFixedModel, setFocusFixedModel] = useState(false);
@@ -236,6 +294,11 @@ function GameEditor({
   const retained = !failedRead && (!freshDetails || !freshStatus) ? previous.current : undefined;
   const details = retained?.details || freshDetails;
   const status = retained?.status || freshStatus;
+  const diagnostics = status?.diagnostics;
+  const checksWarning = useMemo(() => diagnostics && (
+    diagnostics.reshadeEarlyLoad?.needed || !!diagnostics.errorLogs?.length ||
+    diagnostics.combinedStatus === "incompatible" || diagnosticChecks(diagnostics).some(check => check.state === "warn")
+  ), [diagnostics]);
   const busy = operationBusy || !!retained;
   const gpu = status?.hardware?.gpu;
   const noNvidia = gpu?.nvidiaPresent === false;
@@ -248,6 +311,8 @@ function GameEditor({
   const hostStack = selectedSetup?.route === 'optiscaler';
   const selectedProtected = selectedSetup?.protectedGame ?? status?.launcherProtected;
   const route = selectedProtected ? "wuwa-proxy" : selectedSetup?.route;
+  const deployedRoute = details?.installedRoute || status?.installedRoute || status?.graphicsRoute?.route ||
+    (status?.encore?.installed ? "encore" : undefined);
   const selectedExePath = selectedSetup?.exe?.path || setupSelection?.exePath || '';
   const selectedExeKey = gamePathKey(selectedExePath, game.dir);
   const modelScope = JSON.stringify([selectedExeKey,route]);
@@ -257,7 +322,8 @@ function GameEditor({
   const savedModel = savedSelection?.["dlss-nr"];
   const pendingModel = editorDraft.components["dlss-nr"];
   const modelChanged = pendingModel !== undefined && (savedSelection === null || pendingModel !== (savedModel || ""));
-  const engineLibrary = useEngineLibrary(active && tab === 'graphics' && (!!status?.launcherProtected || encoreSelected || !!savedModel || !!pendingModel),refreshToken + revision);
+  const engineLibrary = useEngineLibrary(active && tab === 'graphics' && (!!status?.launcherProtected || encoreSelected ||
+    ['sm86','sm86-delta','xemfg','xemfg-optiscaler'].includes(selectedSetup?.route || '') || !!savedModel || !!pendingModel),refreshToken + revision);
   function packageModel(id?: string) {
     const pkg = id ? engineLibrary.data?.packages.find(item => item.id === id && item.component === "dlss-nr") : undefined;
     const sha256 = pkg?.files?.find(file => file.rel === "nvngx_dlssnr.dll")?.sha256;
@@ -330,6 +396,10 @@ function GameEditor({
   }
   const currentGraphics = status?.graphicsRoute?.route === graphicsRoute && sameExecutable(status?.graphicsRoute?.exePath,selectedSetup?.exe?.path) ? status?.graphicsRoute : undefined;
   const graphicsValues = {...currentGraphics,...graphicsDraft};
+  const intelOptions = [["",t("跟随推荐组合")],...(engineLibrary.data?.packages || [])
+    .filter(p=>p.component==="xemfg-intel" && p.present && p.compatibility.gameSelectable).map(p=>[p.id,packageVersionLabel(p)])];
+  if (currentGraphics?.intelPackageId && !intelOptions.some(([id])=>id===currentGraphics.intelPackageId))
+    intelOptions.push([currentGraphics.intelPackageId,currentGraphics.intelVersion || t("当前安装版本")]);
   const nativeKinds = selectedSetup?.exe?.sm86NativeKinds || [];
   const selectedKinds = graphicsValues.nativeRuntimes || [];
   const milesR3 = graphicsRoute === "sm86-delta" && selectedSetup?.exe?.steamMiles;
@@ -341,6 +411,13 @@ function GameEditor({
   const fixedXeMfg = currentGraphics?.enabled === true && currentGraphics.dynamic === false;
   const nextGraphicsDrafts = (patch:GraphicsRouteSettings) => {
     const next = {...graphicsDraft, ...patch};
+    for (const key of ['buildId','mfgPackageId','intelPackageId','srMode','dlssQuality','xessQuality','rrMode'] as const) {
+      if (next[key]===undefined || next[key]===currentGraphics?.[key]) delete next[key];
+    }
+    if (next.intelPackageId==="" && !currentGraphics?.intelPackageId) delete next.intelPackageId;
+    if (patch.buildId === graphicsRoute) {
+      delete next.dlssQuality; delete next.xessQuality; delete next.rrMode;
+    }
     if (currentGraphics?.filesPresent && !currentGraphics.error) {
       if (graphicsRoute === "xemfg") {
         // Setting a multiplier also enables fixed mode, even when the stored number matches.
@@ -492,8 +569,12 @@ function GameEditor({
         neural:graphicsDraft?.neural ?? saved?.neural ?? (!currentGraphics && graphicsRoute==="anr" ? false : undefined),
         xeMode:gameSwitch ? graphicsValues.xeMode : undefined,
         nativeRuntimes:graphicsRoute.startsWith("sm86") ? graphicsValues.nativeRuntimes : undefined,
+        ...(graphicsRoute.startsWith("sm86") && {buildId:graphicsValues.buildId,srMode:graphicsValues.srMode,
+          dlssQuality:graphicsValues.dlssQuality,xessQuality:graphicsValues.xessQuality,rrMode:graphicsValues.rrMode}),
+        ...(graphicsRoute==="xemfg" && {mfgPackageId:graphicsValues.mfgPackageId,intelPackageId:graphicsValues.intelPackageId}),
       };
-    }
+    } else if (graphicsRoute.startsWith("xemfg") && (graphicsValues.mfgPackageId !== undefined || graphicsValues.intelPackageId !== undefined))
+      presetSettings.graphics={mfgPackageId:graphicsValues.mfgPackageId,...(graphicsRoute==="xemfg" && {intelPackageId:graphicsValues.intelPackageId})};
   } else if (draft) {
     presetSettings.draft={...draft,...presetModel(draft.neuralMode)};
     presetSettings.resetNeuralTuning=editorDraft.resetNeuralTuning;
@@ -520,7 +601,7 @@ function GameEditor({
       }
       if (typeof settings.encorePackageId==="string") patch.encoreEngines={...editorDraft.encoreEngines,[encoreKey]:settings.encorePackageId};
     } else if (graphicsRoute) {
-      if (!hostManaged && settings.graphics) patch.graphics=nextGraphicsDrafts(settings.graphics as GraphicsRouteSettings);
+      if (graphicsRoute!=="optifg" && settings.graphics) patch.graphics=nextGraphicsDrafts(settings.graphics as GraphicsRouteSettings);
     } else {
       if (draft && settings.draft) {
         const incoming = normalizePresetDraft(settings.draft as Record<string, unknown>,!!pinnedModelPackage);
@@ -555,14 +636,28 @@ function GameEditor({
     invalidateGameInspection(game.dir);
     setRevision((v) => v + 1);
   };
+  const runDeployment = async (operation: DeploymentOperation, exe?: string, appliedRoute?: string) => {
+    let changesFiles = false;
+    const ok = await run(async token => {
+      const result = await operation(token);
+      if (result.preview) changesFiles = result.preview.rows.some(row => row.action !== "keep") ||
+        Boolean(result.preview.externalSteps?.length);
+      return result;
+    });
+    if (ok && changesFiles && exe && appliedRoute) {
+      onApplied({dir:game.dir, exe, route:appliedRoute, at:Date.now()});
+      setRuntime(null);
+    }
+    return ok;
+  };
   const executeEncore = async () => {
     const exe = selectedSetup?.exe;
     if (!exe || !status?.ok || encoreIssue) return;
     const {neuralMode,neuralModelId,mfgMode,...encore} = encoreDraft;
-    if (await run(token=>getBridge().enhancedApply(game.dir,{
+    if (await runDeployment(token=>getBridge().enhancedApply(game.dir,{
       route:"encore",exePath:exe.path,apiOverride:exe.apiOverride || "auto",neuralMode,...(encoreRuntimeFiles(encoreDraft).includes("nr") ? modelRequest(neuralModelId) : {neuralModelId}),mfgMode,encore,encorePackageId,
-    },token))) {
-      onEdit({setup:null,modelReplacements:{...editorDraft.modelReplacements,[modelScope]:undefined},encore:{...editorDraft.encore,[encoreKey]:undefined},encoreEngines:{...editorDraft.encoreEngines,[encoreKey]:undefined}}); setRuntime(null);
+    },token), exe.path, "encore")) {
+      onEdit({setup:null,modelReplacements:{...editorDraft.modelReplacements,[modelScope]:undefined},encore:{...editorDraft.encore,[encoreKey]:undefined},encoreEngines:{...editorDraft.encoreEngines,[encoreKey]:undefined}});
     }
   };
   const executeGraphics = async () => {
@@ -570,16 +665,19 @@ function GameEditor({
     if (!graphicsRoute || !exe || !status?.ok || graphicsIssue || (anrNeuralIssue && graphicsValues.neural)) return;
     let graphics = graphicsDraft;
     if (graphicsRoute === "optifg") graphics = undefined;
-    if (graphicsRoute === "xemfg-optiscaler") graphics = graphicsDraft?.upgradeHost && !exe.xeMfgHostCurrent ? {upgradeHost:true} : undefined;
+    if (graphicsRoute === "xemfg-optiscaler") graphics = {
+      ...(graphicsDraft?.upgradeHost && !exe.xeMfgHostCurrent && {upgradeHost:true}),
+      ...(graphicsDraft?.mfgPackageId !== undefined && {mfgPackageId:graphicsDraft.mfgPackageId})};
     if (graphicsRoute === "xemfg") {
       graphics = {...(graphicsDraft?.multiplier != null || !currentGraphics ? {multiplier:graphicsDraft?.multiplier ?? 2} : {}),
-        ...(gameSwitch && graphicsDraft?.xeMode && {xeMode:graphicsDraft.xeMode})};
+        ...(graphicsDraft?.intelPackageId !== undefined && {intelPackageId:graphicsDraft.intelPackageId}),
+        ...(gameSwitch && graphicsDraft?.xeMode && {xeMode:graphicsDraft.xeMode}),
+        ...(graphicsDraft?.mfgPackageId !== undefined && {mfgPackageId:graphicsDraft.mfgPackageId})};
       if (!Object.keys(graphics).length) graphics = undefined;
     }
-    if (await run(token => getBridge().enhancedApply(game.dir,{route:graphicsRoute,exePath:exe.path,
-      apiOverride:exe.apiOverride || "auto",graphics},token))) {
+    if (await runDeployment(token => getBridge().enhancedApply(game.dir,{route:graphicsRoute,exePath:exe.path,
+      apiOverride:exe.apiOverride || "auto",graphics},token), exe.path, graphicsRoute)) {
       onEdit({setup:null,graphics:{...editorDraft.graphics,[graphicsKey]:undefined}});
-      setRuntime(null);
     }
   };
   type ApplyScope = NonNullable<Parameters<typeof applyPatch>[2]>;
@@ -653,26 +751,26 @@ function GameEditor({
         return;
       }
       if (
-        await run((token) => getBridge().enhancedApply(game.dir, config, token))
+        await runDeployment(token => getBridge().enhancedApply(game.dir, config, token), config.exePath, deployedRoute || route)
       ) {
         const hiddenHostEdits = hostStack && savedChanges.some(key => key === "runtimeStack" || key === "hdrCompatibility");
         if (!hiddenHostEdits && (scope === "both" || scope === "enableBoth" || scope === "changed")) setDraft(game.dir, undefined);
         onEdit({mfgPackageId:undefined,...(scope !== 'mfg' ? {mfgAdvanced:undefined,resetNeuralTuning:undefined,
           modelReplacements:{...editorDraft.modelReplacements,[modelScope]:undefined}} : {})});
-        setRuntime(null);
       }
     } catch (e) {
       message(errorText(e), "error");
     }
   };
+  const previewRecommendedSetup = !details?.installedRoute && !selectedProtected && !setupPending && !changes.length && !extraChanges &&
+    !!selectedSetup?.route && selectedSetup.route === selectedSetup.recommended && selectedSetup.selectable.includes(selectedSetup.route);
   const installSetup = async () => {
     if (encoreSelected) { await executeEncore(); return; }
-    if (!selectedSetup || !setupPending) return;
+    if (!selectedSetup || (!setupPending && !previewRecommendedSetup)) return;
     const { exe, route, selectable } = selectedSetup;
     if (!exe || !selectable.includes(route)) return;
-    if (await run(token => getBridge().install(game.dir, exe.path, route, exe.apiOverride || "auto", token))) {
+    if (await runDeployment(token => getBridge().install(game.dir, exe.path, route, exe.apiOverride || "auto", token), exe.path, route)) {
       setSetupSelection(null);
-      setRuntime(null);
     }
   };
   const undoGraphics = async () => {
@@ -717,6 +815,7 @@ function GameEditor({
     onEdit({setup:null,mfgPackageId:undefined,mfgAdvanced:undefined,resetNeuralTuning:undefined,modelReplacements:{...editorDraft.modelReplacements,[modelScope]:undefined}});
   };
   const clearAfterRestore = () => {
+    onApplied(null);
     setDraft(game.dir, undefined);
     onEdit({...emptyEditorDraft, otherSetups:undefined, graphics:undefined, encore:undefined, encoreEngines:undefined,modelReplacements:undefined,
       mfgPackageId:undefined, mfgAdvanced:undefined, resetNeuralTuning:undefined});
@@ -730,7 +829,7 @@ function GameEditor({
   const engineNames:Record<string,string> = {
     nvidia:t("NVIDIA DLSS 帧生成"), anr:"ANR FG B20", "anr-addon":"ANR FG B20 · OptiScaler Add-on",
     ...frameRouteLabels,
-    sm86:"Dlssg_for_sm86 0.4.2", "sm86-delta":t(selectedSetup?.exe?.steamMiles ? "Dlssg_for_sm86 R3 · 迈尔斯" : "Dlssg_for_sm86 R3 · 三角洲"),
+    sm86:"Dlssg_for_sm86", "sm86-delta":t(selectedSetup?.exe?.steamMiles ? "Dlssg_for_sm86 · 迈尔斯" : "Dlssg_for_sm86 · 三角洲"),
   };
   const engineName = status?.launcherProtected ? t("鸣潮独立加载器") : t(engineNames[graphicsRoute || "nvidia"]);
   const graphicsBlocked = !!graphicsIssue || !selectedSetup?.exe || !status?.ok || !!(anrNeuralIssue && graphicsValues.neural);
@@ -751,6 +850,25 @@ function GameEditor({
         : t("在游戏中启用 DLSS 帧生成，重启后读取配置。")}</p>
       <p>{t(graphicsRoute.startsWith('anr') ? "显卡范围：RTX 20 及更新、GTX 16、Radeon RX 5000 及更新、Steam Deck、Intel Arc A/B。" : "显卡范围：GeForce RTX 20、30、40、50 系列。")}</p>
       <div className="setup-fields">
+        {graphicsRoute.startsWith('sm86') && <label className="setup-field"><span>{t("sm86 组件版本")}</span>
+          <Select label={t("sm86 组件版本")} value={graphicsValues.buildId || graphicsRoute}
+            options={(engineLibrary.data?.runtimePacks || []).filter(p=>p.component===graphicsRoute &&
+              (p.id===graphicsRoute || p.id===graphicsValues.buildId || p.downloaded || engineLibrary.data?.packages.some(local=>local.present &&
+                local.component===p.component && local.files?.some(file=>file.sha256===p.sha256))))
+              .map(p=>[p.id,t(p.name)])} onChange={buildId=>patchGraphics({buildId,
+                ...(graphicsValues.srMode && !sm86Modes.srModes(graphicsRoute,buildId).includes(graphicsValues.srMode) && {srMode:"Off"})})}/></label>}
+        {graphicsRoute.startsWith('sm86') && <label className="setup-field"><span>{t("超分模式")}</span>
+          <Select label={t("超分模式")} value={graphicsValues.srMode || "Off"}
+            options={sm86Modes.srModes(graphicsRoute,graphicsValues.buildId).map(mode=>[mode,mode==="Off" ? t("关闭") : mode])}
+            onChange={srMode=>patchGraphics({srMode})}/></label>}
+        {graphicsRoute.startsWith('sm86') && graphicsValues.buildId && graphicsValues.buildId!==graphicsRoute &&
+          <><label className="setup-field"><span>{t("帧生成质量")}</span><Select label={t("帧生成质量")}
+            value={(graphicsValues.engine==='XeSS' ? graphicsValues.xessQuality : graphicsValues.dlssQuality) || "Quality"}
+            options={[["Quality",t("质量")],["Performance",t("性能")]]} onChange={value=>patchGraphics({
+              [graphicsValues.engine==='XeSS' ? 'xessQuality' : 'dlssQuality']:value})}/></label>
+          <label className="setup-field"><span>{t("光线重建模式")}</span><Select label={t("光线重建模式")} value={graphicsValues.rrMode || "Off"}
+            options={[["Off",t("关闭")],["Mixed",t("混合精度")],["Performance",t("性能")]]} onChange={value=>patchGraphics({rrMode:value as GraphicsRouteSettings['rrMode']})}/>
+            <small>{t("光线重建加速需要 RTX 20 / 30 系列和 R580 或更新驱动。")}</small></label></>}
         {graphicsRoute.startsWith('sm86') && <label className="setup-field"><span>{t("补帧算法")}</span>
           <Select label={t("补帧算法")} value={graphicsValues.engine || "DLSS"} options={[["DLSS","DLSS"],["XeSS","XeSS"]]}
             onChange={value=>patchGraphics({engine:value as "DLSS"|"XeSS",...(value === 'XeSS' && (graphicsValues.multiplier || 4) > 4 ? {multiplier:4} : {})})}/></label>}
@@ -784,12 +902,72 @@ function GameEditor({
     : encoreSelected ? Boolean(encoreChanged || setupPending)
     : Boolean(setupPending || pendingCount > 0)
   );
+  const previewRoute = hasUnappliedGraphics || selectedSetup?.installed !== selectedSetup?.route;
   const componentPendingCount = Object.keys(editorDraft.components).length;
   const applyDirty = tab === "graphics" && hasUnappliedGraphics;
   const footerDirty = applyDirty || (tab === "components" && componentPendingCount > 0);
   const previewIsPrimary = footerDirty;
+  // After "撤销" removes the focused button, hand focus to the action that
+  // replaces it instead of dropping focus back to the document body.
+  const footerFallbackRef = useRef<HTMLButtonElement>(null);
+  const footerActionsRef = useRef<HTMLDivElement>(null);
+  const footerRef = useRef<HTMLDivElement>(null);
+  const [compactFooter, setCompactFooter] = useState(false);
+  const footerExe = selectedSetup?.exe?.rel || selectedExePath || "";
+  const fileNameAt = Math.max(footerExe.lastIndexOf("/"), footerExe.lastIndexOf("\\")) + 1;
+  useLayoutEffect(() => {
+    const footer = footerRef.current;
+    if (!footer) return;
+    const update = () => setCompactFooter(footer.clientWidth <= 720);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(footer);
+    return () => observer.disconnect();
+  }, []);
+  const focusAfterFooterChange = (target: { current: HTMLButtonElement | null }) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => target.current?.focus({ preventScroll: true })));
+  };
+  // Undo can also switch the selected route and replace its entire action set.
+  const focusApplyBarAction = () => requestAnimationFrame(() => requestAnimationFrame(() => {
+    const actions = footerActionsRef.current;
+    const target = actions?.querySelector<HTMLButtonElement>("button.primary:enabled") ||
+      actions?.querySelector<HTMLButtonElement>("button:enabled:not([aria-haspopup])") ||
+      actions?.querySelector<HTMLButtonElement>("button:enabled");
+    target?.focus({ preventScroll: true });
+  }));
+  const graphicsBlockedReason = graphicsBlocked
+    ? graphicsIssue ? t(graphicsIssue)
+      : !selectedSetup?.exe ? t("先选择安装方式或路线")
+        : !status?.ok ? t("读取游戏配置…")
+          : anrNeuralIssue && graphicsValues.neural ? t(anrNeuralIssue) : undefined
+    : undefined;
   const [launchRevision, setLaunchRevision] = useState(0);
   const [launching, setLaunching] = useState(false);
+  const appliedAt = lastApply && selectedSetup?.ownsInstall && !retained && !setupPending &&
+    lastApply.route === deployedRoute && route === deployedRoute && sameExecutable(lastApply.exe, selectedExePath, game.dir)
+    ? lastApply.at : undefined;
+  const returnRevision = useWindowReturn(active && (tab === "components" || tab === "runtime" ||
+    (tab === "graphics" && !!appliedAt)), operationBusy);
+  useEffect(() => {
+    if (!active || !appliedAt || tab !== "graphics") return;
+    let alive = true;
+    let retry: number | undefined;
+    // A just-completed apply can encounter the process probe's short-lived
+    // cache. Only recheck once if that result predates the confirmed change.
+    const inspect = async (allowRetry: boolean) => {
+      try {
+        const reading = await getBridge().componentRuntime(game.dir);
+        if (!alive || !reading.ok) return;
+        if (reading.checkedAt < appliedAt && allowRetry) {
+          retry = window.setTimeout(() => void inspect(false), 2500);
+        } else {
+          setRuntime(current => current && current.checkedAt > reading.checkedAt ? current : reading);
+        }
+      } catch { /* The diagnostic view retains its manual retry. */ }
+    };
+    void inspect(true);
+    return () => { alive = false; window.clearTimeout(retry); };
+  }, [active, appliedAt, game.dir, tab, returnRevision]);
   async function launchSelectedGame() {
     if (launching) return false;
     setLaunching(true);
@@ -807,19 +985,49 @@ function GameEditor({
     } finally { setLaunching(false); }
     return false;
   }
-  const [componentBar, setComponentBar] = useState<{ canPreview: boolean; hasRollback: boolean }>({
+  const openVerification = (section: "files" | "modules" | "output") => {
+    setTab(section === "files" ? "components" : "runtime");
+    setVerificationTarget(section);
+  };
+  const launchButton = (verifyAfterLaunch: boolean) => (
+    <button className="launch-button" data-secondary={previewIsPrimary || undefined}
+      disabled={!details?.exePath || busy || launching}
+      onClick={async () => { if (await launchSelectedGame() && verifyAfterLaunch) openVerification("output"); }}>
+      <Play size={14} className="launch-play-icon" fill="currentColor" strokeWidth={0} aria-hidden="true" />
+      {t("启动游戏")}
+    </button>
+  );
+  const presetButton = <button disabled={busy || !status?.ok || !presetRoute}
+    title={!status?.ok ? t("读取游戏配置…") : !presetRoute ? t("先选择安装方式或路线") : undefined}
+    onClick={() => setPresetOpen(true)}>{t("配置预设")}</button>;
+  const menuPreset = compactFooter && !protectedSubtarget ? presetButton : null;
+  const [componentBar, setComponentBar] = useState<{ canPreview: boolean; hasRollback: boolean; overrides: number }>({
     canPreview: false,
     hasRollback: false,
+    overrides: 0,
   });
   const componentActionsRef = useRef<{ preview?: () => void; rollback?: () => void }>({});
   const handleComponentActionState = useCallback((next: ComponentActionState) => {
     componentActionsRef.current = { preview: next.preview, rollback: next.rollback };
     setComponentBar((prev) =>
-      prev.canPreview === next.canPreview && prev.hasRollback === next.hasRollback
+      prev.canPreview === next.canPreview && prev.hasRollback === next.hasRollback && prev.overrides === next.overrides
         ? prev
-        : { canPreview: next.canPreview, hasRollback: next.hasRollback },
+        : { canPreview: next.canPreview, hasRollback: next.hasRollback, overrides: next.overrides },
     );
   }, []);
+  const footerStatus = operationBusy ? t("正在处理…") : retained ? t("读取游戏配置…") : tab === "graphics"
+    ? graphicsRoute ? t(setupPending || graphicsDraft ? "配置待应用" : "配置已读取") : encoreSelected ? t(encoreChanged || setupPending ? "Encore 配置待应用" : "Encore 配置已读取") : setupPending ? (pendingCount ? t("先应用安装方式，再确认 {0} 项画质与补帧修改", [pendingCount]) : t("安装方式待应用")) : pendingCount
+      ? (pendingCount === 1 ? t("1 项待应用修改") : t("{0} 项待应用修改", [pendingCount]))
+      : t(status?.ok ? "配置已读取" : error ? "操作未完成" : "读取游戏配置…")
+    : tab === "components"
+      ? componentPendingCount
+        ? t("{0} 项组件版本待应用", [componentPendingCount])
+        : componentBar.overrides
+          ? t("已指定 {0} 项版本覆盖", [componentBar.overrides])
+          : t("版本锁定与恢复由组件记录管理")
+      : tab === "checks"
+        ? t("基于磁盘文件与当前配置的静态检查及显存估算")
+        : t("仅显示当前进程和有效时间内的证据");
   // The parent owns all route drafts. Only the install target and classic settings need the inspected baseline.
   const pendingTarget = setupPending || savedChanges.length > 0 || (!base && Boolean(drafts[game.dir]));
   useEffect(() => {
@@ -882,14 +1090,7 @@ function GameEditor({
             >
               <FolderOpen />
             </button>
-            <button
-              className={previewIsPrimary ? "launch-button" : "primary launch-button"}
-              disabled={!details?.exePath || busy || launching}
-              onClick={() => void launchSelectedGame()}
-            >
-              <Play size={14} className="launch-play-icon" fill="currentColor" strokeWidth={0} aria-hidden="true" />
-              {t("启动游戏")}
-            </button>
+            {launchButton(false)}
           </div>
         </div>
         <div className="installed-strip">
@@ -915,7 +1116,9 @@ function GameEditor({
           {installedHotkey && <span className="installed-hotkeys" aria-label={t("游戏内快捷键")}>
             <span className="hotkey-chip"><kbd>{installedHotkey[0]}</kbd> {t(installedHotkey[1])}</span>
           </span>}
-          <RuntimeSummary runtime={runtime} />
+          <span className="runtime-summary" data-running={runtimeSummary.running || undefined}>
+            <i />{runtimeSummary.label}
+          </span>
         </div>
         {antiCheatWarning && <div className="game-anti-cheat-note" id={`${panelId}-anti-cheat`} hidden={!showAntiCheatNote}>
           <strong>{t("关于此游戏")}</strong>
@@ -924,6 +1127,11 @@ function GameEditor({
             : t("此游戏有反作弊提示。")}{" "}{t("安装第三方 DLL 或叠加层前，请确认该游戏允许使用这些组件。")}</p>
         </div>}
       </div>
+      {selectedSetup?.ownsInstall && deployedRoute && selectedExePath && !retained && <DeploymentVerification
+        key={selectedExeKey} dir={game.dir} exe={selectedExePath} route={deployedRoute}
+        inventory={verifiedInventory} runtime={runtime} appliedAt={appliedAt}
+        hotkey={installedHotkey?.[0]} launchAction={launchButton(true)} inDiagnostics={tab === "runtime"}
+        onFiles={() => openVerification("files")} onRuntime={openVerification} />}
       <div className="tabs" role="tablist" aria-label={game.name} onKeyDown={(e) => {
         if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
         const tabs = Array.from(e.currentTarget.querySelectorAll("button"));
@@ -935,24 +1143,49 @@ function GameEditor({
         tabs[next].focus();
         tabs[next].click();
       }}>
-        {[
-          ["graphics", t("画质与补帧")],
-          ["components", t("组件与版本")],
-          ["checks", t("兼容与显存")],
-          ["runtime", t("运行诊断")],
-        ].map(([id, label]) => (
-          <button
-            role="tab"
-            id={`${panelId}-${id}`}
-            aria-controls={panelId}
-            tabIndex={tab === id ? 0 : -1}
-            aria-selected={tab === id}
-            key={id}
-            onClick={() => { setFocusFixedModel(false); setTab(id); }}
-          >
-            {label}
-          </button>
-        ))}
+        <div className="tabs-capsule" role="presentation">
+          <SlidingPill activeSelector='[role="tab"][aria-selected="true"]' activeKey={verificationTarget ?? tab} revealInline />
+          {[
+            {
+              id: "graphics",
+              label: t("画质与补帧"),
+              icon: SlidersHorizontal,
+              dot: pendingCount > 0 || setupPending || graphicsDraft || encoreChanged ? "accent" : undefined,
+            },
+            {
+              id: "components",
+              label: t("组件与版本"),
+              icon: Package,
+              dot: componentPendingCount > 0 || componentBar.overrides > 0 ? "accent" : undefined,
+            },
+            {
+              id: "checks",
+              label: t("兼容与显存"),
+              icon: ShieldCheck,
+              dot: checksWarning ? "warn" : undefined,
+            },
+            {
+              id: "runtime",
+              label: t("运行诊断"),
+              icon: Activity,
+              dot: runtimeSummary.running ? "live" : undefined,
+            },
+          ].map(({ id, label, icon: Icon, dot }) => (
+            <button
+              role="tab"
+              id={`${panelId}-${id}`}
+              aria-controls={panelId}
+              tabIndex={tab === id ? 0 : -1}
+              aria-selected={tab === id}
+              key={id}
+              onClick={() => { setFocusFixedModel(false); setVerificationTarget(null); setTab(id); }}
+            >
+              <Icon size={14} aria-hidden="true" />
+              <span>{label}</span>
+              {dot && <i className="tab-dot" data-tone={dot} aria-hidden="true" />}
+            </button>
+          ))}
+        </div>
       </div>
       <div ref={panelRef} className="detail-scroll" data-tab={tab} role="tabpanel" id={panelId} aria-labelledby={`${panelId}-${tab}`} tabIndex={0}>
         <div className="game-tab-content">
@@ -979,7 +1212,10 @@ function GameEditor({
             </div>
           )}
           {details && <div hidden={tab !== "graphics"}>
-            <GameSetup dir={game.dir} details={details} status={status} busy={busy}
+            <GameSetup dir={game.dir} details={details} status={status} busy={busy} componentRevision={refreshToken}
+              summaryContext={{setupPending, graphics:graphicsRoute ? graphicsDraft : undefined,
+                encore:encoreSelected ? encoreDraft : undefined,
+                draft:!graphicsRoute && !encoreSelected && changes.length ? draft : undefined}}
               selection={setupSelection} onChange={setSetupSelection} onSelectExe={selectExecutable} onViewFrameRoute={selection=>{
                 focusFrameEngine.current = true; setSetupSelection(selection);
               }} message={message} onUpdated={refresh} />
@@ -1012,7 +1248,15 @@ function GameEditor({
                 }} onApply={()=>void executeEncore()}/> : <>
               {frameRoute ? <FrameGenerationPanel installed={currentGraphics} route={frameRoute} optiFgInputs={selectedSetup?.target?.optiFgInputs}
                 nativeMode={gameSwitch ? graphicsValues.xeMode || "auto" : undefined}
-                controls={gameSwitch ? <label className="setup-field"><span>{t("XeMFG 接入方式")}</span>
+                controls={<>{frameRoute!=="optifg" && <EngineVersion component="mfg-universal" xeMfg library={engineLibrary.data}
+                  current={currentGraphics?.providerVersion ? {version:currentGraphics.providerVersion,packageId:currentGraphics.mfgPackageId} : undefined}
+                  value={graphicsDraft?.mfgPackageId} onChange={mfgPackageId=>patchGraphics({mfgPackageId})}
+                  onBrowse={onBrowseEngines} error={engineLibrary.error} onRetry={engineLibrary.retry}/>}
+                  {frameRoute==="xemfg" && <label className="setup-field"><span>{t("Intel XeSS 帧生成与 XeLL")}</span>
+                    <Select label={t("Intel XeSS 帧生成与 XeLL")} value={graphicsValues.intelPackageId || ""}
+                      options={intelOptions}
+                      onChange={value=>patchGraphics({intelPackageId:value})}/></label>}
+                  {gameSwitch ? <label className="setup-field"><span>{t("XeMFG 接入方式")}</span>
                   <Select label={t("XeMFG 接入方式")} value={graphicsValues.xeMode || "auto"}
                     options={[["auto",t("自动 · 使用游戏内帧生成开关")],["compatibility",t("兼容模式 · 交换链")]]}
                     onChange={value=>patchGraphics({xeMode:value as "auto"|"compatibility"})}/></label> :
@@ -1020,7 +1264,7 @@ function GameEditor({
                   <p className="footnote">{t("当前宿主已是 1.7.2 配套版本。")}</p> :
                   frameRoute === "xemfg-optiscaler" ? <label className="setup-field"><span><input type="checkbox" checked={!!graphicsValues.upgradeHost}
                     disabled={currentGraphics?.upgradeHost} onChange={event=>patchGraphics({upgradeHost:event.target.checked})}/> {t("同步更新已识别的 OptiScaler 宿主")}</span>
-                    <small>{t("原宿主随部署备份，还原时恢复。")}</small></label> : undefined}
+                    <small>{t("原宿主随部署备份，还原时恢复。")}</small></label> : undefined}</>}
                 draftMultiplier={graphicsDraft?.multiplier} issue={graphicsIssue} blocked={graphicsBlocked} vulkan={selectedSetup?.target?.api === "vulkan"}
                 change={multiplier=>patchGraphics({multiplier})} apply={()=>void executeGraphics()}/> :
                 displayedStatus && <GraphicsPanels active={active} onRuntime={setRuntime} gameDir={game.dir} status={displayedStatus}
@@ -1058,6 +1302,7 @@ function GameEditor({
           {tab === "graphics" && route && draft && !frameRoute && <p className="footnote">{t("这些是磁盘配置与待应用参数。实际渲染效果和补帧倍率请查看运行诊断。")}</p>}
           {tab === "components" && (
             <GameComponents
+              onInventory={receiveInventory}
               focusFixedModel={focusFixedModel}
               combination={combination}
               gpuSm={gpu?.architecture?.sm}
@@ -1073,6 +1318,7 @@ function GameEditor({
               recovery={recovery}
               onRefresh={refresh}
               onRestore={clearAfterRestore}
+              applyReviewed={(operation, exe) => runDeployment(operation, exe, deployedRoute)}
               pending={editorDraft.components}
               presetName={editorDraft.componentPreset}
               onChange={components => onEdit({ components })}
@@ -1088,6 +1334,8 @@ function GameEditor({
               diagnostics={status.diagnostics}
               busy={busy}
               onRefresh={refresh}
+              onOpenGraphics={() => setTab("graphics")}
+              onOpenComponents={() => setTab("components")}
               onFixEarlyLoad={() => {
                 void run((token) => getBridge().reshadeEarlyLoad(game.dir, token));
               }}
@@ -1098,10 +1346,18 @@ function GameEditor({
           )}
           {tab === "runtime" && (
             <RuntimePanel refreshToken={refreshToken + returnRevision}
+              onInventory={receiveInventory}
               active={active}
               dir={game.dir}
               status={status}
+              routeLabel={deployedRoute ? t(gameRouteLabels[deployedRoute] || deployedRoute) : details?.ok && status?.ok ? t("尚未部署") : undefined}
+              pendingRouteLabel={setupPending && setupSelection?.explicitRoute && route && route !== selectedSetup?.installed ? t(gameRouteLabels[route] || route) : undefined}
+              canLaunch={Boolean(details?.exePath && !busy)}
+              launching={launching}
+              onLaunch={() => void launchSelectedGame()}
               launchRevision={launchRevision}
+              auto={runtimeAutoRefresh}
+              onAutoChange={onRuntimeAutoRefreshChange}
               onRuntime={setRuntime}
               message={message}
             />
@@ -1123,57 +1379,98 @@ function GameEditor({
   return (
     <section className="game-detail" style={tint ? { "--cover-tint": tint } as CSSProperties : undefined}>
       {editorBody}
-      <div className="apply-bar" data-dirty={footerDirty || undefined}>
+      <div ref={footerRef} className="apply-bar" data-dirty={footerDirty || undefined} data-compact={compactFooter || undefined}>
         <span
           key={
             tab === "graphics"
-              ? `${setupPending}-${pendingCount}-${Boolean(graphicsDraft)}-${encoreChanged}`
+              ? `${setupPending}-${pendingCount}-${encoreChanged}`
               : tab === "components"
                 ? `components-${componentPendingCount}`
                 : tab
           }
           className={tab === "graphics" ? "apply-scope" : undefined}
         >
-          <span className={footerDirty ? "num-flash" : undefined}>{operationBusy ? t("正在处理…") : retained ? t("读取游戏配置…") : tab === "graphics"
-            ? graphicsRoute ? t(setupPending || graphicsDraft ? "配置待应用" : "配置已读取") : encoreSelected ? t(encoreChanged || setupPending ? "Encore 配置待应用" : "Encore 配置已读取") : setupPending ? t("安装方式待应用 · 画质与补帧修改 {0} 项", [pendingCount]) : pendingCount
-              ? t("{0} 项待应用修改", [pendingCount])
-              : t(status?.ok ? "配置已读取" : error ? "操作未完成" : "读取游戏配置…")
-            : tab === "components"
-                ? componentPendingCount
-                  ? t("{0} 项组件版本待应用", [componentPendingCount])
-                  : t("版本锁定与恢复由组件记录管理")
-                : tab === "checks"
-                  ? t("基于磁盘文件与当前配置的静态检查及显存估算")
-                  : t("仅显示当前进程和有效时间内的证据")}</span>
+          <span className={footerDirty && !operationBusy ? "num-flash" : undefined} title={footerStatus}>
+            {compactFooter && tab === "graphics" && !busy && !graphicsRoute && !encoreSelected && setupPending && pendingCount
+              ? t("{0} 项待应用修改", [pendingCount + 1]) : footerStatus}
+          </span>
           {tab === "graphics" && selectedExePath && !retained &&
             <small className="apply-target" title={selectedExePath}>
-              <bdi>{selectedSetup?.exe?.rel || selectedExePath}</bdi><span>{selectedSetup?.target?.apiLabel || t("API 待确认")}</span>
+              <bdi data-copyable>{fileNameAt > 0 && <span className="apply-exe-dir">{footerExe.slice(0, fileNameAt)}</span>}<span className="apply-exe-name">{footerExe.slice(fileNameAt)}</span></bdi>
+              <span>{selectedSetup?.target?.apiLabel || t("API 待确认")}</span>
             </small>}
         </span>
-        <div>
-          {tab === "graphics" && <button disabled={busy || !status?.ok || !presetRoute || !!protectedSubtarget} onClick={()=>setPresetOpen(true)}>{t("配置预设")}</button>}
-          {tab === "graphics" && protectedSubtarget ? null : tab === "graphics" && graphicsRoute ? <>
-            <button disabled={busy || (!graphicsDraft && !setupPending)} onClick={()=>onEdit({setup:null,graphics:{...editorDraft.graphics,[graphicsKey]:undefined}})}>{t("撤销")}</button>
-            <button className="primary" disabled={busy || graphicsBlocked} onClick={()=>void executeGraphics()}>{t("预览并应用")}</button>
-            <ActionMenu><button disabled={busy} onClick={refresh}>{t("重新检测文件")}</button>
-              <button className="danger" disabled={busy || !recovery?.canRestore} onClick={()=>void restore()}>{t("一键卸载并恢复")}</button></ActionMenu>
-          </> : tab === "graphics" && encoreSelected ? <>
-            <button disabled={busy || (!encoreChanged && !setupPending)} onClick={()=>onEdit({setup:null,modelReplacements:{...editorDraft.modelReplacements,[modelScope]:undefined},
-              encore:{...editorDraft.encore,[encoreKey]:undefined},encoreEngines:{...editorDraft.encoreEngines,[encoreKey]:undefined}})}>{t("撤销")}</button>
-            <button className="primary" disabled={busy || !!encoreIssue || (!encoreChanged && !setupPending)} onClick={()=>void executeEncore()}>{t("预览并应用")}</button>
-            <ActionMenu><button disabled={busy} onClick={refresh}>{t("重新检测文件")}</button>
-              <button disabled={busy || !!encoreIssue} onClick={()=>void executeEncore()}>{t("重新应用当前配置")}</button>
-              <button className="danger" disabled={busy || !recovery?.canRestore} onClick={()=>void restore()}>{t("一键卸载并恢复")}</button></ActionMenu>
-          </> : tab === "graphics" ? (
-            <GraphicsActions draft={route ? draft : null} status={displayedStatus} changed={!!changes.length || !!extraChanges || setupPending} busy={busy}
-              setupAction={setupPending ? () => void installSetup() : undefined} setupBlocked={!selectedSetup?.selectable.includes(selectedSetup.route) || !statusRead} applyIssue={applyIssue}
-              canRestore={!!recovery?.canRestore} undo={() => void undoGraphics()}
-              apply={execute} restore={restore} rescan={refresh} />
-          ) : tab === "components" && componentPendingCount > 0 ? (
+        <div ref={footerActionsRef}>
+          {tab === "graphics" && !protectedSubtarget && !compactFooter && presetButton}
+          {tab === "graphics" && protectedSubtarget ? (
             <>
-              <button disabled={busy} onClick={() => onEdit({ components: {} })}>{t("撤销")}</button>
-              <button disabled={busy || !componentBar.canPreview} onClick={() => componentActionsRef.current.preview?.()}>{t("应用版本草稿")}</button>
+              <span className="apply-blocked">{t("当前程序与已部署目标不一致，请重新检测或恢复。")}</span>
+              <button className="primary" disabled={busy} onClick={refresh}>{t("重新检测文件")}</button>
               <ActionMenu>
+                <button className="danger" disabled={busy || !recovery?.canRestore} onClick={()=>void restore()}>{t("一键卸载并恢复")}</button>
+              </ActionMenu>
+            </>
+          ) : tab === "graphics" && graphicsRoute ? (
+            <>
+              {hasUnappliedGraphics && (
+                <button disabled={busy} onClick={() => {
+                  onEdit({setup:null,graphics:{...editorDraft.graphics,[graphicsKey]:undefined}});
+                  focusApplyBarAction();
+                }}>{t("撤销")}</button>
+              )}
+              {previewRoute ? (
+                <button className="primary" title={graphicsBlockedReason} disabled={busy || graphicsBlocked}
+                  onClick={()=>void executeGraphics()}>{t("预览并应用")}</button>
+              ) : (
+                <button className="primary" disabled={busy}
+                  title={!status?.ok ? t("读取游戏配置…") : undefined} onClick={refresh}>{t("重新检测文件")}</button>
+              )}
+              <ActionMenu>
+                {menuPreset}
+                {previewRoute ? <button disabled={busy} onClick={refresh}>{t("重新检测文件")}</button> :
+                  <button disabled={busy || graphicsBlocked} title={graphicsBlockedReason} onClick={()=>void executeGraphics()}>{t("重新应用当前配置")}</button>}
+                <button className="danger" disabled={busy || !recovery?.canRestore} onClick={()=>void restore()}>{t("一键卸载并恢复")}</button>
+              </ActionMenu>
+            </>
+          ) : tab === "graphics" && encoreSelected ? (
+            <>
+              {hasUnappliedGraphics && (
+                <button disabled={busy} onClick={() => {
+                  onEdit({setup:null,modelReplacements:{...editorDraft.modelReplacements,[modelScope]:undefined},
+                    encore:{...editorDraft.encore,[encoreKey]:undefined},encoreEngines:{...editorDraft.encoreEngines,[encoreKey]:undefined}});
+                  focusApplyBarAction();
+                }}>{t("撤销")}</button>
+              )}
+              {previewRoute ? (
+                <button className="primary" title={encoreIssue ? t(encoreIssue) : undefined} disabled={busy || !status?.ok || !!encoreIssue}
+                  onClick={()=>void executeEncore()}>{t("预览并应用")}</button>
+              ) : (
+                <button className="primary" disabled={busy}
+                  title={!status?.ok ? t("读取游戏配置…") : undefined} onClick={refresh}>{t("重新检测文件")}</button>
+              )}
+              <ActionMenu>
+                {menuPreset}
+                {previewRoute ? <button disabled={busy} onClick={refresh}>{t("重新检测文件")}</button> :
+                  <button disabled={busy || !status?.ok || !!encoreIssue} onClick={()=>void executeEncore()}>{t("重新应用当前配置")}</button>}
+                <button className="danger" disabled={busy || !recovery?.canRestore} onClick={()=>void restore()}>{t("一键卸载并恢复")}</button>
+              </ActionMenu>
+            </>
+          ) : tab === "graphics" ? (
+            <GraphicsActions draft={route ? draft : null} status={displayedStatus} configured={Boolean(selectedSetup?.installed)}
+              changed={!!changes.length || !!extraChanges || setupPending} busy={busy}
+              setupAction={setupPending || previewRecommendedSetup ? installSetup : undefined} setupBlocked={!selectedSetup?.selectable.includes(selectedSetup.route) || !statusRead} applyIssue={applyIssue}
+              canRestore={!!recovery?.canRestore} undo={() => { void undoGraphics().finally(focusApplyBarAction); }}
+              apply={execute} restore={restore} rescan={refresh} menuPreset={menuPreset} />
+          ) : tab === "components" ? (
+            <>
+              {componentPendingCount > 0 && (
+                <button disabled={busy} onClick={() => { onEdit({ components: {} }); focusAfterFooterChange(footerFallbackRef); }}>{t("撤销草稿")}</button>
+              )}
+              <button className={componentPendingCount > 0 ? "primary" : undefined}
+                disabled={busy || !componentBar.canPreview}
+                title={busy ? t("正在处理…") : !componentBar.canPreview && !componentPendingCount && !componentBar.overrides ? t("当前没有可预览的版本变更") : undefined}
+                onClick={() => componentActionsRef.current.preview?.()}>{t("预览版本变更")}</button>
+              <ActionMenu triggerRef={node => { footerFallbackRef.current = node; }}>
                 {componentBar.hasRollback && (
                   <button disabled={busy} onClick={() => componentActionsRef.current.rollback?.()}>{t("回滚上次组件更新")}</button>
                 )}
@@ -1181,7 +1478,7 @@ function GameEditor({
               </ActionMenu>
             </>
           ) : (
-            <button disabled={busy} onClick={exportDiagnostics}>
+            <button ref={footerFallbackRef} disabled={busy} onClick={exportDiagnostics}>
               {t("导出诊断报告")}
             </button>
           )}
@@ -1190,23 +1487,22 @@ function GameEditor({
       {presetOpen && <PresetManager dir={game.dir} gameName={game.name} route={presetRoute} current={presetSettings} gameManaged={hostManaged || gameManagedXeMfg}
         onUndoComponents={id=>{
           setPresetOpen(false);
-          void run(token=>getBridge().libraryRollback(game.dir,id,token)).then(ok=>{if (ok) refresh();});
+          void runDeployment(token=>getBridge().libraryRollback(game.dir,id,token), details?.exePath, deployedRoute).then(ok=>{
+            if (ok) refresh();
+          });
         }}
         onApply={applyPreset} onClose={()=>setPresetOpen(false)} message={message}/>}
     </section>
   );
 }
-function RuntimeSummary({ runtime }: { runtime: Runtime | null }) {
-  const [now, setNow] = useState(Date.now);
+function useRuntimeSummary(runtime: Runtime | null) {
   const checkedAt = runtime?.checkedAt;
+  const [expiredAt, setExpiredAt] = useState<number>();
   useEffect(() => {
-    if (checkedAt == null) return;
-    const update = () => setNow(Date.now());
-    update();
-    const remaining = checkedAt + 30001 - Date.now();
-    const timer = Number.isFinite(remaining) && remaining > 0 ? setTimeout(update, remaining) : undefined;
-    // Diagnostics stop when their tab is left. Expire the retained header
-    // snapshot without adding background IPC reads, including after suspension.
+    if (!checkedAt || !freshVerificationSample(checkedAt, Date.now())) return;
+    const expiresAt = checkedAt + VERIFICATION_FRESH_MS + 1;
+    const update = () => { if (Date.now() >= expiresAt) setExpiredAt(checkedAt); };
+    const timer = setTimeout(update, Math.max(0, expiresAt - Date.now()));
     window.addEventListener("focus", update);
     document.addEventListener("visibilitychange", update);
     return () => {
@@ -1215,26 +1511,26 @@ function RuntimeSummary({ runtime }: { runtime: Runtime | null }) {
       document.removeEventListener("visibilitychange", update);
     };
   }, [checkedAt]);
-  const stale = !!runtime && (!checkedAt || !Number.isFinite(checkedAt) || now - checkedAt > 30000);
+  const stale = !!runtime && (checkedAt === expiredAt || !freshVerificationSample(checkedAt, Date.now()));
   const running = !stale && runtime?.processState === "running";
-  return <span className="runtime-summary" data-running={running || undefined}>
-    <i />
-    {t(!runtime ? "运行状态未检测" : stale ? "运行记录已过期" : running ? "游戏运行中" : runtime.nr.label)}
-  </span>;
+  return {running, label: t(!runtime ? "运行状态未检测" : stale ? "运行记录已过期" : running ? "游戏运行中" : runtime.nr.label)};
 }
 type ComponentActionState = {
   canPreview: boolean;
   hasRollback: boolean;
+  overrides: number;
   preview: () => void;
   rollback?: () => void;
 };
 function GameComponents({
+  onInventory,
   combination, gpuSm, nvidiaPresent, manageNeuralInGraphics = false, focusFixedModel, onOpenGraphics, onBrowse,
   refreshToken,
   active,
   recovery,
   onRefresh,
   onRestore,
+  applyReviewed,
   dir,
   run,
   busy,
@@ -1256,6 +1552,7 @@ function GameComponents({
   recovery: ReturnType<typeof useRestoreStatus>;
   onRefresh: () => void;
   onRestore: () => void;
+  applyReviewed: (operation: DeploymentOperation, exe?: string) => Promise<boolean>;
   dir: string;
   run: Run;
   busy: boolean;
@@ -1264,6 +1561,7 @@ function GameComponents({
   presetName?: string;
   onChange: (pending: Record<string, string>) => void;
   onActionState?: (state: ComponentActionState) => void;
+  onInventory: (value: Inventory | null) => void;
 }) {
   const [rev, setRev] = useState(0);
   const request = useMemo(() => ({ dir, rev, active, refreshToken }), [dir, rev, active, refreshToken]);
@@ -1280,15 +1578,19 @@ function GameComponents({
           if (!l.ok || !l.inventory?.ok)
             throw Error(l.message || l.inventory?.message || t("组件读取失败"));
           setRead({ request, library: l });
+          onInventory(l.inventory);
         }
       })
       .catch((e) => {
-        if (alive) setRead({ request, error: errorText(e) });
+        if (alive) {
+          setRead({ request, error: errorText(e) });
+          onInventory(null);
+        }
       });
     return () => {
       alive = false;
     };
-  }, [request]);
+  }, [request, onInventory]);
   const inventory = library?.inventory;
   const saved = library?.profile?.selected || {};
   const selection = useMemo(
@@ -1307,30 +1609,32 @@ function GameComponents({
   );
   const triggerPreview = useCallback(() => {
     if (!canPreview) return;
-    void run((token) => getBridge().libraryApply(dir, token, pending, "patch", presetName)).then((ok) => {
+    void applyReviewed(token => getBridge().libraryApply(dir, token, pending, "patch", presetName), inventory?.exePath).then(ok => {
       if (ok) onChange({});
     });
-  }, [canPreview, dir, run, pending, presetName, onChange]);
+  }, [canPreview, dir, pending, presetName, onChange, inventory, applyReviewed]);
   const rollbackId = current ? library?.rollback?.id : undefined;
   const triggerRollback = useMemo(
     () =>
       rollbackId
         ? () => {
-            void run((token) => getBridge().libraryRollback(dir, rollbackId, token)).then((ok) => {
+            void applyReviewed(token => getBridge().libraryRollback(dir, rollbackId, token), inventory?.exePath).then(ok => {
               if (ok) onChange({});
             });
           }
         : undefined,
-    [dir, rollbackId, run, onChange],
+    [dir, rollbackId, onChange, inventory, applyReviewed],
   );
+  const overrides = Object.keys(saved).length;
   useLayoutEffect(() => {
     onActionState?.({
       canPreview,
       hasRollback: Boolean(rollbackId),
+      overrides,
       preview: triggerPreview,
       rollback: triggerRollback,
     });
-  }, [onActionState, canPreview, rollbackId, triggerPreview, triggerRollback]);
+  }, [onActionState, canPreview, rollbackId, overrides, triggerPreview, triggerRollback]);
   const restoreRow = (
     <div className="restore-row" data-has-backup={recovery?.canRestore || undefined}>
       {recovery?.error ? <span className="error" role="alert">
@@ -1362,16 +1666,36 @@ function GameComponents({
     return <>{state}{restoreRow}</>;
   }
   const lockIssues = inventory.rows.filter(row => row.lockState === "drift").length;
+  const presentCount = inventory.rows.filter(row => row.present).length;
+  const missingCount = inventory.rows.length - presentCount;
+  const pendingUpdates = Object.keys(pending).length;
+  const nativeNeuralRows = inventory.rows.filter(row => row.present && row.nativeNeural);
   return (
-    <>
+    <div className="tab-panel-body">
       <div className="section-toolbar">
-        <h2>{t("已安装组件与文件")}</h2>
+        <h2 data-verification-target="files">{t("已安装组件与文件")}</h2>
         <ActionMenu><button disabled={busy} onClick={refreshAll}>{t("重新检测文件")}</button></ActionMenu>
       </div>
-      {inventory.rows.some(row => row.present && row.nativeNeural) && (
+      {inventory.rows.length > 0 && (
+        <div className="component-summary-strip">
+          <span className="diag-context-chip">{t("已检测文件")} · <strong>{presentCount}</strong></span>
+          {pendingUpdates > 0 && (
+            <span className="diag-context-chip" data-tone="ok">{t("待应用版本变更")} · <strong>{pendingUpdates}</strong></span>
+          )}
+          {lockIssues > 0 && (
+            <span className="diag-context-chip" data-tone="warn">{t("偏离锁定")} · <strong>{lockIssues}</strong></span>
+          )}
+          {missingCount > 0 && (
+            <span className="diag-context-chip" data-tone="danger">{t("缺失文件")} · <strong>{missingCount}</strong></span>
+          )}
+        </div>
+      )}
+      {nativeNeuralRows.length > 0 && (
         <details className="advanced">
           <summary><ChevronRight size={16} />{t("检测到游戏原生神经渲染组件")}</summary>
-          {inventory.rows.filter(row => row.present && row.nativeNeural).map(row => <div className="path" key={row.rel}>{row.rel}</div>)}
+          <div className="native-neural-list">
+            {nativeNeuralRows.map(row => <div className="path" key={row.rel}>{row.rel}</div>)}
+          </div>
         </details>
       )}
       <div className="settings-table">
@@ -1411,12 +1735,12 @@ function GameComponents({
       ) : (
         <Empty>{t("尚未安装受管理的组件。")}</Empty>
       )}
-      <GameComponentVersions library={library} rows={inventory.rows} selection={selection} pending={pending} canPreview={canPreview}
+      <GameComponentVersions library={library} rows={inventory.rows} selection={selection} pending={pending}
         combination={combination} gpuSm={gpuSm} nvidiaPresent={nvidiaPresent} manageNeuralInGraphics={manageNeuralInGraphics}
         focusFixedModel={focusFixedModel} onOpenGraphics={onOpenGraphics} busy={busy || !current} onChange={onChange}
-        onBrowse={onBrowse} onPreview={triggerPreview} onRollback={triggerRollback}/>
+        onBrowse={onBrowse}/>
       {restoreRow}
-    </>
+    </div>
   );
 }
 const PIPELINE_GROUPS: { label: string; routes: string[]; files: string[]; ownsProxies?: boolean }[] = [
@@ -1459,11 +1783,25 @@ const frameDiskInfo:Record<keyof typeof frameRouteLabels, [string,string]> = {
   "xemfg-optiscaler":["XeMFG 磁盘配置","插件和宿主来自游戏目录。实际补帧倍率请在游戏内的 OptiScaler 菜单中查看。"],
 };
 
+function splitModulePath(fullPath: string): [string, string] {
+  const index = Math.max(fullPath.lastIndexOf("\\"), fullPath.lastIndexOf("/"));
+  if (index < 0) return ["", fullPath];
+  return [fullPath.slice(0, index + 1), fullPath.slice(index + 1)];
+}
+
 function RuntimePanel({
+  onInventory,
   refreshToken,
   dir,
   status,
+  routeLabel,
+  pendingRouteLabel,
+  canLaunch = false,
+  launching = false,
+  onLaunch,
   launchRevision,
+  auto,
+  onAutoChange,
   onRuntime,
   message,
   active,
@@ -1471,19 +1809,42 @@ function RuntimePanel({
   dir: string;
   refreshToken: number;
   status?: Status;
+  routeLabel?: string;
+  pendingRouteLabel?: string;
+  canLaunch?: boolean;
+  launching?: boolean;
+  onLaunch?: () => void;
   launchRevision: number;
+  auto: boolean;
+  onAutoChange: (auto: boolean) => void;
   onRuntime: (r: Runtime | null) => void;
+  onInventory: (value: Inventory | null) => void;
   message: MessageFn;
   active: boolean;
 }) {
   const [result, setResult] = useState<Runtime | null>(null),
     [busy, setBusy] = useState(false),
-    [auto, setAuto] = useState(false),
     [now, setNow] = useState(Date.now()),
     [inv, setInv] = useState<Inventory | null>(null),
     [moduleQuery, setModuleQuery] = useState(""),
-    [graphicsOnly, setGraphicsOnly] = useState(false);
+    [graphicsOnly, setGraphicsOnly] = useState(false),
+    [copiedKey, setCopiedKey] = useState("");
   const probeRef = useRef<() => void>(() => {});
+  const copyTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => { if (copyTimer.current) window.clearTimeout(copyTimer.current); }, []);
+  const copySnippet = (key: string, text: string, okMsg: string) => {
+    void getBridge()
+      .copyText(text)
+      .then((done) => {
+        if (done) {
+          setCopiedKey(key);
+          if (copyTimer.current) window.clearTimeout(copyTimer.current);
+          copyTimer.current = window.setTimeout(() => setCopiedKey(""), 1600);
+        }
+        message(done ? okMsg : t("复制失败"), done ? "ok" : "error");
+      })
+      .catch((e) => message(errorText(e), "error"));
+  };
   useEffect(() => {
     if (!active) return;
     let alive = true;
@@ -1491,15 +1852,15 @@ function RuntimePanel({
     getBridge()
       .componentInventory(dir)
       .then((i) => {
-        if (alive) setInv(i.ok ? i : null);
+        if (alive) { setInv(i.ok ? i : null); onInventory(i.ok ? i : null); }
       })
       .catch(() => {
-        if (alive) setInv(null);
+        if (alive) { setInv(null); onInventory(null); }
       });
     return () => {
       alive = false;
     };
-  }, [dir, active, refreshToken]);
+  }, [dir, active, refreshToken, onInventory]);
   useEffect(() => {
     if (!active) {
       setBusy(false);
@@ -1546,14 +1907,16 @@ function RuntimePanel({
   useEffect(() => {
     if (!active || !result) return;
     const update = () => setNow(Date.now());
-    const timers = [result.nr.at, result.mfg.at, result.mfg.fpsAt, result.standalone?.at].flatMap(at => {
-      const expires = (at || 0) + 30001 - Date.now();
+    const timers = [...new Set([result.checkedAt, result.nr.at, result.mfg.at, result.mfg.fpsAt, result.standalone?.at])].flatMap(at => {
+      const expires = (at || 0) + VERIFICATION_FRESH_MS + 1 - Date.now();
       return expires > 0 ? [setTimeout(update, expires)] : [];
     });
+    const freshnessTick = result.processState === "running" ? setInterval(update, 5000) : undefined;
     window.addEventListener("focus", update);
     document.addEventListener("visibilitychange", update);
     return () => {
       timers.forEach(clearTimeout);
+      if (freshnessTick) clearInterval(freshnessTick);
       window.removeEventListener("focus", update);
       document.removeEventListener("visibilitychange", update);
     };
@@ -1566,17 +1929,40 @@ function RuntimePanel({
     () => (inv?.rows ? inv.rows.filter((r) => r.present).length : 0),
     [inv?.rows],
   );
+  const freshProcessSample = freshVerificationSample(result?.checkedAt, now);
+  const liveProcess = freshProcessSample && result?.processState === "running";
+  const modules = result?.modules;
+  const moduleIndex = useMemo(() => {
+    const paths = new Set<string>();
+    const unverifiedNames = new Set<string>();
+    if (liveProcess) {
+      for (const module of modules || []) {
+        if (/^(?:[a-z]:[\\/]|\\\\|\/)/i.test(module.path || "")) {
+          paths.add(gamePathKey(module.path));
+        } else {
+          const name = module.name || baseName({rel: module.path});
+          if (name) unverifiedNames.add(gamePathKey(name, dir));
+        }
+      }
+    }
+    return {paths, unverifiedNames};
+  }, [liveProcess, modules, dir]);
+  function isLoadedFile(row: Inventory["rows"][number]) {
+    return moduleIndex.paths.has(inventoryPath(dir, row));
+  }
   const filteredModules = useMemo(() => {
     const list = result?.modules || [];
     const q = moduleQuery.trim().toLowerCase();
     return list.filter((m) => {
       if (graphicsOnly && !GRAPHICS_MODULE_RE.test(m.name || baseName({rel: m.path}))) return false;
-      if (q && !m.path.toLowerCase().includes(q) && !(m.name || "").toLowerCase().includes(q)) return false;
+      if (q && !(m.path || "").toLowerCase().includes(q) && !(m.name || "").toLowerCase().includes(q)) return false;
       return true;
     });
   }, [result?.modules, moduleQuery, graphicsOnly]);
-  const item = (name: string, data: RuntimeItem) => {
-    const stale = !!data.at && now - data.at > 30000;
+  const item = (keyId: string, name: string, data: RuntimeItem) => {
+    const ageMs = data.at ? Math.max(0, now - data.at) : null;
+    const stale = !freshProcessSample || (ageMs != null && ageMs > VERIFICATION_FRESH_MS);
+    const aging = ageMs != null && !stale && ageMs >= 20000;
     const tone = stale
       ? "muted"
       : data.state === "active"
@@ -1586,45 +1972,102 @@ function RuntimePanel({
           : data.state === "pending" || data.state === "waiting" || data.state === "limited"
             ? "warn"
             : "muted";
+    const freshFps = !stale && (!data.fpsAt || now - data.fpsAt <= VERIFICATION_FRESH_MS) &&
+      data.sourceFps !== undefined && data.reportedOutputFps !== undefined;
+    const fpsRatio = freshFps && data.sourceFps! > 0 && data.reportedOutputFps! > 0
+      ? data.reportedOutputFps! / data.sourceFps! : null;
+    const hasKpi = data.requestedMode === "dynamic" || Boolean(data.requestedMultiplier) || freshFps;
+    const freshnessText = ageMs == null
+      ? null
+      : stale
+        ? t("记录已超过 30 秒")
+        : ageMs < 5000
+          ? t("刚刚更新")
+          : t("{0} 秒前更新", [Math.floor(ageMs / 1000)]);
+    const evidenceCopied = copiedKey === `ev:${keyId}`;
     return (
-      <section className="runtime-card" data-tone={tone}>
+      <section className="runtime-card" data-tone={tone} data-aging={aging || undefined}>
         <div className="runtime-card-head">
           <h2>{name}</h2>
-          <strong className="runtime-state-pill" data-tone={tone}>
+          <strong
+            className="runtime-state-pill"
+            data-tone={tone}
+            data-live={(!stale && data.state === "active") || undefined}
+          >
             {stale ? t("运行记录已过期") : t(data.label)}
           </strong>
         </div>
-        <p>
+        <p data-copyable={!stale && data.state === "error"}>
           {stale ? t("超过 30 秒没有新遥测，请刷新检测。") : t(data.detail)}
         </p>
-        {data.requestedMode === 'dynamic' ? (
-          <p className="runtime-metric">{t("请求动态补帧")} · {t(data.appliedMode === 'dynamic' ? "组件已应用动态控制" : "尚未确认动态控制生效")}</p>
-        ) : data.requestedMultiplier && (
-          <p className="runtime-metric">
-            {t("请求 {0}× · 已应用请求 {1}×", [data.requestedMultiplier, data.appliedMultiplier || "—"])}
-          </p>
+        {hasKpi && (
+          <div className="runtime-kpi-grid">
+            {data.requestedMode === "dynamic" ? (
+              <div className="runtime-kpi runtime-kpi-wide">
+                <span>{t("请求动态补帧")}</span>
+                <strong key={String(data.appliedMode === "dynamic")} className="num-flash">
+                  {t(data.appliedMode === "dynamic" ? "组件已应用动态控制" : "尚未确认动态控制生效")}
+                </strong>
+              </div>
+            ) : data.requestedMultiplier ? (
+              <div className="runtime-kpi">
+                <span>{t("倍率请求 / 应用")}</span>
+                <strong key={`${data.requestedMultiplier}-${data.appliedMultiplier}`} className="num-flash">
+                  {data.requestedMultiplier}× / {data.appliedMultiplier ? `${data.appliedMultiplier}×` : "—"}
+                </strong>
+              </div>
+            ) : null}
+            {freshFps && (
+              <>
+                <div className="runtime-kpi">
+                  <span>{t("基础 / 输出 FPS")}</span>
+                  <strong>
+                    {data.sourceFps!.toFixed(1)} → {data.reportedOutputFps!.toFixed(1)}
+                  </strong>
+                </div>
+                {fpsRatio != null && (
+                  <div className="runtime-kpi">
+                    <span>{t("实测输出倍率")}</span>
+                    <strong className="positive">
+                      ≈ {fpsRatio.toFixed(2)}×
+                    </strong>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
         )}
-        {!stale && (!data.fpsAt || now - data.fpsAt <= 30000) && data.sourceFps !== undefined &&
-          data.reportedOutputFps !== undefined && (
-            <p className="runtime-metric">
-              {t("插件报告：基础 {0} / 输出 {1} FPS", [
-                data.sourceFps.toFixed(1),
-                data.reportedOutputFps.toFixed(1),
-              ])}
-            </p>
-          )}
+        <div className="runtime-card-foot">
+          {freshnessText && <small className="runtime-freshness" data-aging={aging || undefined}>{freshnessText}</small>}
+        </div>
         {data.evidence && (
-          <details>
-            <summary>{t("判断依据")}</summary>
-            <pre>{data.evidence}</pre>
+          <details className="runtime-evidence-details">
+            <summary>
+              <ChevronRight size={12} aria-hidden="true" />
+              <span>{t("判断依据")}</span>
+            </summary>
+            <div className="runtime-evidence-body">
+              <pre>{data.evidence}</pre>
+              <button
+                type="button"
+                className="runtime-copy-btn"
+                data-copied={evidenceCopied || undefined}
+                onClick={() => copySnippet(`ev:${keyId}`, data.evidence!, t("已复制判断依据"))}
+              >
+                {evidenceCopied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+                {t(evidenceCopied ? "已复制" : "复制依据")}
+              </button>
+            </div>
           </details>
         )}
       </section>
     );
   };
   const mfgHeading = t(usesFramePanel(status?.graphicsRoute?.route) ? "DLSS-G 运行诊断" : "DLSS-G / 多帧生成");
+  const isFilteringModules = Boolean(moduleQuery.trim() || graphicsOnly);
+  const modulesCopied = copiedKey === "modules";
   return (
-    <>
+    <div className="tab-panel-body">
       <div className="section-toolbar">
         <h2>{t("运行时检测")}</h2>
         <div className="inline-actions">
@@ -1635,10 +2078,16 @@ function RuntimePanel({
           <label className="check-label">
             <Switch
               checked={auto}
-              onChange={setAuto}
+              onChange={onAutoChange}
             />
             {t("自动刷新")}
           </label>
+          {auto && (
+            <span className="runtime-poll-pill" data-running={liveProcess || undefined}>
+              <i aria-hidden="true" />
+              {result?.processState === "stopped" ? t("待机 · 每 20 秒") : t("每 5 秒")}
+            </span>
+          )}
         </div>
       </div>
       {status?.graphicsRoute && usesFramePanel(status.graphicsRoute.route) && <section className="runtime-block" aria-label={t(frameDiskInfo[status.graphicsRoute.route][0])}>
@@ -1648,66 +2097,105 @@ function RuntimePanel({
       </section>}
       {result ? (
         <>
-          {result.process?.exe && <p className="path">{t("运行中的程序")} · {result.process.exe}</p>}
+          {result.process?.exe && <p className="runtime-exe-banner">{t(liveProcess ? "运行中的程序" : "可执行文件")} · <span className="path">{result.process.exe}</span></p>}
           {pipelineGroups.length ? (
             <details className="advanced">
               <summary>
                 <ChevronRight size={16} />
                 <span>{t("管线组件")}</span>
-                <small>{t("已检测 {0} 个文件", [presentPipelineCount])}</small>
+                <small>
+                  {t("已检测 {0} 个文件", [presentPipelineCount])}
+                  {moduleIndex.paths.size > 0 && ` · ${t("实载联动已启用")}`}
+                </small>
               </summary>
               <div className="pipeline-grid">
-                {pipelineGroups.map(({ label, present }) => (
-                  <div className="pipeline-row" key={label}>
-                    <div className="pipeline-head">
-                      <strong>{t(label)}</strong>
-                      <span className={present.length ? "positive" : "muted"}>
-                        {t("已检测 {0} 个文件", [present.length])}
-                      </span>
+                {pipelineGroups.map(({ label, present }) => {
+                  const loadedCount = present.filter(isLoadedFile).length;
+                  return (
+                    <div className="pipeline-row" key={label} data-empty={!present.length || undefined}>
+                      <div className="pipeline-head">
+                        <strong>{t(label)}</strong>
+                        <span className={present.length ? "positive" : "muted"}>
+                          {t("已检测 {0} 个文件", [present.length])}
+                          {loadedCount > 0 ? ` · ${t("已加载 {0}", [loadedCount])}` : ""}
+                        </span>
+                      </div>
+                      {present.length ? (
+                        <div className="pipeline-chips">
+                          {present.map((r) => {
+                            const name = baseName(r);
+                            const isLoaded = isLoadedFile(r);
+                            return (
+                              <span
+                                className="pipeline-file-chip"
+                                key={r.rel || name}
+                                data-loaded={isLoaded || undefined}
+                                title={isLoaded ? t("已加载到当前游戏进程") : r.rel || name}
+                              >
+                                {isLoaded && <i aria-hidden="true" />}
+                                <span data-copyable>{name}</span>
+                                {!isLoaded && moduleIndex.unverifiedNames.has(gamePathKey(name, dir)) && <small>{t("同名模块 · 路径未确认")}</small>}
+                                {r.version && <small data-copyable>{r.version}</small>}
+                              </span>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <small>{t("未部署")}</small>
+                      )}
                     </div>
-                    <small>
-                      {present.length
-                        ? present
-                            .map((r) => `${baseName(r)}${r.version ? " " + r.version : ""}`)
-                            .join(" · ")
-                        : t("未部署")}
-                    </small>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
               <p className="footnote">
                 {t(
-                  "这里只反映磁盘上的文件。是否真正加载由下方运行时检测判断。Streamline 由游戏自带时以游戏目录版本为准。",
+                  "这里反映磁盘上的文件；游戏运行时会与进程已加载模块交叉标记。Streamline 由游戏自带时以游戏目录版本为准。",
                 )}
               </p>
             </details>
           ) : null}
           {result.processState === "stopped" ? (
-            <section className="runtime-offline-card" aria-label={t("运行时检测")}>
+            <section data-verification-target="output" className="runtime-offline-card" aria-label={t("运行时检测")}>
               <div className="runtime-offline-main">
                 <div className="runtime-offline-head">
                   <strong className="runtime-state-pill" data-tone="muted">{t("游戏未运行")}</strong>
                   <span className="runtime-offline-targets">{t("DLSS 神经渲染")} · {mfgHeading}</span>
+                  {routeLabel && <span className="diag-context-chip">{t("当前路线")} · <strong>{routeLabel}</strong></span>}
+                  {pendingRouteLabel && <span className="diag-context-chip">{t("待应用方案")} · <strong>{pendingRouteLabel}</strong></span>}
                 </div>
                 <p>{t("启动游戏并进入实际渲染场景后，此处将实时采集 DLSS 神经渲染与多帧生成遥测。")}</p>
               </div>
+              {canLaunch && onLaunch && (
+                <button type="button" className="launch-button" disabled={launching} onClick={onLaunch}>
+                  <Play size={13} className="launch-play-icon" fill="currentColor" strokeWidth={0} aria-hidden="true" />
+                  {t("立即启动游戏")}
+                </button>
+              )}
             </section>
           ) : (
-            <div className="runtime-telemetry-grid">
-              {item(t("DLSS 神经渲染"), result.nr)}
-              {item(mfgHeading, result.mfg)}
+            <div data-verification-target="output" className="runtime-telemetry-grid">
+              {item("nr", t("DLSS 神经渲染"), result.nr)}
+              {item("mfg", mfgHeading, result.mfg)}
             </div>
           )}
           {result.standalone && <section className="runtime-block"><h2>{t("独立加载实际参数")}</h2><StandaloneRuntimeFacts runtime={result} now={now} /></section>}
           <p className="muted runtime-checked-note">
-            {t("检测于 {0} · DLL 加载不代表渲染已生效。", [new Date(result.checkedAt).toLocaleTimeString(locale())])}
+            <span>
+              {t("检测于 {0}", [new Date(result.checkedAt).toLocaleTimeString(locale())])}
+            </span>
+            {" · "}
+            {t("DLL 加载不代表渲染已生效。")}
           </p>
           {!!result.modules?.length && (
-            <details className="advanced runtime-modules-details">
+            <details data-verification-target="modules" className="advanced runtime-modules-details">
               <summary>
                 <ChevronRight size={16} />
                 <span>{t("已加载模块")}</span>
-                <small>{t("{0} 个模块", [result.modules.length])}</small>
+                <small>
+                  {isFilteringModules
+                    ? t("命中 {0} / {1} 个模块", [filteredModules.length, result.modules.length])
+                    : t("{0} 个模块", [result.modules.length])}
+                </small>
               </summary>
               <div className="runtime-modules-toolbar">
                 <label className="search-box">
@@ -1727,14 +2215,33 @@ function RuntimePanel({
                 >
                   {t("仅看图形与注入模块")}
                 </button>
+                <button
+                  type="button"
+                  disabled={!filteredModules.length}
+                  data-copied={modulesCopied || undefined}
+                  onClick={() =>
+                    copySnippet(
+                      "modules",
+                      filteredModules.map((m) => m.path || m.name).join("\n"),
+                      t("已复制模块列表"),
+                    )
+                  }
+                >
+                  {modulesCopied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                  {t(modulesCopied ? "已复制" : "复制列表")}
+                </button>
               </div>
               <div className="runtime-modules-list">
                 {filteredModules.length ? (
-                  filteredModules.map((m) => (
-                    <p className="path" key={m.path}>
-                      {m.path}
-                    </p>
-                  ))
+                  filteredModules.map((m) => {
+                    const [dirPart, filePart] = splitModulePath(m.path || m.name);
+                    return (
+                      <p className="path" key={m.path || m.name}>
+                        {dirPart && <span className="module-dir">{dirPart}</span>}
+                        <strong className="module-name">{filePart}</strong>
+                      </p>
+                    );
+                  })
                 ) : (
                   <p className="muted">{t("没有匹配的已加载模块。")}</p>
                 )}
@@ -1749,6 +2256,6 @@ function RuntimePanel({
             : <>{t("暂无本次检测结果，请重试。")} <button onClick={() => probeRef.current()}>{t("重试")}</button></>}
         </Empty>
       )}
-    </>
+    </div>
   );
 }

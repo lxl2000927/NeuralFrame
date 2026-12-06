@@ -79,7 +79,7 @@ export function usesFramePanel(route?:string|null): route is keyof typeof frameR
 export const gameRouteLabels:Record<string,string> = {
   native:"原生 DLSS（RenoDX）", feeder:"Feeder + ReShade", renodx:"RenoDX DLSS Tool", optiscaler:"OptiScaler DLSS-NR",
   encore:"Encore 新增帧生成（实验性）", anr:"ANR FG B20", "anr-addon":"ANR FG B20 · OptiScaler Add-on",
-  sm86:"Dlssg_for_sm86 0.4.2","sm86-delta":"Dlssg_for_sm86 R3 · 三角洲 / 迈尔斯",
+  sm86:"Dlssg_for_sm86","sm86-delta":"Dlssg_for_sm86 · 三角洲 / 迈尔斯",
   "wuwa-proxy":"鸣潮兼容路线（version.dll）", streamline:"旧版通用预设", ...frameRouteLabels,
 };
 export type RouteCardMeta = { title: string; tags: string[]; summary: string };
@@ -124,12 +124,12 @@ const routeCardMetaMap: Record<string, RouteCardMeta> = {
     summary: "复用已有的 OptiScaler 宿主，在 OptiScaler.ini 中切换帧生成输入和提供程序，并将 DisableHudless 设为 false。",
   },
   sm86: {
-    title: "Dlssg_for_sm86 0.4.2",
+    title: "Dlssg_for_sm86",
     tags: ["DLSS / XeSS 补帧", "最高 6×", "RTX 20–50"],
     summary: "面向有原生 DLSS-G 的 64 位 DX12 游戏，提供 DLSS 或 XeSS 多帧生成算法切换。",
   },
   "sm86-delta": {
-    title: "Dlssg_for_sm86 R3 · 三角洲",
+    title: "Dlssg_for_sm86 · 三角洲",
     tags: ["专用补帧", "最高 6×", "RTX 20–50"],
     summary: "针对《三角洲行动》或《漫威蜘蛛侠：迈尔斯》适配的社区多帧生成专版。",
   },
@@ -161,7 +161,7 @@ export function getRouteCardMeta(route: string, target?: Partial<GameExecutable>
     ? hostMfg && target?.classicMfgIssue === null : target?.hasNativeDlssFg && (hostMfg || !target.classicMfgIssue));
   const tags = meta.tags.filter(tag => tag !== "可选 F8 面板" || installRoutes.overlayRoutes(target).includes(route))
     .map(tag => tag === "画质 + 补帧" && route !== "wuwa-proxy" && !classicMfg ? "画质增强" : tag);
-  const title = route === "sm86-delta" && target?.steamMiles ? "Dlssg_for_sm86 R3 · 迈尔斯" : meta.title;
+  const title = route === "sm86-delta" && target?.steamMiles ? "Dlssg_for_sm86 · 迈尔斯" : meta.title;
   return {...meta, title, tags};
 }
 export function groupByLauncher(games: Game[], grouped: boolean) {
