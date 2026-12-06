@@ -23,7 +23,7 @@ async function render(){
  $('olEnabled').checked=prefs.enabled;$('olEnabledLabel').textContent=text('Install overlay with DLSS','تثبيت الأوفرلاي مع DLSS');$('olHotkey').textContent=`${document.documentElement.lang==='zh'?'快捷键':'Hotkey'} · ${keyLabel(prefs.hotkey)}`;
  $('olAdd').textContent=text('＋ Add Overlay','＋ إضافة أوفرلاي');$('olSource').textContent=text('Developer files','ملفات المطورين');dispose();
  $('olThemeGallery').innerHTML=themeList().map(([id,en,ar])=>`<article class="ol-theme-card ${prefs.theme===id?'selected':''}" data-overlay-theme="${id}"><div class="ol-card-stage"><div class="ol-static-panel" inert aria-hidden="true"></div></div><div class="ol-theme-bottom"><h3>${text(en,ar)}</h3><div class="ol-actions"><button class="ol-select" data-ol-action="select" data-id="${id}" aria-pressed="${prefs.theme===id}">${prefs.theme===id?text('✓ Selected','✓ محدد'):text('Select','اختيار')}</button>${button('preview',id,text('◉ Preview','◉ معاينة'))}${id==='custom'?`<button class="drop" data-ol-action="delete-theme" data-id="custom" title="${text('Delete this theme','حذف هذا الثيم')}" aria-label="${text('Delete this theme','حذف هذا الثيم')}"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>`:''}</div></div></article>`).join('');
- for(const root of document.querySelectorAll('.ol-static-panel')){window.mountOverlayLive(root,{designOnly:true});root.querySelectorAll('.ol-live-modes,.ol-preview-backend').forEach(e=>e.remove());root.querySelectorAll('[id]').forEach(e=>e.removeAttribute('id'));root.querySelectorAll('[for]').forEach(e=>e.removeAttribute('for'));}
+ for(const root of document.querySelectorAll('.ol-static-panel')){window.mountOverlayLive(root,{designOnly:true,thumbnail:true});root.querySelectorAll('.ol-live-modes').forEach(e=>e.remove());root.querySelectorAll('[id]').forEach(e=>e.removeAttribute('id'));root.querySelectorAll('[for]').forEach(e=>e.removeAttribute('for'));}
  observer=new ResizeObserver(entries=>{for(const {target} of entries){const width=target.clientWidth;if(target.dataset.width===String(width))continue;target.dataset.width=width;requestAnimationFrame(()=>{if(!target.isConnected)return;const scale=width/534;target.firstElementChild.style.transform=`scale(${scale})`;target.style.height=`${target.firstElementChild.scrollHeight*scale}px`;});}});document.querySelectorAll('.ol-card-stage').forEach(e=>observer.observe(e));
  for(const card of $('olThemeGallery').querySelectorAll('[data-overlay-theme=custom]'))
    window.applyOverlayTheme(card,{theme:'custom',custom:prefs.custom});
@@ -45,13 +45,13 @@ async function showBridge(){
  if(state&&state.addon===false){
   box.dataset.state='off';
   box.textContent=document.documentElement.lang==='zh'?`此软件缺少面板插件，游戏无法加载它：${state.addonFile||''}。请检查安全软件的隔离记录或重新安装软件。`:text(
-   `The overlay add-on is missing from this app, so no game can load it: ${state.addonFile||''}. Antivirus software removes this file - restore it from your antivirus quarantine and add an exclusion, or reinstall DLSS 5 Swapper.`,
+   `The overlay add-on is missing from this app, so no game can load it: ${state.addonFile||''}. Antivirus software removes this file - restore it from your antivirus quarantine and add an exclusion, or reinstall NeuralFrame.`,
    `ملف الأوفرلاي مفقود من البرنامج، فلا تستطيع أي لعبة تحميله: ${state.addonFile||''}. برامج الحماية تحذف هذا الملف - استعده من الحجر الصحي وأضف استثناءً، أو أعد تثبيت البرنامج.`);
   return;
  }
  if(!state||!state.listening){
   box.dataset.state='off';
-  box.textContent=text('Overlay service is not running. Restart DLSS 5 Swapper, then press the hotkey in game.',
+  box.textContent=text('Overlay service is not running. Restart NeuralFrame, then press the hotkey in game.',
    'خدمة الأوفرلاي لا تعمل. أعد تشغيل البرنامج ثم اضغط زر الاختصار داخل اللعبة.');
   return;
  }
@@ -61,7 +61,7 @@ async function showBridge(){
   return;
  }
  box.dataset.state='ready';
- box.textContent=text('Overlay service ready, waiting for a game. Keep DLSS 5 Swapper open and press the hotkey in game.',
+ box.textContent=text('Overlay service ready, waiting for a game. Keep NeuralFrame open and press the hotkey in game.',
   'خدمة الأوفرلاي جاهزة وتنتظر لعبة. أبقِ البرنامج مفتوحاً واضغط زر الاختصار داخل اللعبة.');
 }
 async function action(name,id){if(busy)return;if(name==='preview'){preview(id);return;}if(name==='select'){await save({theme:id});return;}if(name==='delete-theme'){await save({custom:null,theme:prefs.theme==='custom'?'green':prefs.theme});return;}busy=true;try{const r=await({add:window.lab.overlayAdd,remove:window.lab.overlayRemove,install:window.lab.overlayInstall,uninstall:window.lab.overlayUninstall,source:window.lab.overlaySource})[name](id);$('olStatus').textContent=r.ok?text('Done.','تم.'):errorText(r.error);}catch(e){$('olStatus').textContent=errorText(e.message);}finally{busy=false;await render();}}

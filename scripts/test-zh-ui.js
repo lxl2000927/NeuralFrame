@@ -18,7 +18,7 @@ fixture=fixture.replace("contextBridge.exposeInMainWorld('lab', {","contextBridg
 const preload=path.join(out,'preload.cjs');fs.writeFileSync(preload,fixture);
 const timeout=setTimeout(()=>{console.error('Chinese UI timeout');app.exit(1);},60000);
 app.whenReady().then(async()=>{
- const win=new BrowserWindow({show:false,width:1440,height:1100,webPreferences:{offscreen:true,preload,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
+ const win=new BrowserWindow({show:false,width:1440,height:1100,webPreferences:{preload,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
  win.webContents.session.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(_d,cb)=>cb({cancel:true}));
  const errors=[];win.webContents.on('console-message',(_e,level,msg)=>{if(level>=3)errors.push(msg);});
  await win.loadFile(process.argv[2] || path.join(root,'src/renderer/index.html'));
@@ -39,8 +39,10 @@ app.whenReady().then(async()=>{
   }
   if(['enhanced','overlays','settings'].includes(view)){
    win.webContents.invalidate();
-   await new Promise(resolve=>setTimeout(resolve,250));
-   fs.writeFileSync(path.join(out,view+'.png'),(await win.webContents.capturePage()).toPNG());
+   await run('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+   const snapshot=await win.webContents.capturePage();
+   assert.ok(!snapshot.isEmpty(),view+' screenshot is empty');
+   fs.writeFileSync(path.join(out,view+'.png'),snapshot.toPNG());
   }
  }
  await run(`show('overlays');$('olHotkey').click()`);
@@ -52,12 +54,14 @@ app.whenReady().then(async()=>{
  assert.equal(await run(`document.querySelector('[data-i18n-title="windowTheme"]').title`),'主题');
  // Check the actual Overlay preview, including dropdown values and hover text.
  await run(`show('overlays');window.overlayLab.render()`);
+ assert.ok(await run(`document.querySelectorAll('.ol-static-panel').length > 0`));
+ assert.equal(await run(`document.querySelectorAll('.ol-static-panel .ol-preview-toolbar').length`),0);
  await run(`document.querySelector('[data-ol-action="preview"]').click()`);
  assert.equal(await run(`$('olPreview').querySelector('[data-live-id="113"]').textContent`),'默认');
  assert.match(await run(`$('olPreview').querySelector('[data-live-id="101"]').title`),/结构细节强度/);
  await run(`$('olPreview').querySelector('[data-live-id="113"]').click();$('olPreview').querySelector('[data-live-id="113"]').nextElementSibling.children[2].click()`);
  assert.equal(await run(`$('olPreview').querySelector('[data-live-id="113"]').textContent`),'预设 2');
- await run(`$('olPreview').querySelector('.ol-preview-backend').click()`);
+ await run(`$('olPreview').querySelector('[data-preview-backend="feeder"]').click()`);
  assert.equal(await run(`$('olPreview').querySelector('[data-live-id="307"]').textContent`),'自动');
  await run(`$('olPreview').querySelector('[data-live-id="307"]').click();$('olPreview').querySelector('[data-live-id="307"]').nextElementSibling.children[2].click()`);
  assert.equal(await run(`$('olPreview').querySelector('[data-live-id="307"]').textContent`),'反向深度');
@@ -68,5 +72,6 @@ app.whenReady().then(async()=>{
  await run(`$('fixtureLive')._overlayDispose();$('fixtureLive').remove()`);
  assert.deepEqual(errors,[]);clearTimeout(timeout);
  console.log('PASS: Chinese home, games, enhanced panels, overlays, settings, hotkey dialog and language switching. Output:',out);
- app.exit(0);
+ win.destroy();
+ app.quit();
 }).catch(err=>{console.error(err);clearTimeout(timeout);app.exit(1);});

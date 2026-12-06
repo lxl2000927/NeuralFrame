@@ -15,6 +15,7 @@ function translate(text) {
 }
 const redraw = window.mountOverlayLive(root, { translate });
 window.overlayRuntime.onPreferences(value => {
+  document.documentElement.dataset.safeGraphics = String(value.safeGraphics === true);
   window.applyOverlayTheme(root, value);
   root.dataset.overlayHotkey = keyLabel(value.hotkey);
   const next = value.language === 'en' ? 'en' : 'zh';

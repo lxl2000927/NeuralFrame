@@ -177,11 +177,22 @@ window.mountOverlayLive = (root, { designOnly = false, translate = null, thumbna
   }
   function bindNr(panel) {
     for (const control of panel.querySelectorAll('input, button')) control.disabled = true;
-    panel.querySelector('.ol-master small').textContent = status===sample?'仅预览':status?.nrAvailable ? '已连接游戏'
-      : status && !status.nrTools ? '不可用' : '等待 RenoDX 响应';
+    const masterNote = panel.querySelector('.ol-master small');
+    if (masterNote) {
+      masterNote.textContent = status===sample ? '' : status?.nrAvailable ? '已连接游戏'
+        : status && !status.nrTools ? '不可用' : '等待 RenoDX 响应';
+      masterNote.hidden = status===sample;
+    }
     const badgeNote = panel.querySelector('.ol-badge small');
-    if (badgeNote) badgeNote.textContent = status===sample ? '仅预览' : '在游戏画面上显示 DLSS 5 开关状态';
-    panel.querySelector('.ol-prototype').textContent = status===sample?'预览模式':status?.nrAvailable ? '已连接游戏' : '未连接';
+    if (badgeNote) {
+      badgeNote.textContent = status===sample ? '' : '在游戏画面上显示 DLSS 5 开关状态';
+      badgeNote.hidden = status===sample;
+    }
+    const headerBadge = panel.querySelector('.ol-prototype');
+    if (headerBadge) {
+      headerBadge.textContent = status===sample ? '' : status?.nrAvailable ? '已连接游戏' : '未连接';
+      headerBadge.hidden = status===sample;
+    }
     const mapping = [[panel.querySelector('#olStructure'), 101], [panel.querySelector('#olTone'), 102],
       [panel.querySelector('.ol-master input'), 103], [panel.querySelector('.ol-badge input'), 50],
       [panel.querySelector('.ol-muted input[type=checkbox]'), 104],
@@ -275,10 +286,11 @@ window.mountOverlayLive = (root, { designOnly = false, translate = null, thumbna
     });
     const title=el('span','ol-compact-title','NeuralFrame 控制面板');
     const badge=el('span','ol-prototype');
+    badge.hidden=designOnly;
     const fold=el('button','ol-fold');fold.type='button';
     const strip=el('div','ol-status-strip');strip.append(el('span','ol-connection'),el('span','ol-nr-summary'));
     const note=el('p','ol-live-note ol-nr-status',nrNote());
-    const foldPanel=()=>{panes.hidden=strip.hidden=footer.hidden=collapsed;tabs.hidden=collapsed||coreOnly;note.hidden=collapsed||!note.textContent;fold.textContent=collapsed?'+':'−';fold.setAttribute('aria-label',text(collapsed?'展开面板':'收起面板'));fold.setAttribute('aria-expanded',String(!collapsed));closeChoices();};
+    const foldPanel=()=>{panes.hidden=footer.hidden=collapsed;strip.hidden=collapsed||designOnly;tabs.hidden=collapsed||coreOnly;note.hidden=collapsed||!note.textContent;fold.textContent=collapsed?'+':'−';fold.setAttribute('aria-label',text(collapsed?'展开面板':'收起面板'));fold.setAttribute('aria-expanded',String(!collapsed));closeChoices();};
     fold.onclick=()=>{collapsed=!collapsed;foldPanel();};
     header.replaceChildren(title,badge,fold);
     footer.className='ol-live-hotkey';
@@ -286,26 +298,35 @@ window.mountOverlayLive = (root, { designOnly = false, translate = null, thumbna
     panel.replaceChildren(header,tabs,panes,strip,note,footer);
     setTab(activeTab);foldPanel();
     if(designOnly && !thumbnail){
+      const toolbar=el('div','ol-preview-toolbar');
       const views=el('div','ol-preview-views');views.setAttribute('role','group');views.setAttribute('aria-label','预览范围');
       for(const [core,label] of [[false,'全部实时工具'],[true,'DLSS 5 核心控制']]){
         const button=el('button','',label);button.type='button';button.setAttribute('aria-pressed',String(coreOnly===core));
         button.onclick=()=>{coreOnly=core;setTab('nr');foldPanel();for(const [i,b] of [...views.children].entries())b.setAttribute('aria-pressed',String(coreOnly===Boolean(i)));};
         views.append(button);
       }
-      panel.after(views);
-      const backend=el('button','ol-preview-backend',sample.feedPresent?'预览模式：Feeder + RenoDX':'预览模式：RenoDX');
-      backend.onclick=()=>{
-        sample.feedPresent=!sample.feedPresent;
-        if (!sample.feedPresent) {
+      const backends=el('div','ol-preview-backends');backends.setAttribute('role','group');backends.setAttribute('aria-label','演示宿主');
+      const selectBackend=(useFeeder,button)=>{
+        const restoreFocus=document.activeElement===button;
+        if(Boolean(sample.feedPresent)===useFeeder)return;
+        sample.feedPresent=useFeeder;
+        if(!useFeeder){
           delete sample.feedReason;
-          redraw();
-          return;
+        }else{
+          sample.feedReason='Feeder 参数适用于无原生 DLSS 游戏。';
+          sample.feedTools??=[['启用 Feeder 深度馈送',1,1,0,1],['工作分辨率 (%)',0,100,50,100],['工作锐度',0,.3,0,1],['运动矢量缩放 X',0,1,-2,2],['运动矢量缩放 Y',0,1,-2,2],['HDR 色彩契约',0,-1,-1,1],['深度方向约定',0,-1,-1,1],['工作分辨率上采样',0,0,0,2],['HDR10 桥接',0,-1,-1,1],['HDR 参考白点 (尼特)',0,203,50,1000],['输出稳定器保持',0,0,0,1],['稳定器变化容差',0,.04,0,1]].map(([name,kind,value,min,max],i)=>({id:301+i,name,kind,value,min,max,step:[0,1,5,6,7,8,9].includes(i)?1:.01,available:i!==0,effect:'Feeder 1.19.0'}));
         }
-        sample.feedReason='仅预览模式：Feeder 参数需在无原生 DLSS 游戏中生效。';
-        sample.feedTools??=[['启用 Feeder 深度馈送',1,1,0,1],['工作分辨率 (%)',0,100,50,100],['工作锐度',0,.3,0,1],['运动矢量缩放 X',0,1,-2,2],['运动矢量缩放 Y',0,1,-2,2],['HDR 色彩契约',0,-1,-1,1],['深度方向约定',0,-1,-1,1],['工作分辨率上采样',0,0,0,2],['HDR10 桥接',0,-1,-1,1],['HDR 参考白点 (尼特)',0,203,50,1000],['输出稳定器保持',0,0,0,1],['稳定器变化容差',0,.04,0,1]].map(([name,kind,value,min,max],i)=>({id:301+i,name,kind,value,min,max,step:[0,1,5,6,7,8,9].includes(i)?1:.01,available:i!==0,effect:'Feeder 1.19.0'}));
         redraw();
+        if(restoreFocus)root.querySelector(`[data-preview-backend="${useFeeder?'feeder':'renodx'}"]`)?.focus({preventScroll:true});
       };
-      views.after(backend);
+      for(const [useFeeder,id,label,cls] of [[false,'renodx','RenoDX',''],[true,'feeder','Feeder + RenoDX','ol-preview-backend']]){
+        const button=el('button',cls,label);button.type='button';button.dataset.previewBackend=id;
+        button.setAttribute('aria-pressed',String(Boolean(sample.feedPresent)===useFeeder));
+        button.onclick=()=>selectBackend(useFeeder,button);
+        backends.append(button);
+      }
+      toolbar.append(views,backends);
+      panel.after(toolbar);
     }
   }
   function update() {
@@ -339,16 +360,21 @@ window.mountOverlayLive = (root, { designOnly = false, translate = null, thumbna
       const selected = !model.disabled && Number(model.dataset.styleValue) === style.value;
       model.classList.toggle('selected', selected); model.setAttribute('aria-pressed', String(selected));
     }
-    const connection=status===sample?'交互预览':status?'已连接游戏':'等待游戏';
+    const connection=status===sample?'':status?'已连接游戏':'等待游戏';
     const nrToggle=status?.nrAvailable&&status.nrTools?.find(t=>t.id===103&&t.available);
     const nrState=nrToggle?(nrToggle.value?'开启':'关闭'):'不可用';
-    root.querySelector('.ol-prototype').textContent=text(status===sample?'预览':status?'实时':'等待连接');
-    root.querySelector('.ol-connection').textContent=text(connection);
-    root.querySelector('.ol-nr-summary').textContent=text(`神经渲染：${nrState}`);
-    root.querySelector('.ol-status-strip').dataset.connected=String(!!status&&status!==sample);
+    const badge=root.querySelector('.ol-prototype');
+    if(badge){badge.hidden=status===sample;badge.textContent=status===sample?'':text(status?'实时':'等待连接');}
+    const strip=root.querySelector('.ol-status-strip');
+    if(strip){
+      strip.hidden=collapsed||status===sample;
+      strip.dataset.connected=String(!!status&&status!==sample);
+      root.querySelector('.ol-connection').textContent=text(connection);
+      root.querySelector('.ol-nr-summary').textContent=text(`神经渲染：${nrState}`);
+    }
     const toolOption=id=>{const t=status?.nrAvailable&&status.nrTools?.find(t=>t.id===id&&t.available);return t?zhChoice(t.options?.[t.value-t.min]??String(t.value)):'不可用';};
     const feederState = !status?.feedPresent ? '未连接' : status.feedTools?.some(tool => tool.available) ? '已连接' : '不可用';
-    const rows=[['连接状态',connection],['神经渲染',nrState],['神经渲染预设',toolOption(113)],['神经渲染风格',toolOption(114)],['Feeder',feederState],['ReShade 效果',status?(status.effects?'开启':'关闭'):'不可用']];
+    const rows=[...(status===sample?[]:[['连接状态',connection]]),['神经渲染',nrState],['神经渲染预设',toolOption(113)],['神经渲染风格',toolOption(114)],['Feeder',feederState],['ReShade 效果',status?(status.effects?'开启':'关闭'):'不可用']];
     const list=root.querySelector('.ol-status-list');
     rows.forEach(([label,value], i) => {
       const display = text(value);

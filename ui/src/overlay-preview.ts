@@ -40,6 +40,9 @@ window.addEventListener("message", (event) => {
     config.custom && /^#[0-9a-f]{6}$/i.test(config.custom.accent)
       ? config.custom
       : null;
+  document.documentElement.dataset.safeGraphics = String(
+    Boolean(config.safeGraphics),
+  );
   panel.dataset.overlayHotkey =
     typeof config.hotkey === "string" ? config.hotkey.slice(0, 64) : "F8";
   setLanguage(config.language, false);
