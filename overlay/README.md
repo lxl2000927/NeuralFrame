@@ -1,10 +1,10 @@
 # NeuralFrame 游戏内面板
 
-0.1.3 的 F7 性能监控由 32 / 64 位中文插件提供。F8 紧凑面板使用独立的 64 位桥接，读取游戏实际加载的 RenoDX 和 Feeder 控件。本版 F8 适配 RenoDX 4.7、6.5.3 和 8.5.0-rc10，以及 Feeder 1.17.0 的实时配置接口。[面板安装与使用](https://github.com/lxl2000927/NeuralFrame/blob/main/docs/FEATURES.md#游戏内面板) · [F7、F8 与 Feeder 参数](https://github.com/lxl2000927/NeuralFrame/blob/main/docs/PARAMETERS.md#f7-监控与-f8-实时控制)
+0.1.3 的 F7 性能监控由 32 / 64 位中文插件提供。F8 紧凑面板使用独立的 64 位桥接，读取游戏实际加载的 RenoDX 和 Feeder 控件。本版 F8 适配 RenoDX 4.7、6.5.3 和 8.5.0-rc10，以及 Feeder 1.17.0 的实时配置接口。[面板安装与使用](https://github.com/lxl2000927/NeuralFrame/blob/main/docs/README.md#游戏内面板) · [F7、F8 与 Feeder 参数](https://github.com/lxl2000927/NeuralFrame/blob/main/docs/README.md#f7-监控与-f8-实时控制)
 
 ## 早期 F8 桥接开发记录
 
-以下英文原始记录描述早期实验版本。文中的 Feeder 0.12.0、RenoDX 4.7、构建步骤和测试结果对应当时的组合。[当前构建指南](https://github.com/lxl2000927/NeuralFrame/blob/main/docs/BUILDING.md)
+以下英文原始记录描述早期实验版本。文中的 Feeder 0.12.0、RenoDX 4.7、构建步骤和测试结果对应当时的组合。[当前构建指南](https://github.com/lxl2000927/NeuralFrame/blob/main/docs/README.md#开发与构建)
 
 The app preview and in-game panel now use the **same HTML/CSS and Chromium
 renderer**, including fonts, sliders, spacing and buttons. The native add-on

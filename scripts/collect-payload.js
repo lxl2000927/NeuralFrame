@@ -251,7 +251,7 @@ const localization = localizationPack.files.map(entry => {
     if (crypto.createHash('sha256').update(bytes).digest('hex') === entry.sha256)
       return {path:entry.path, bytes};
   }
-  throw Error('Missing verified native bootstrap file: ' + entry.path + '. See docs/BUILDING.md.');
+  throw Error('Missing verified native bootstrap file: ' + entry.path + '. See the native bootstrap instructions in docs/README.md.');
 });
 fs.rmSync(PAYLOAD, { recursive: true, force: true });
 for (const entry of localization) {
