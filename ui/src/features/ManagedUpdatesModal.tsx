@@ -304,7 +304,7 @@ export function ManagedUpdatesModal({
                         {row.changes.map((c) => (
                           <li key={c.rel}>
                             <code>{c.rel}</code>
-                            <span>
+                            <span data-copyable={!!(c.beforeVersion || c.afterVersion)}>
                               {c.beforeVersion || "—"} → <b>{c.afterVersion || "—"}</b>
                             </span>
                           </li>

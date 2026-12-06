@@ -44,13 +44,14 @@ export function catalogAdditionResolver(groups: ComponentGroup[]) {
 
 // The main process supplies fingerprint-backed package links. Never merge on
 // version labels: SmarterGamers and RankFTW both publish different SF-v2 bytes.
-export function groupLibrary(data: Library, candidates: Updates["candidates"], modelsOnly = false): ComponentGroup[] {
+export function groupLibrary(data: Pick<Library,'packages'|'runtimePacks'>, candidates: Updates["candidates"], modelsOnly = false): ComponentGroup[] {
   const groups = new Map<string, ComponentGroup>();
   const group = (component: string) => {
     if (!groups.has(component)) groups.set(component, { component, versions: [] });
     return groups.get(component)!;
   };
   const byPackage = new Map<string, LibraryVersion>();
+  const pendingPackages = new Set<string>();
   const byRuntime = new Map<string, LibraryVersion>();
   const reshadePacks = new Map<string, LibraryVersion>();
   const visiblePackages = modelsOnly ? data.packages.filter(p => p.component === "dlss-nr") : data.packages;
@@ -78,22 +79,29 @@ export function groupLibrary(data: Library, candidates: Updates["candidates"], m
     const documentedPack = release.component === "reshade" && release.provider === "reshade" && release.releaseOnly && release.version
       ? reshadePacks.get(release.version)
       : undefined;
-    let row = (matchingLocal && byPackage.get(matchingLocal.id)) ||
+    // An older cache may contain only the DLLs extracted from this release.
+    // A verified bundled copy cannot establish the layout of the release ZIP.
+    const pendingCheck=(release.compatibility?.patchCheck || release.requiresArchiveDownload) &&
+      ["verify","unsupported","route-version"].includes(release.compatibility?.assessment || "");
+    let row = pendingCheck ? undefined : (matchingLocal && byPackage.get(matchingLocal.id)) ||
       (paired?.pack?.component === release.component ? paired : undefined) || byAsset.get(assetKey) || documentedPack;
     if (!row) {
       row = { id: "release:" + release.id,
         packages: matchingLocal ? [matchingLocal] : [], releases: [],
-        compatibility: matchingLocal?.compatibility || release.compatibility,
+        compatibility: pendingCheck || release.compatibility?.patchCheck ? release.compatibility : matchingLocal?.compatibility || release.compatibility,
         modelRequirements: matchingLocal?.modelRequirements || release.modelRequirements };
       group(release.component).versions.push(row);
     }
     row.releases.push(release);
     if (matchingLocal && !row.packages.some(p => p.id === matchingLocal.id)) row.packages.push(matchingLocal);
-    byAsset.set(assetKey, row);
-    if (matchingLocal) byPackage.set(matchingLocal.id, row);
+    if (!pendingCheck) byAsset.set(assetKey, row);
+    if (matchingLocal) {
+      if (pendingCheck) pendingPackages.add(matchingLocal.id);
+      else byPackage.set(matchingLocal.id,row);
+    }
   }
   for (const local of visiblePackages) {
-    if (!byPackage.has(local.id)) group(local.component).versions.push({
+    if (!byPackage.has(local.id) && (!pendingPackages.has(local.id) || local.compatibility?.ready || local.compatibility?.gameSelectable)) group(local.component).versions.push({
       id: "local:" + local.id, packages: [local], releases: [], compatibility: local.compatibility, modelRequirements: local.modelRequirements,
     });
   }
@@ -114,6 +122,7 @@ export function modelEligibility(row: LibraryVersion, gpuSm: string | null, nvid
 }
 
 export function localState(row: LibraryVersion): "cached" | "missing" | "damaged" {
+  if (!row.pack && row.releases.length && row.releases.every(r=>r.requiresArchiveDownload)) return "missing";
   // Runtime payloads and imported library files are separate copies. A healthy
   // payload must not hide a missing library file or another broken variant.
   if (row.packages.some(p => !p.present)) return "damaged";
@@ -148,10 +157,34 @@ function engineInfo(row:LibraryVersion) {
   return row.pack?.engine || row.packages.find(p=>p.engine)?.engine || row.releases.find(r=>r.engine)?.engine;
 }
 
+export function updateReadiness(row:LibraryVersion, gpuSm:string|null, nvidiaPresent?:boolean|null) {
+  const state = applicationState(row,gpuSm,nvidiaPresent);
+  if (localState(row)==='missing' && !row.pack && row.releases.length && row.releases.every(r=>!r.downloadable))
+    return row.releases.every(r=>r.releaseOnly) ? "仅发布记录" : "下载信息待补全";
+  if (state==='selectable' || state==='route' && (row.compatibility?.gameSelectable || engineInfo(row)?.compatible))
+    return localState(row)==='cached' ? "游戏页可选" : "下载后可在游戏页选择";
+  if (state==='unsupported' || state==='route-version') return "待适配";
+  if (state==='verify' && row.compatibility?.patchCheck) return localState(row)==='cached' ? "待核验兼容性" : "下载后自动核验";
+  if (state==='verify' && ['encore','mfg-universal'].includes(versionComponent(row))) return "待适配 · 下载后核验";
+  return applicationLabels[state];
+}
+
+export function latestSourceAdditions(candidates:Updates["candidates"]):ComponentAddition[] {
+  const latest=new Map<string,Release>();
+  for (const row of candidates) {
+    if (row.stale) continue;
+    const key=JSON.stringify([row.component,row.provider || row.repo]);
+    const old=latest.get(key);
+    if (!old || (row.publishedAt || '')>(old.publishedAt || '') ||
+        (row.tag===old.tag && !old.downloadable && row.downloadable)) latest.set(key,row);
+  }
+  return [...latest.values()].map(row=>({component:row.component,repo:row.repo,tag:row.tag,version:row.version || row.tag,assetName:row.name}));
+}
+
 export function pairedXeMfgEngine(row: LibraryVersion) {
   if (row.pack) return row.pack.id === "mfg-universal";
   const engine = engineInfo(row);
-  return versionComponent(row) === "mfg-universal" && engine?.verified && engine.compatible && engine.recommended;
+  return versionComponent(row) === "mfg-universal" && engine?.verified && engine.compatible && (engine.recommended || !!engine.capabilities?.xeMfgStreamline);
 }
 
 // Presentation policy only: ready/kind remain the main process's installation
@@ -186,12 +219,12 @@ export function applicationVerdict(row:LibraryVersion,gpuSm:string|null,nvidiaPr
     nextShort = "下一步：下载并校验身份"; downloadLabel = "下载并校验";
   } else if (state === 'unsupported') {
     availability = "当前不能通过 NeuralFrame 应用此版本，可下载入库。";
-    reason = "程序尚未登记此文件的部署与参数支持；这不代表原项目未验证或组件不兼容。";
+    reason = row.compatibility?.reason || "程序尚未登记此文件的部署与参数支持；这不代表原项目未验证或组件不兼容。";
     next = "需要现在应用时，选择程序已支持的版本；下载入库不会自动增加部署支持。";
     shortReason = "尚未提供此版本的部署支持"; nextShort = "下一步：选择程序已支持的版本";
   } else if (state === 'route-version') {
     availability = "当前未提供此版本的单独替换入口；可以使用该路线的配套组合。";
-    reason = "该组件需要成组部署，程序尚未开放这个版本的单独替换入口。";
+    reason = row.compatibility?.reason || "该组件需要成组部署，程序尚未开放这个版本的单独替换入口。";
     next = "查看配套版本，或到游戏页选择安装路线；下载此版本只会入库，不会更新路线。";
     shortReason = "当前路线未开放单独选版"; nextShort = "下一步：查看配套版本";
   } else if (state === 'incompatible' && model === 'no-nvidia') {
@@ -228,9 +261,21 @@ export function applicationVerdict(row:LibraryVersion,gpuSm:string|null,nvidiaPr
     shortReason = "随软件维护，由功能按需使用"; nextShort = "下一步：使用对应功能";
   }
   const evidence = model === 'not-model' ? "软件支持状态来自 NeuralFrame 的部署规则；游戏内是否生效需查看运行诊断。"
-    : row.modelRequirements?.source === 'fingerprint' ? "模型架构依据文件指纹对应记录。"
+    : row.modelRequirements?.source === 'binary' ? "模型架构已从下载的 DLL 中读取。"
+      : row.modelRequirements?.source === 'fingerprint' ? "模型架构依据文件指纹对应记录。"
       : row.modelRequirements?.source === 'catalog' ? "模型架构依据发布目录，实际文件仍需校验。" : "目录暂无模型架构记录。";
   const acquisition = versionAcquisition(row);
+  if (state === 'selectable') {
+    label = updateReadiness(row,gpuSm,nvidiaPresent);
+    if (row.compatibility?.patchCheck) reason = shortReason = row.compatibility.reason;
+  } else if (row.compatibility?.gameSelectable && state === 'route') {
+    label = updateReadiness(row,gpuSm,nvidiaPresent);
+    availability = local==='cached' ? "可在对应游戏路线中选择，确认预览后应用。" : "下载并校验后，可在对应游戏路线中选择此版本。";
+    if (row.compatibility.patchCheck) reason = row.compatibility.reason;
+  } else if (state==='route-version' || state==='unsupported' || state==='verify' && (row.compatibility?.patchCheck || ['encore','mfg-universal'].includes(versionComponent(row)))) {
+    label = updateReadiness(row,gpuSm,nvidiaPresent);
+    if (row.compatibility?.reason) shortReason = row.compatibility.reason;
+  }
   if (acquisition.candidate && acquisition.disabled && ['verify','selectable','model-check','repair','route-version'].includes(state)) {
     next = acquisition.notice;
     nextShort = "下一步：检查更新或使用配套版本";
@@ -260,11 +305,14 @@ export function versionSources(row: LibraryVersion): string[] {
 }
 
 export function versionAcquisition(row: LibraryVersion) {
-  const cachedRelease = (release:Updates['candidates'][number]) => row.packages.some(p=>p.present && p.id===release.cachedPackageId);
+  const cachedRelease = (release:Updates['candidates'][number]) => !release.requiresArchiveDownload &&
+    row.packages.some(p=>p.present && p.id===release.cachedPackageId);
   const candidate = row.releases.find(c=>c.downloadable && !c.stale)
     || row.releases.find(c=>c.downloadable && cachedRelease(c))
     || row.releases.find(c=>c.downloadable) || row.releases[0];
-  const cached = row.pack ? row.pack.downloaded : !!candidate && cachedRelease(candidate);
+  const cached = row.pack ? row.pack.downloaded || row.packages.some(p=>p.present && p.files?.length===1 && /\.zip$/i.test(p.files[0].rel) &&
+    p.files[0].sha256===row.pack?.sha256 && p.files[0].size===row.pack?.size) || row.releases.some(r=>!!r.sha256 && r.sha256===row.pack?.sha256 && cachedRelease(r))
+    : row.releases.some(cachedRelease);
   if (row.pack) return {candidate,cached,disabled:false,notice:""};
   if (!candidate) return {candidate,cached,disabled:true,notice:"没有在线下载记录；需要文件时请重新导入。"};
   if (candidate.releaseOnly) return {candidate,cached,disabled:true,notice:candidate.provider === 'reshade'

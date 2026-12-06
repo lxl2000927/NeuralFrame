@@ -50,7 +50,7 @@ const snapshot={root:'QA',warnings:[],definitions:{'mfg-renodx':{name:'MFG 解�
   await expect(drawer.locator('.component-download-note')).toContainText('正在检查组件版本');
   await expect(drawer.getByRole('button',{name:'校验缓存',exact:true})).toBeDisabled();
   await p.evaluate(()=>window.qa.releaseUpdateCheck());
-  await expect(p.getByText('检查完成，组件库未发现新的发布版本。',{exact:true})).toBeVisible();
+  await expect(p.locator('.toast').filter({hasText:'检查完成，组件库未发现新的发布版本。'})).toBeVisible();
   await expect(drawer.getByRole('button',{name:'校验缓存',exact:true})).toBeEnabled();
   await expect(drawer.locator('.component-download-note')).toContainText('仍可校验本地缓存');
   await expect(drawer.getByText(/发布时间：/)).toContainText('2026');
@@ -59,6 +59,7 @@ const snapshot={root:'QA',warnings:[],definitions:{'mfg-renodx':{name:'MFG 解�
   await expect(drawer.locator('.component-detail-section summary')).toHaveCount(0);
   await drawer.getByRole('button',{name:'校验缓存',exact:true}).click();
   await p.waitForFunction(()=>window.qa.audit().libraryDownload==='mfg-test');
+  await expect(p.locator('.toast').filter({hasText:'MFG 多帧生成插件 · RenoDX 1.6.0 已入库，待适配。'})).toContainText('DLSS-G');
   assert.equal((await p.evaluate(()=>window.qa.audit())).downloadOptions.priority,'official');
   await p.keyboard.press('Escape');await expect(drawer).toHaveCount(0);
   const firstDownload=cached;
@@ -130,7 +131,8 @@ const snapshot={root:'QA',warnings:[],definitions:{'mfg-renodx':{name:'MFG 解�
     const trigger=cacheDialog.getByRole('combobox',{name:label});
     await trigger.click();
     const menu=cacheDialog.getByRole('listbox',{name:label});
-    // Check placement before Playwright can scroll a clipped option into view.
+    // Measure the settled position before Playwright can scroll a clipped option into view.
+    await menu.evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
     const popup=await menu.boundingBox(), anchor=await trigger.boundingBox();
     assert.ok(popup && anchor && Math.abs(popup.x-anchor.x)<2 &&
       Math.min(Math.abs(popup.y-anchor.y-anchor.height-6),Math.abs(anchor.y-popup.y-popup.height-6))<2,
@@ -149,7 +151,8 @@ const snapshot={root:'QA',warnings:[],definitions:{'mfg-renodx':{name:'MFG 解�
   assert.equal((await p.evaluate(()=>window.qa.audit())).cacheCleaned,true);
   assert.deepEqual((await p.evaluate(()=>window.qa.audit())).cacheCleanOptions,{component:'mfg-renodx',olderThanDays:90});
   const history=Array.from({length:350},(_,i)=>release('fixed-'+i,{
-    version:'1.'+i,tag:'payloads',name:'test-'+i+'.zip',sha256:String(i+10).padStart(64,'0')
+    version:'1.'+i,tag:'payloads',name:'test-'+i+'.zip',sha256:String(i+10).padStart(64,'0'),
+    ...(i===346 && {compatibility:{kind:'route',assessment:'route',ready:false,gameSelectable:true}})
   }));
   const items=history.slice(-4).map(row=>({component:row.component,repo:row.repo,
     tag:row.tag,version:row.version,assetName:row.name}));
@@ -162,12 +165,17 @@ const snapshot={root:'QA',warnings:[],definitions:{'mfg-renodx':{name:'MFG 解�
   await catalog.getByRole('button',{name:'检查更新',exact:true}).click();
   const toast=p.locator('.toast').filter({hasText:'1 个组件有新增，共 4 个版本'});
   await expect(toast.getByRole('button',{name:/1\.346.*test-346/})).toBeVisible();
+  await expect(toast.getByRole('button',{name:/1\.346.*test-346/})).toContainText('下载后可在游戏页选择');
+  await expect(toast.getByRole('button',{name:/1\.347/})).toContainText('待适配');
   if(output)await toast.screenshot({path:path.join(output,'recent-additions-toast.png'),animations:'disabled'});
   const gamesNav=p.getByRole('navigation').getByRole('button',{name:'游戏',exact:true});
   await gamesNav.click();
   await toast.getByRole('button',{name:'查看全部',exact:true}).click();
   const recent=p.getByRole('dialog',{name:'最近新增'});
   await expect(recent.getByRole('listitem')).toHaveCount(4);
+  await expect(recent.getByRole('button',{name:/test-346/})).toContainText('下载后可在游戏页选择');
+  await expect(recent.getByRole('button',{name:/test-349/})).toContainText('待适配');
+  if(output)await recent.screenshot({path:path.join(output,'versions-readiness.png'),animations:'disabled'});
   await recent.getByRole('button',{name:/1\.349.*test-349/}).click();
   await expect(drawer).toContainText('test-349.zip');
   await expect(catalog.locator('tr[data-version-id="release:fixed-349"][data-selected="true"]')).toBeVisible();
@@ -198,7 +206,7 @@ const snapshot={root:'QA',warnings:[],definitions:{'mfg-renodx':{name:'MFG 解�
     ...partial,updates:{...partial.updates,freshAdditions:[]}
   });
   await catalog.getByRole('button',{name:'检查更新',exact:true}).click();
-  await expect(p.getByText('部分来源检查失败，请查看组件库中的来源提示。',{exact:true})).toBeVisible();
+  await expect(p.locator('.toast').filter({hasText:'部分来源检查失败，请查看组件库中的来源提示。'}).last()).toBeVisible();
   await catalog.locator('[data-recent-additions]').click();
   await expect(recent.getByRole('button',{name:/test-349/})).toBeVisible();
   await recent.getByRole('button',{name:'关闭对话框'}).click();
@@ -212,11 +220,41 @@ const snapshot={root:'QA',warnings:[],definitions:{'mfg-renodx':{name:'MFG 解�
   await expect(p.getByRole('tabpanel').getByRole('button',{name:'管理模型',exact:true})).toHaveCount(0);
   await p.getByRole('navigation').getByRole('button',{name:'组件',exact:true}).click();
   await catalog.getByRole('button',{name:'检查更新',exact:true}).click();
-  await expect(p.getByText('检查完成，组件库未发现新的发布版本。',{exact:true})).toBeVisible();
+  const cachedNotice=p.locator('.toast').filter({hasText:'检查完成，组件库未发现新的发布版本。'}).last();
+  await expect(cachedNotice).toBeVisible();
+  await cachedNotice.getByRole('button',{name:'查看版本适配状态'}).click();
+  const readiness=p.getByRole('dialog',{name:'版本适配状态'});
+  await expect(readiness.getByRole('listitem').first()).toBeVisible();
+  await readiness.getByRole('button',{name:'关闭对话框'}).click();
   await catalog.locator('[data-recent-additions]').click();
   await expect(recent.getByRole('listitem')).toHaveCount(1);
   await recent.getByRole('button',{name:/QA model.*3\.1/}).click();
   await expect(drawer).toContainText('model.zip');
+  await drawer.getByRole('button',{name:'关闭详情'}).click();
+  await gamesNav.click();
+  const component='renodx-nr', source='RankFTW/rhi-repo';
+  const selectable={kind:'selectable',ready:true,gameSelectable:true,assessment:'supported',patchCheck:true};
+  const version=(id,number,state,needsArchive=false)=>({
+    id,component,provider:'renodx',repo:source,tag:'renodx-dlss5-'+number,version:number,
+    name:'renodx-dlss5_'+number+'.zip',size:2048,sha256:'d'.repeat(64),downloadable:true,
+    cachedPackageId:'shared-dll',requiresArchiveDownload:needsArchive,compatibility:state
+  });
+  const approved=version('approved','8.5.1',selectable);
+  const pending=version('unchecked','8.5.2',{kind:'pending',assessment:'verify',patchCheck:true},true);
+  const rejected=version('denied','8.5.3',{kind:'pending',assessment:'unsupported',patchCheck:true},true);
+  await p.evaluate(value=>window.qa.setComponentStatusFixture(value),{...snapshot,
+    definitions:{[component]:{name:'RenoDX 神经渲染插件'}},runtimePacks:[],
+    packages:[{id:'shared-dll',component,source,version:'8.5.1',present:true,compatibility:selectable}],
+    updates:{...snapshot.updates,candidates:[pending,approved,rejected]}});
+  await p.getByRole('navigation').getByRole('button',{name:'组件',exact:true}).click();
+  await search.fill('8.5');
+  const versions=catalog.locator('[data-component="renodx-nr"]');
+  const row=id=>versions.locator('[data-version-id="release:'+id+'"]');
+  await expect(row('approved').getByRole('button',{name:'游戏页可选',exact:true})).toBeVisible();
+  await expect(row('unchecked').getByRole('button',{name:'下载后自动核验',exact:true})).toBeVisible();
+  await expect(row('unchecked').getByRole('button',{name:'下载并校验',exact:true})).toBeEnabled();
+  await expect(row('denied').getByRole('button',{name:'待适配',exact:true})).toBeVisible();
+  if (output) await versions.screenshot({path:path.join(output,'release-verdicts.png'),animations:'disabled'});
   assert.equal((await p.evaluate(()=>window.qa.audit())).requests.length,0);assert.deepEqual(errors,[]);
   console.log('Update UI passed: scoped recent additions, toast and history navigation, filter restoration, download state and offline verification.');
  }finally{await close();}

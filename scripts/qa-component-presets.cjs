@@ -53,12 +53,12 @@ async function verifyComponentPresets() {
     await presets.getByRole('button',{name:'保存当前配置'}).click();
     await presets.getByRole('button',{name:'关闭',exact:true}).last().click();
     await components.click();
-    await page.locator('.apply-bar').getByRole('button',{name:'撤销',exact:true}).click();
+    await page.locator('.apply-bar').getByRole('button',{name:'撤销草稿',exact:true}).click();
     await graphics.click();
     await presetButton.click();
     await presets.getByRole('button',{name:'应用',exact:true}).click();
     await components.click();
-    await page.locator('.apply-bar').getByRole('button',{name:'应用版本草稿'}).click();
+    await page.locator('.apply-bar').getByRole('button',{name:'预览版本变更'}).click();
     const preview=page.getByRole('dialog',{name:'应用前变更预览'});
     await preview.getByRole('button',{name:'确认应用'}).click();
     await expect.poll(()=>page.evaluate(()=>window.qa.audit().componentRequests.at(-1).presetName)).toBe('桌面验证');

@@ -1,13 +1,19 @@
 import { t, dateTime } from "../i18n";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { FileUp, Trash2, Globe, GitBranch, ChevronDown, ChevronRight, History, TriangleAlert } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FileUp, Trash2, Globe, GitBranch, ChevronDown, ChevronRight, History, RefreshCw, TriangleAlert } from "lucide-react";
 import { getBridge } from "../bridge";
 import { useWindowReturn } from "../useWindowReturn";
 import { Loading, Modal, Select } from "../components";
 import { errorText, size } from "../domain";
 import { LibraryComponents } from "./LibraryComponents";
+import { catalogAdditionResolver, groupLibrary, latestSourceAdditions, updateReadiness } from "./libraryCatalog";
 import type { ComponentAddition, ComponentAdditions, Library as LibraryData, MessageFn, NoticeAction, Updates } from "../types";
 import type { Run } from "./Games";
+
+function additionReadiness(resolve:ReturnType<typeof catalogAdditionResolver>, item:ComponentAddition, gpu:{sm?:string|null;nvidiaPresent?:boolean|null}) {
+  const match = resolve(item);
+  return t(match ? updateReadiness(match.row,gpu.sm || null,gpu.nvidiaPresent) : "待核验");
+}
 
 const rateLimitError = "GitHub 请求已限流";
 const noCandidates: Updates["candidates"] = [];
@@ -79,7 +85,7 @@ export function Library({
     [updates, setUpdates] = useState<Updates | null>(null);
   const [importComponent, setImportComponent] = useState("");
   const [importOpen, setImportOpen] = useState(false);
-  const [viewingAdditions, setViewingAdditions] = useState<ComponentAdditions | null>(null);
+  const [viewingAdditions, setViewingAdditions] = useState<(ComponentAdditions & {sourceSummary?:boolean}) | null>(null);
   const [location, setLocation] = useState<{item: ComponentAddition; request: number} | null>(null);
   const locationSequence = useRef(0);
   const recent = updates?.recentAdditions;
@@ -100,6 +106,8 @@ export function Library({
   const [cacheAge,setCacheAge] = useState("0");
   const [importError, setImportError] = useState("");
   const [gpu, setGpu] = useState<{sm?: string | null; nvidiaPresent?: boolean | null}>({});
+  const showVersions=!!viewingAdditions;
+  const resolveRecent = useMemo(()=>catalogAdditionResolver(showVersions && data ? groupLibrary(data,updates?.candidates || noCandidates) : []),[showVersions,data,updates]);
   const importing = active && importOpen;
   const returnRevision = useWindowReturn(active, busy || importing || checking);
   const closeImport = () => {
@@ -205,11 +213,12 @@ export function Library({
           const fresh = r.freshAdditions || [];
           let actions: NoticeAction[] | undefined;
           if (fresh.length) {
+            const resolve = catalogAdditionResolver(groupLibrary(data || {packages:[],runtimePacks:[]},r.candidates));
             const single = fresh.length === 1;
             releaseNotice = single ? t("发现新版本 · {0}", [additionLabel(fresh[0], definitions)]) : additionsSummary(fresh);
             actions = fresh.slice(0, 3).map(item => ({
               label: single ? item.assetName || t("查看版本") : additionLabel(item, definitions),
-              detail: single ? item.repo : item.assetName || item.repo,
+              detail: [additionReadiness(resolve,item,gpu),single ? item.repo : item.assetName || item.repo].join(" · "),
               onClick: () => locate(item),
             }));
             if (fresh.length > 3) {
@@ -227,6 +236,13 @@ export function Library({
               : t("检查完成，组件库未发现新的发布版本。");
           }
           const summary = [releaseNotice, sourceNotice].filter(Boolean).join(" ");
+          if (!fresh.length && r.candidates.length) {
+            const items=latestSourceAdditions(r.candidates);
+            if (items.length) actions=[{label:t("查看版本适配状态"),onClick:()=>{
+              navigate("library");
+              setViewingAdditions({checkedAt:r.checkedAt || "",items,sourceSummary:true});
+            }}];
+          }
           if (summary) message(summary, "info", actions);
         }
       } catch (e) {
@@ -235,14 +251,20 @@ export function Library({
         setChecking(false);
       }
     },
-    [message, locate, navigate],
+    [message, locate, navigate, data, gpu],
   );
   const toolbar = (
     <div className="inline-actions library-actions">
       {checking ? (
-        <button onClick={() => void getBridge().libraryCancel()}>{t("取消检查")}</button>
+        <button onClick={() => void getBridge().libraryCancel()}>
+          <RefreshCw size={14} className="refresh-spinning" aria-hidden="true" />
+          {t("取消检查")}
+        </button>
       ) : (
-        <button disabled={busy} onClick={() => void checkUpdates(true, data?.definitions)}>{t("检查更新")}</button>
+        <button disabled={busy} onClick={() => void checkUpdates(true, data?.definitions)}>
+          <RefreshCw size={14} aria-hidden="true" />
+          {t("检查更新")}
+        </button>
       )}
       <button onClick={() => setViewingAdditions(recent || {checkedAt: "", items: []})} data-recent-additions="">
         <History size={15} />{t("最近新增")}{!!recent?.items.length && <small>{recent.items.length}</small>}
@@ -286,15 +308,16 @@ export function Library({
       <DownloadSources message={message}/>
       {!data && toolbar}
       {active && viewingAdditions && (
-        <Modal title="最近新增" onClose={() => setViewingAdditions(null)}>
+        <Modal title={viewingAdditions.sourceSummary ? "版本适配状态" : "最近新增"} onClose={() => setViewingAdditions(null)}>
           {viewingAdditions.items.length ? <>
             <p className="recent-additions-summary">
-              {additionsSummary(viewingAdditions.items)} <small>{viewingAdditions.checkedAt && dateTime(viewingAdditions.checkedAt)}</small>
+              {viewingAdditions.sourceSummary ? t("各发布源最近收录的版本") : additionsSummary(viewingAdditions.items)} <small>{viewingAdditions.checkedAt && dateTime(viewingAdditions.checkedAt)}</small>
             </p>
             <ul className="recent-additions-list">{viewingAdditions.items.map(item =>
               <li key={JSON.stringify([item.component, item.repo, item.tag, item.version, item.assetName])}>
                 <button type="button" onClick={() => locate(item)}>
                   <span><strong>{additionLabel(item, data?.definitions)}</strong>
+                    <small>{additionReadiness(resolveRecent,item,gpu)}</small>
                     <small>{[item.repo, item.tag !== item.version && item.tag, item.assetName].filter(Boolean).join(" · ")}</small>
                   </span><ChevronRight size={16} aria-hidden="true" />
                 </button>
@@ -358,7 +381,7 @@ export function Library({
           <div className="cache-table"><table>
             <thead><tr><th>{t("组件 / 版本")}</th><th>{t("最近使用")}</th><th>{t("大小")}</th><th>{t("处理方式")}</th></tr></thead>
             <tbody>{cacheRows.map(row => <tr key={row.id}>
-              <td><strong>{t(data.definitions[row.component]?.name || row.component)}</strong><br /><small>{row.version}</small></td>
+              <td><strong>{t(data.definitions[row.component]?.name || row.component)}</strong><br /><small data-copyable>{row.version}</small></td>
               <td><small>{row.lastUsedAt?dateTime(row.lastUsedAt):row.at?t("入库 {0}",[dateTime(row.at)]):t("无使用记录")}</small></td>
               <td>{size(row.size)}</td>
               <td>{t(row.removable ? "可清理" : row.protectedReason)}</td>

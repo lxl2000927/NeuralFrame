@@ -1,10 +1,69 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { catalogAdditionResolver, groupLibrary, modelEligibility, filterLibrary, emptyFilters, applicationState, applicationVerdict, localState, versionSourceDetails, versionSources, versionAcquisition } from '../ui/src/features/libraryCatalog.ts';
+import { catalogAdditionResolver, groupLibrary, latestSourceAdditions, updateReadiness, modelEligibility, filterLibrary, emptyFilters, applicationState, applicationVerdict, localState, versionSourceDetails, versionSources, versionAcquisition } from '../ui/src/features/libraryCatalog.ts';
 
 const ready = {kind:'selectable',ready:true,label:'',reason:''};
 const library = (runtimePacks, packages) => ({definitions:{},runtimePacks,packages});
 const local = (id, component='dlss-nr', present=true) => ({id,component,version:'SF-v2',present,source:id,compatibility:ready});
+
+test('a release awaiting full bundle verification keeps its own status beside a matching cached DLL set',()=>{
+  const pkg={...local('stored','feeder'),compatibility:{kind:'route',assessment:'route',gameSelectable:true}};
+  const pack={component:'feeder',id:'paired',version:'1.19.0',packageIds:[pkg.id],compatibility:pkg.compatibility};
+  const release={component:'feeder',id:'repacked',name:'future.zip',sha256:'a',downloadable:true,cachedPackageId:pkg.id,
+    compatibility:{kind:'pending',assessment:'verify',patchCheck:true}};
+  const rows=groupLibrary(library([pack],[pkg]),[release])[0].versions;
+  assert.equal(rows.length,2);
+  assert.equal(updateReadiness(rows.find(row=>row.pack),null),'游戏页可选');
+  assert.equal(updateReadiness(rows.find(row=>row.releases.length),null),'待核验兼容性');
+});
+
+test('a patch moves from automatic verification to selectable or a specific pending reason',()=>{
+  const release={id:'patch',component:'optiscaler',tag:'payloads',name:'opti.zip',sha256:'a',downloadable:true,
+    compatibility:{kind:'pending',assessment:'verify',patchCheck:true,reason:'检查文件与依赖'}};
+  const state=(packages,row)=>groupLibrary(library([],packages),[row])[0].versions[0];
+  assert.equal(updateReadiness(state([],release),null),'下载后自动核验');
+  const imported={...local('cached','optiscaler'),compatibility:{kind:'route',assessment:'route-version'}};
+  const cached={...release,cachedPackageId:imported.id};
+  assert.equal(updateReadiness(state([imported],cached),null),'待核验兼容性');
+  const denied={kind:'pending',assessment:'unsupported',patchCheck:true,reason:'配套运行库有变化'};
+  const verdict=applicationVerdict(state([imported],{...cached,compatibility:denied}),null);
+  assert.equal(verdict.label,'待适配'); assert.equal(verdict.reason,denied.reason);
+  const approved={kind:'route',assessment:'route',gameSelectable:true};
+  assert.equal(updateReadiness(state([{...imported,compatibility:approved}],{...cached,compatibility:approved}),null),'游戏页可选');
+});
+test('a cached file shared by an unchecked and an approved release keeps both verdicts in either discovery order',()=>{
+  const pkg={...local('cached','renodx-nr'),compatibility:{...ready,gameSelectable:true}};
+  const release={component:pkg.component,cachedPackageId:pkg.id,provider:'renodx',repo:'rhi/repo',downloadable:true};
+  const ok={...release,id:'verified',tag:'v1',sha256:'a',compatibility:{...pkg.compatibility,patchCheck:true}};
+  const pending={...release,id:'new',tag:'v2',sha256:'b',requiresArchiveDownload:true,compatibility:{kind:'pending',assessment:'verify',patchCheck:true}};
+  const sameArchive={...pending,sha256:ok.sha256};
+  for (const releases of [[pending,ok],[ok,pending],[sameArchive,ok],[ok,sameArchive]]) {
+    const groups=groupLibrary(library([],[pkg]),releases);
+    assert.equal(groups[0].versions.length,2);
+    const valid=groups[0].versions.find(row=>row.releases.includes(ok));
+    const unverified=groups[0].versions.find(row=>row.releases.some(r=>r.id===pending.id));
+    assert.equal(applicationState(valid,null),'selectable');assert.equal(applicationState(unverified,null),'verify');
+    assert.equal(versionAcquisition(unverified).cached,false);assert.equal(versionAcquisition(valid).cached,true);
+    assert.equal(localState(unverified),'missing');assert.equal(updateReadiness(unverified,null),'下载后自动核验');
+  }
+  const pendingOnly=groupLibrary(library([],[pkg]),[pending])[0].versions;
+  assert.ok(pendingOnly.some(row=>row.packages.includes(pkg) && applicationState(row,null)==='selectable'));
+});
+
+test('release notifications and repeated checks resolve the correct build and actual local availability',()=>{
+  const build={id:'new',component:'sm86',name:'new.zip',repo:'upstream/host',provider:'sm86',tag:'0.4.3',sha256:'abc',
+    compatibility:{kind:'route',assessment:'route',gameSelectable:true},downloadable:true,publishedAt:'2026-12-01'};
+  const unknown={...build,id:'unknown',sha256:'def',provider:'sm86-complete',repo:'vendor/host',compatibility:{kind:'route',assessment:'route-version'}};
+  const rows=[{...build,id:'old',tag:'0.4.2',publishedAt:'2026-11-01'},build,unknown,{...build,stale:true,id:'stale',tag:'99',publishedAt:'2027-01-01'}];
+  const items=latestSourceAdditions(rows);
+  assert.deepEqual(items.map(x=>[x.repo,x.tag]),[['upstream/host','0.4.3'],['vendor/host','0.4.3']]);
+  const resolve=catalogAdditionResolver(groupLibrary(library([],[]),rows));
+  assert.deepEqual(items.map(x=>updateReadiness(resolve(x).row,null)),['下载后可在游戏页选择','待适配']);
+  const cached={...resolve(items[0]).row,pack:{id:'pack',sha256:'abc',downloaded:false},packages:[{id:'zip',present:true}],releases:[{...build,cachedPackageId:'zip'}]};
+  assert.equal(updateReadiness(cached,null),'游戏页可选');
+  assert.equal(versionAcquisition(cached).cached,true);
+  assert.equal(updateReadiness({...cached,packages:[{id:'zip',present:false}]},null),'文件异常 · 需修复');
+});
 
 test('recent discoveries locate their own release inside bundled and merged rows', () => {
   const pack={id:'paired',component:'dlss-nr',version:'SF-v2'};

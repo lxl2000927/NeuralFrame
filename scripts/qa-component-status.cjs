@@ -18,20 +18,20 @@ const snapshot={root:'QA',warnings:[],definitions:DEFINITIONS,
     compatibility:compatibility('feeder',{trustedAdapter:true})}],
   updates:{checkedAt:new Date().toISOString(),errors:[],candidates:[remote('verify','encore'),remote('route-version','feeder')]} };
 const cases=[
-  ['release:verify','verify','文件身份待确认','下载并校验'],
-  ['local:unverified','unsupported','NeuralFrame 尚未接入',null],
-  ['release:route-version','route-version','未提供单独替换','下载入库'],
+  ['release:verify','verify','待适配 · 下载后核验','下载并校验'],
+  ['local:unverified','unsupported','待适配',null],
+  ['release:route-version','route-version','待适配','下载入库'],
   ['runtime:route','route','组合按需下载','下载入库'],
   ['local:wrong-sm','incompatible','显卡架构不匹配',null],
   ['local:unknown-sm','model-check','模型架构待确认',null],
   ['local:damaged','repair','文件异常 · 需修复',null],
   ['local:internal','internal','软件内置 · 无需单独安装',null],
-  ['local:selectable','selectable','程序已支持 · 游戏页预览',null],
+  ['local:selectable','selectable','游戏页可选',null],
 ];
 const expectedFacts={
  verify:[/先校验身份/,/文件|指纹|确认/,/下载并校验.*程序是否支持/],
- unsupported:[/不能通过 NeuralFrame 应用/,/不代表原项目未验证或组件不兼容/,/选择程序已支持的版本/],
- 'route-version':[/未提供.*单独替换/,/成组部署/,/查看配套版本.*不会更新路线/],
+ unsupported:[/不能通过 NeuralFrame 应用/,/已核验的 DLSS-G 版本组合.*控制接口/,/选择程序已支持的版本/],
+ 'route-version':[/未提供.*单独替换/,/Feeder 的客户端、宿主、着色器和叠加层控制协议需要成组匹配/,/查看配套版本.*不会更新路线/],
  route:[/预览组合.*缺少的组件/,/宿主.*运行库.*加载器/,/画质与补帧.*配置组合并预览/],
  incompatible:[/不能在本机应用/,/CUDA.*不包含当前显卡/,/选择包含本机 CUDA 架构的模型/],
  'model-check':[/架构尚未确认/,/不能据此判定兼容或不兼容/,/实际 DLL 检查显卡架构.*保留原配置/],
@@ -74,7 +74,6 @@ const expectedFacts={
    const facts=await drawer.locator('.component-verdict-facts dd').allTextContents();
    assert.equal(facts.length,3);
    expectedFacts[state].forEach((pattern,index)=>assert.match(facts[index],pattern,`${state}: availability, reason and next step retain their distinct meanings`));
-   if(state==='unsupported')assert.match(await drawer.innerText(),/不代表原项目未验证或组件不兼容/);
    if(state==='incompatible')assert.match(await drawer.innerText(),/本机 CUDA：sm_89 · 模型 CUDA：sm_120/);
    if(output&&state==='route-version')await p.screenshot({path:path.join(output,'component-status-drawer.png'),animations:'disabled'});
    await p.keyboard.press('Escape');await expect(drawer).toHaveCount(0);

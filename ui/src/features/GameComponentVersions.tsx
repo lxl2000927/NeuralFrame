@@ -6,6 +6,12 @@ import type { FileRow, Library } from "../types";
 
 type Package = Library["packages"][number];
 
+function eligiblePackages(library:Library, rows:FileRow[], gpuSm?: string | null, nvidiaPresent?: boolean | null) {
+  const targets=rows.filter(row=>row.present && row.selectionTarget && (row.bitness===32 || row.bitness===64));
+  const key=(row:FileRow)=>row.name.toLowerCase()+"/"+row.bitness;
+  const all=new Set(targets.map(key)), native=new Set(targets.filter(row=>row.nativeRuntimeTarget).map(key));
+  return library.packages.filter(pkg=>fitsGame(pkg,pkg.compatibility.nativeOnly ? native : all,gpuSm,nvidiaPresent));
+}
 function fitsGame(pkg: Package, targetFiles: Set<string>, gpuSm?: string | null, nvidiaPresent?: boolean | null) {
   if (!pkg.present || !pkg.compatibility.ready) return false;
   if (pkg.component === "dlss-nr" && nvidiaPresent === false) return false;
@@ -14,8 +20,13 @@ function fitsGame(pkg: Package, targetFiles: Set<string>, gpuSm?: string | null,
   return pkg.files?.some(file => targetFiles.has(file.rel.toLowerCase() + "/" + file.bitness));
 }
 
+export function packageVersionLabel(pkg:Package) {
+  const versions=[pkg.version,...(pkg.compatibility.releaseVersions || [])];
+  if (versions.length===1) return pkg.version;
+  return t("{0}（文件相同）",[versions.sort((a,b)=>b.localeCompare(a,undefined,{numeric:true})).join(" / ")]);
+}
 function versionOptions(packages: Package[]) {
-  const options = packages.map(pkg => [pkg.id, pkg.source ? pkg.version + " · " + t(pkg.source) : pkg.version]);
+  const options = packages.map(pkg => [pkg.id, [packageVersionLabel(pkg),pkg.source && t(pkg.source)].filter(Boolean).join(" · ")]);
   const labels = new Set<string>(), duplicates = new Set<string>();
   for (const [,label] of options) {
     if (labels.has(label)) duplicates.add(label);
@@ -34,26 +45,22 @@ export function canPreviewComponentSelection(
 ) {
   if (!library || !rows) return false;
   const saved = library.profile?.selected || {};
-  const targets = rows.filter(row => row.present && row.selectionTarget && (row.bitness === 32 || row.bitness === 64));
-  const targetFiles = new Set(targets.map(row => row.name.toLowerCase() + "/" + row.bitness));
-  const eligible = library.packages.filter(pkg => fitsGame(pkg, targetFiles, gpuSm, nvidiaPresent));
+  const eligible = eligiblePackages(library,rows,gpuSm,nvidiaPresent);
   const count = Object.keys(selection).length;
   const invalid = Object.entries(selection).some(([component, id]) => !eligible.some(pkg => pkg.component === component && pkg.id === id));
   return !invalid && (count > 0 || Object.keys(saved).length > 0);
 }
 
-export function GameComponentVersions({library, rows, selection, pending, combination, gpuSm, nvidiaPresent, manageNeuralInGraphics = false, focusFixedModel, onOpenGraphics, busy, canPreview,
-  onChange, onBrowse, onPreview, onRollback}: {
+export function GameComponentVersions({library, rows, selection, pending, combination, gpuSm, nvidiaPresent, manageNeuralInGraphics = false, focusFixedModel, onOpenGraphics, busy,
+  onChange, onBrowse}: {
   library: Library; rows: FileRow[]; selection: Record<string,string>; pending: Record<string,string>;
   combination: string[]; gpuSm?: string | null; nvidiaPresent?: boolean | null; manageNeuralInGraphics?: boolean;
-  focusFixedModel?: boolean; onOpenGraphics?: () => void; busy: boolean; canPreview:boolean;
+  focusFixedModel?: boolean; onOpenGraphics?: () => void; busy: boolean;
   onChange: (pending: Record<string,string>) => void;
-  onBrowse: () => void; onPreview: () => void; onRollback?: () => void;
+  onBrowse: () => void;
 }) {
   const saved = library.profile?.selected || {};
-  const targets = rows.filter(row => row.present && row.selectionTarget && (row.bitness === 32 || row.bitness === 64));
-  const targetFiles = new Set(targets.map(row => row.name.toLowerCase() + "/" + row.bitness));
-  const eligible = library.packages.filter(pkg => fitsGame(pkg,targetFiles,gpuSm,nvidiaPresent));
+  const eligible = eligiblePackages(library,rows,gpuSm,nvidiaPresent);
   const choices = useRef<HTMLDetailsElement>(null);
   const focused = useRef(false);
   const withdrawn = library.updates?.withdrawn?.filter(row => saved[row.component] === row.packageId ||
@@ -92,7 +99,7 @@ export function GameComponentVersions({library, rows, selection, pending, combin
   useLayoutEffect(() => {
     if (focusFixedModel && !focused.current && !busy) focused.current = focusVersion("dlss-nr");
   },[focusFixedModel,busy,focusVersion]);
-  if (!components.size && !onRollback && !withdrawn.length) {
+  if (!components.size && !withdrawn.length) {
     if (hideNeuralDropdown && hasEligibleNeural && onOpenGraphics) {
       return <section className="game-version-settings" aria-label={t("组件版本设置")}>
         <div className="inline-actions">
@@ -116,14 +123,14 @@ export function GameComponentVersions({library, rows, selection, pending, combin
     </div>)}
     <details className="advanced game-version-overrides" ref={choices}>
       <summary><ChevronRight size={16}/><span>{t("自定义组件版本")}</span>
-        <small data-dirty={pendingCount > 0 || undefined}>
+        <small key={`${pendingCount}-${count}`} className={pendingCount ? "num-flash" : undefined} data-dirty={pendingCount > 0 || undefined}>
           {pendingCount ? t("待应用 {0} 项", [pendingCount]) : count ? t("已指定 {0} 项",[count]) : t("跟随推荐组合")}
         </small>
       </summary>
       {combination.length > 0 && (
         <p className="combination-baseline">
           <span>{t("当前推荐组合基准")} · </span>
-          <strong>{combination.join(" · ")}</strong>
+          <strong data-copyable>{combination.join(" · ")}</strong>
         </p>
       )}
       <p className="muted">{t("可为当前游戏指定已入库的版本。改回「跟随推荐组合」后，下次应用配置时使用组合版本。需要立即还原磁盘文件时，请使用回滚。")}</p>
@@ -138,10 +145,16 @@ export function GameComponentVersions({library, rows, selection, pending, combin
         }
         const name = t(library.definitions[id]?.name || id);
         const filenames = new Set(packages.flatMap(pkg => (pkg.files || []).map(file => file.rel.toLowerCase())));
-        const diskVersions = [...new Set(targets.filter(row => filenames.has(row.name.toLowerCase())).flatMap(row => row.version ? [row.version] : []))];
+        const nativeOnly=packages.find(pkg=>pkg.id===value)?.compatibility.nativeOnly;
+        const diskVersions = [...new Set(rows.filter(row => row.present && row.selectionTarget && (!nativeOnly || row.nativeRuntimeTarget) &&
+          filenames.has(row.name.toLowerCase())).flatMap(row => row.version ? [row.version] : []))];
+        const isPending = Object.hasOwn(pending, id);
+        const selectedPkg = value ? packages.find(pkg => pkg.id === value) : undefined;
+        const targetLabel = selectedPkg ? packageVersionLabel(selectedPkg) : value || t("跟随推荐组合");
         const hint = unavailable ? t("文件或适用条件已变化，请重新选择。")
+          : isPending && diskVersions.length ? `${t("磁盘版本")} ${diskVersions.join(" / ")} → ${targetLabel}`
           : diskVersions.length ? t("磁盘版本") + " · " + diskVersions.join(" / ") : undefined;
-        return <Row key={id} label={name} hint={hint}>
+        return <Row key={id} label={name} hint={hint} copyHint={!unavailable && diskVersions.length > 0}>
           <Select label={name} value={value} disabled={busy || options.length === 1} options={options} onChange={value => change(id,value)}/>
         </Row>;
       })}
@@ -156,9 +169,6 @@ export function GameComponentVersions({library, rows, selection, pending, combin
         <button type="button" disabled={busy} onClick={onBrowse}>{t("打开组件库")}</button>
         {!!count && <button type="button" disabled={busy} onClick={() =>
           onChange(Object.fromEntries(Object.keys(saved).map(id => [id,""])))}>{t("全部跟随推荐")}</button>}
-        <button type="button" className={pendingCount ? "primary" : undefined} disabled={busy || !canPreview}
-          onClick={onPreview}>{t("预览版本变更")}</button>
-        {onRollback && <button type="button" disabled={busy} onClick={onRollback}>{t("回滚上次组件更新")}</button>}
       </div>
     </details>
   </section>;

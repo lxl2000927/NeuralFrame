@@ -176,9 +176,7 @@ const snapshot = {
     assert.ok(await p.evaluate(() => document.querySelector(".component-drawer")?.contains(document.activeElement)), "Shift+Tab remains inside the drawer");
     await p.keyboard.press("Tab");
     assert.ok(await closeDetails.evaluate(el => el === document.activeElement), "Tab wraps back to the first drawer control");
-    await expect(drawer.locator(".component-support-badge")).toContainText(
-      "尚未接入",
-    );
+    await expect(drawer.locator('.component-support-badge[data-state="unsupported"]')).toHaveText("待适配");
     await expect(drawer.locator(".component-project-evidence")).toContainText(
       "RTX 30",
     );

@@ -32,9 +32,9 @@ export function selectedEngine(library:Library|undefined, component:string, sele
   return library?.runtimePacks.find(p=>p.component===component && p.engine?.recommended)?.engine;
 }
 
-export function EngineVersion({component,library,current,value,onChange,onBrowse,error,onRetry}: {
+export function EngineVersion({component,library,current,value,onChange,onBrowse,error,onRetry,xeMfg=false}: {
   component:string; library?:Library; current?:EngineInfo; value?:string;
-  onChange:(value:string|undefined)=>void; onBrowse:()=>void; error?:string; onRetry:()=>void;
+  onChange:(value:string|undefined)=>void; onBrowse:()=>void; error?:string; onRetry:()=>void; xeMfg?:boolean;
 }) {
   const recommendation = library?.runtimePacks.find(p=>p.component===component && p.engine?.recommended);
   const selected = selectedEngine(library,component,value,current);
@@ -42,17 +42,18 @@ export function EngineVersion({component,library,current,value,onChange,onBrowse
   const options = [
     ["__keep__",current?.version ? t("保留已安装版本 {0}",[current.version]) : t("首次安装使用推荐版本")],
     ["",t("使用推荐版本 {0}",[recommendation?.version || "—"])],
-    ...(library?.packages || []).filter(p=>p.component===component && p.present && p.engine?.compatible && p.engine.verified)
+    ...(library?.packages || []).filter(p=>p.component===component && p.present && p.engine?.compatible && p.engine.verified &&
+      (!xeMfg || p.engine.capabilities?.xeMfgStreamline))
       .map(p=>[p.id,`${p.engine?.version || p.version} · ${p.engine?.recommended ? t("推荐") : t("已适配")} · ${p.source}`]),
   ];
   if (value && !options.some(([id])=>id===value)) options.push([value,t("所选组件已不可用，请重新选择")]);
   return <section className="module-field engine-version" aria-label={t("引擎版本")}>
     <span>{t("引擎版本")}</span>
-    <Select label={t(component==='encore' ? "Encore 引擎版本" : "鸣潮独立加载器版本")}
+    <Select label={t(component==='encore' ? "Encore 引擎版本" : xeMfg ? "XeMFG 引擎版本" : "鸣潮独立加载器版本")}
       value={value === undefined ? "__keep__" : value} options={options} onChange={v=>onChange(v==='__keep__'?undefined:v)}/>
-    <p className="footnote">{t("已安装：{0} · 推荐：{1}",[current?.version || t("未安装"),recommendation?.version || "—"])}
-      {selected?.version ? ` · ${t("待应用：{0}",[selected.version])}` : ""}</p>
-    <p className="footnote">{t("上游最新（上次检查）：{0}",[latest?.engine?.version || latest?.tag || t("尚未检查")])}</p>
+    <p className="footnote" data-copyable={!!(current?.version || recommendation?.version || selected?.version)}>{t("已安装：{0} · 推荐：{1}",[current?.version || t("未安装"),recommendation?.version || "—"])}
+      {value !== undefined && selected?.version ? ` · ${t("待应用：{0}",[selected.version])}` : ""}</p>
+    <p className="footnote" data-copyable={!!(latest?.engine?.version || latest?.tag)}>{t("上游最新（上次检查）：{0}",[latest?.engine?.version || latest?.tag || t("尚未检查")])}</p>
     <p className="footnote">{t("推荐版本可以更换。仅列出已入库且完成适配的版本；调整参数不会自动升级引擎。")}</p>
     {error && <p className="error" role="alert">{error} <button onClick={onRetry}>{t("重试")}</button></p>}
     <button onClick={onBrowse}>{t("管理引擎版本与更新")}</button>
