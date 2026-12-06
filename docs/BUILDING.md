@@ -56,6 +56,8 @@ npm run test:ui
 
 `npm run check:ui` 只做 TypeScript 检查；`npm test` 用 Node 串行运行 `test/*.test.js` 和 `test/*.test.mjs`。要跑全安装集成用例，还需完整开发载荷；这与启动桌面界面是不同的前置条件。
 
+推送或提交拉取请求时，Windows CI 从干净检出运行 `npm ci`。`npm run test:ci` 使用仓库自带的样本验证用户目录迁移、组件更新、部署预览、运行诊断和叠加层。`npm run test:ui` 还会执行 TypeScript 检查、构建 React 界面并在 Electron 中操作各页。需要真实 DLL、SDK 或游戏载荷的完整回归按下文在本机运行。
+
 也可将 `NEURALFRAME_TEST_PAYLOAD_DIR` 指向已准备完整的开发载荷或按需缓存的 `runtime/views/<指纹>/`，再运行 `npm test`。该变量仅供测试读取源文件，测试写入临时游戏目录，不改变软件的实际安装来源。缓存缺包时仍会报缺少文件，不会跳过校验或自动下载。
 
 可先准备隔离的完整测试资源：

@@ -13,6 +13,7 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test --test-concurrency=1 test/*.test.js test/*.test.mjs",
+    "test:ci": "node --test --test-concurrency=2 test/*.test.mjs test/user-profile.test.js test/single-instance.test.js test/feature-i18n.test.js test/component-availability.test.js test/component-update-additions.test.js test/component-evidence.test.js test/component-review*.test.js test/overlay-bridge-takeover.test.js test/overlay-ipc-mutation.test.js test/overlay-preferences.test.js test/overlay-protocol-feed.test.js test/overlay-update.test.js",
     "test:ui": "electron scripts/test-game-filters-ui.js && npm run test:workflow",
     "pretest:workflow": "npm run build:ui",
     "test:workflow": "node scripts/qa-workflow.cjs && node scripts/qa-overlay-drafts.cjs && node scripts/qa-graphics-evidence.cjs && node scripts/qa-xemfg.cjs && node scripts/qa-setup-guards.cjs && node scripts/qa-engine-versions.cjs && node scripts/qa-component-status.cjs && node scripts/qa-component-sources.cjs && node scripts/qa-component-updates.cjs && node scripts/qa-component-panel.cjs && node scripts/qa-alignment.cjs",
