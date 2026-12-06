@@ -37,4 +37,4 @@ NeuralFrame 根据每款游戏的可执行文件、图形 API 和显卡列出可
 
 NeuralFrame 基于 skyi7943-cmd 的 DLSS5-Swapper-Enhanced 2.3.0，继承 Rakan Alkhaldi 的 DLSS 5 Swapper（截至 v2.2.9）的 MIT 代码。桌面布局参考 NVIDIA App。管理器使用 MIT 许可，模型、运行库与插件遵循各自许可。[Enhanced 上游](https://github.com/skyi7943-cmd/DLSS5-Swapper-Enhanced) · [MIT 许可](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)
 
-[使用与开发手册](docs/README.md) · [项目进度](PROJECT_STATUS.md) · [本版更新](RELEASE-NOTES.md)
+[使用与开发手册](docs/README.md) · [版本记录](docs/README.md#版本记录) · [待实机验证](docs/README.md#待实机验证) · [社区行为准则](.github/CODE_OF_CONDUCT.md)
