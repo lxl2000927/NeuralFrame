@@ -67,7 +67,7 @@
 | **F8 紧凑面板** | 在「叠加层」启用「随支持的安装路线添加内置面板」，应用到游戏并保持管理器运行。按默认 F8 查看 DLSS、Feeder、着色器和连接状态。游戏中的控件按实际加载的插件开放。 |
 | **Insert / Backspace** | Insert 用于对应路线的 OptiScaler 或 Encore 自带菜单，独立 XeMFG 默认用 Backspace 查看输入与运行状态。这些菜单由各自的组件提供。 |
 
-叠加层页可预览或自定义 F8 配色、更换快捷键、管理面板插件，以及查看本地服务与游戏连接。外观预览中的滑块演示操作方式。要查看当前游戏的实际数值，请打开游戏内面板。[F7 读数与 F8 实时参数](#f7-监控与-f8-实时控制)
+叠加层页可预览或自定义 F8 配色、更换快捷键、管理面板插件，以及查看本地服务与游戏连接。游戏中可拖动标题栏移动 F8 面板，按 Esc 关闭。面板没有显示实时控件时，先确认管理器仍在运行，再到面板状态页检查桥接连接和已加载的插件。[F7 读数与 F8 实时参数](#f7-监控与-f8-实时控制)
 
 ### 运行诊断、回滚与恢复
 
@@ -446,7 +446,7 @@ Encore 仅供离线游戏使用。应用检查目标目录与程序附近的反�
 
 验证平台为 Windows x64，Node.js 26.13.0、Electron 33.4.11、electron-builder 26.15.3。依赖以 package-lock.json 为准。
 
-[运行桌面应用](#运行桌面应用) · [原生资源](#原生小组件与按需组件) · [测试](#桌面与组件测试) · [制作发行包](#制作发行包) · [工作区清理](#工作区清理)
+[运行桌面应用](#运行桌面应用) · [应用图标](#应用图标) · [原生资源](#原生小组件与按需组件) · [F8 桥接](#f8-桥接开发) · [测试](#桌面与组件测试) · [制作发行包](#制作发行包) · [工作区清理](#工作区清理)
 
 ### 运行桌面应用
 
@@ -463,15 +463,23 @@ npm start
 
 在仓库根目录运行命令，以 [package.json](../package.json) 的脚本为准。`npm start` 先通过 `prestart` 准备许可、检查类型并构建 [React 主界面](../ui/src/)，再启动 Electron 加载 `src/ui-dist/index.html`。`npm run dev:ui` 只启动 Vite，不启动 Electron 或提供本机接口。[src/renderer/](../src/renderer/) 是旧界面及仍在使用的叠加层、筛选等资源，不是当前主窗口入口，也不能整目录删除。
 
+### 应用图标
+
+透明底的 `assets/neuralframe/mark.png` 是图标母版，也供 Linux 打包使用。替换母版后，在仓库根目录运行 `npm run icon`。脚本裁去透明边缘、将图案居中，生成桌面界面和托盘使用的 128 px `mark-ui.png`，以及包含 16、24、32、48、64、128、256 px 七种尺寸的 Windows `app.ico`。[图标文件](../assets/neuralframe/) · [生成脚本](../scripts/make-icon.js)
+
 ### 原生小组件与按需组件
 
 配套源码包 `NeuralFrame-<版本>-Source.zip` 另带 `dist/runtime-bootstrap/` 和 `dist/overlay/`，用于中文适配、预加载器、F8 桥接及许可证。GitHub 自动生成的 Source code 归档只含仓库文件。使用 Git 克隆时，也可以从同版本程序的 `resources/payload/` 和 `resources/overlay/` 复制到上述两个目录。
 
-F8 插件从 `package.json` 的 `distribution.userDataDirectory` 编译用户目录和管道名。更新此字段后，运行 `npm run overlay:build` 重建插件，再用 `node scripts/test-overlay-profile.js` 核对二进制文件。
-
 从源码重建 Home 单遍面板和 F7 监控时，先运行 `npm run overlay:prepare`，再运行 `powershell -ExecutionPolicy Bypass -File scripts/build-zh-cn-addon.ps1 -Stage`。脚本将 32 / 64 位插件写入 bootstrap、更新清单指纹，并同步已有的开发载荷 `payload/`。打包前运行 `node scripts/verify-runtime-bootstrap.js` 校验文件。发行程序内置启动资源，大型运行库和插件按清单在使用时下载并校验 SHA-256。[组件来源与分发方式](#组件来源与用途)
 
 原生构建步骤保留在 [Enhanced 构建记录](https://github.com/lxl2000927/NeuralFrame/blob/6c2b8279c578334429bb4172f593566bd10921a5/docs/BUILDING-ENHANCED-ARCHIVE.md)，其中旧版本名称、旧下载地址和离线打包方式仅供历史参考，不能直接用来制作当前轻量发行包。
+
+#### F8 桥接开发
+
+游戏里的 64 位 ReShade 插件通过本机命名管道与管理器通信。修改面板界面从桌面端的 HTML 和 JavaScript 入手；排查游戏内显示或输入时，对照原生插件与桌面桥接两端。[面板入口](../src/renderer/overlay-panel.html) · [面板交互](../src/renderer/overlay-panel.js) · [桌面桥接](../src/overlay-bridge.js) · [原生插件](../overlay/overlay.cpp)
+
+首次构建先运行 `npm run overlay:prepare`，准备指定版本的 ReShade SDK、Dear ImGui 和 Zig。运行 `npm run overlay:build` 生成 `dist/overlay/dlss5-lab-overlay.addon64` 及随包说明和许可证。插件在编译时从 `package.json` 的 `distribution.userDataDirectory` 读取用户目录和管道名；更改该字段后需要重新构建，再运行 `node scripts/test-overlay-profile.js` 核对二进制文件。[构建脚本](../scripts/build-overlay.ps1) · [第三方声明](../THIRD_PARTY_NOTICES.md)
 
 ### 检查与打包
 
@@ -669,15 +677,23 @@ npm test
 
 ## 项目沿革与原始记录
 
+### 模式 A–F 的部署与回滚记录
+
+2026-10-17 的记录来自 RTX 4070 Laptop 8 GB 上的受控 DX12 测试目录。A 为关闭神经渲染与补帧的基线，B、C、D 分别请求 2×、3×、4× 补帧，E、F 在 3×、4× 上叠加神经渲染。原始 JSON 逐项保存了部署文件、配置和诊断结果。执行恢复后，原有 DLSS 文件的 SHA-256 与部署前一致。[原始 JSON](../test-results/modes-a-to-f-verification.json) · [验证脚本](../scripts/verify-modes-a-to-f.js)
+
+JSON 的 `pipelinePerformanceAnalysis` 字段直接取自脚本为各模式预设的数值，包括帧率、1% Low、延迟和预计显存。要核对一次游戏会话的表现，请查看对应模式实际留存的遥测、帧间隔和 GPU 采样文件。[游戏会话记录](../test-results/real-game/)
+
+### 历史文档
+
 以下链接固定到整理前的仓库版本，便于按当时的界面、组件和测试条件复查。
 
 | 时间或版本 | 记录内容 | 原始资料 |
 | --- | --- | --- |
+| F8 桥接早期实验 | 在隔离的 DX11 和 DX12 进程中验证面板显示、输入和设置回读，记录了当时适配的 RenoDX 与 Feeder 版本。 | [早期开发与验证原文](https://github.com/lxl2000927/NeuralFrame/blob/827612191151ef4f8b01c30ac483df637b821424/overlay/README.md) |
 | DLSS 5 Swapper v2.2.0–v2.2.8 | 上游逐版记录了 OptiScaler、叠加层主题、社区报告、多遍渲染及附加组件的变化。 | [九版发行说明](https://github.com/lxl2000927/NeuralFrame/tree/6c2b8279c578334429bb4172f593566bd10921a5/docs/releases) |
 | Enhanced 与汉化阶段 | 上游使用说明、原生构建步骤，以及汉化、运行时检测、预览与版本锁定的演进。 | [上游说明](https://github.com/lxl2000927/NeuralFrame/blob/6c2b8279c578334429bb4172f593566bd10921a5/docs/UPSTREAM-README.md) · [旧版构建](https://github.com/lxl2000927/NeuralFrame/blob/6c2b8279c578334429bb4172f593566bd10921a5/docs/BUILDING-ENHANCED-ARCHIVE.md) · [早期更新](https://github.com/lxl2000927/NeuralFrame/blob/6c2b8279c578334429bb4172f593566bd10921a5/docs/history/ENHANCED-CHANGES.md) · [汉化记录](https://github.com/lxl2000927/NeuralFrame/blob/6c2b8279c578334429bb4172f593566bd10921a5/docs/LOCALIZATION-HISTORY.md) |
 | NeuralFrame 0.1.0 | 重构桌面界面，按游戏保存配置草稿。首轮验证覆盖窗口布局、预览确认和便携包。 | [设计与概念图](https://github.com/lxl2000927/NeuralFrame/tree/6c2b8279c578334429bb4172f593566bd10921a5/docs/design) · [首轮验证](https://github.com/lxl2000927/NeuralFrame/blob/6c2b8279c578334429bb4172f593566bd10921a5/docs/design/VALIDATION.md) · [桌面重构记录](https://github.com/lxl2000927/NeuralFrame/blob/6c2b8279c578334429bb4172f593566bd10921a5/docs/history/NEURALFRAME-CHANGES.md) |
+| NeuralFrame 0.1.1 | 应用图标定稿，保留透明母版和两轮图像生成提示词。 | [图标设计记录](https://github.com/lxl2000927/NeuralFrame/blob/827612191151ef4f8b01c30ac483df637b821424/assets/neuralframe/README.md) |
 | 2026-11-13 至 11-14 | 核对鸣潮渠道、组件身份与更新链路、RTX 50 原生多帧生成、部署与恢复。 | [上游对照](https://github.com/lxl2000927/NeuralFrame/blob/6c2b8279c578334429bb4172f593566bd10921a5/docs/UPSTREAM-COMPARISON-2026-11-13.md) · [组件状态](https://github.com/lxl2000927/NeuralFrame/blob/6c2b8279c578334429bb4172f593566bd10921a5/docs/COMPONENT_STATUS_2026-11-14.md) · [组件更新](https://github.com/lxl2000927/NeuralFrame/blob/6c2b8279c578334429bb4172f593566bd10921a5/docs/COMPONENT_UPDATE_AUDIT_2026-11-14.md) · [引擎选版](https://github.com/lxl2000927/NeuralFrame/blob/6c2b8279c578334429bb4172f593566bd10921a5/docs/ENGINE_UPDATES_2026-11-14.md) · [RTX 50](https://github.com/lxl2000927/NeuralFrame/blob/6c2b8279c578334429bb4172f593566bd10921a5/docs/RTX50_REVIEW_2026-11-14.md) |
 | 2026-11-14 | 逐项检查安装、游戏发现、组件、界面与诊断，并保留问题复现和回归结果。 | [功能审查](https://github.com/lxl2000927/NeuralFrame/blob/6c2b8279c578334429bb4172f593566bd10921a5/docs/FUNCTIONAL_AUDIT_2026-11-14.md) · [第 11 轮检查](https://github.com/lxl2000927/NeuralFrame/blob/6c2b8279c578334429bb4172f593566bd10921a5/docs/AUDIT_2026-11-14_ROUND11.md) · [逐轮开发日志](https://github.com/lxl2000927/NeuralFrame/blob/6c2b8279c578334429bb4172f593566bd10921a5/docs/history/PROJECT-STATUS-2026-11-14.md) |
 | 2026-11-17 至 11-23 | 对照 Enhanced 与 RTX-FG-Manager 的组件来源、游戏路线及后续版本；11 月 19 日审查另记录了桌面性能与组件缓存问题。 | [路线与实包核对](https://github.com/lxl2000927/NeuralFrame/blob/6c2b8279c578334429bb4172f593566bd10921a5/docs/UPSTREAM-COMPARISON-2026-11-17.md) · [全项目审查](https://github.com/lxl2000927/NeuralFrame/blob/6c2b8279c578334429bb4172f593566bd10921a5/docs/FULL_PROJECT_AUDIT_2026-11-19.md) |
-
-实机采样按游戏与模式保存在仓库中，包含会话遥测、配置和帧间隔记录。[测试结果](../test-results/)
