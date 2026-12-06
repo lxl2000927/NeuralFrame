@@ -23,3 +23,36 @@ test('Overlay dialog localization keeps button actions, file types and user path
  assert.match(result.detail,/^D:\\Custom Folder\\My File.exe\n\n/);assert.deepEqual(result.filters[0].extensions,input.filters[0].extensions);
  assert.equal(input.buttons[0],'Cancel');assert.equal(zh.text('Custom file name'),'Custom file name');
 });
+
+test('a matching archive hash cannot hide a stale 32-bit or 64-bit native dictionary', t => {
+  const { createHash } = require('node:crypto');
+  const { spawnSync } = require('node:child_process');
+  const fixture = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'nf-bootstrap-zh-'));
+  t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+  for (const folder of ['scripts', 'overlay', 'src/core', 'dist/runtime-bootstrap']) {
+    fs.mkdirSync(path.join(fixture, folder), { recursive: true });
+  }
+  const verifier = path.join(fixture, 'scripts/verify-runtime-bootstrap.js');
+  fs.copyFileSync(path.join(root, 'scripts/verify-runtime-bootstrap.js'), verifier);
+  fs.writeFileSync(path.join(fixture, 'package.json'), JSON.stringify({ build: { extraResources: [] } }));
+  fs.writeFileSync(path.join(fixture, 'overlay/zh-cn-dict.hpp'), [
+    'inline constexpr dict_entry kExactEntries[] = {',
+    '  { "Old help", "旧提示" },',
+    '  { "New help", "新提示" },',
+    '};',
+  ].join('\n'));
+
+  for (const stale of [32, 64, null]) {
+    const files = [32, 64].map(bits => {
+      const filename = `dlss5-zh-cn.addon${bits}`;
+      const bytes = Buffer.from(bits === stale ? 'Old help\0' : 'Old help\0New help\0');
+      fs.writeFileSync(path.join(fixture, 'dist/runtime-bootstrap', filename), bytes);
+      return { path: filename, size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+    });
+    const catalog = { packs: [{ id: 'localization', bundled: true, files }] };
+    fs.writeFileSync(path.join(fixture, 'src/core/runtime-catalog.json'), JSON.stringify(catalog));
+    const result = spawnSync(process.execPath, [verifier], { encoding: 'utf8', windowsHide: true });
+    assert.equal(result.status, stale ? 1 : 0, result.stderr);
+    if (stale) assert.ok(result.stderr.includes(`Stale localization in dlss5-zh-cn.addon${stale}: "New help"`), result.stderr);
+  }
+});

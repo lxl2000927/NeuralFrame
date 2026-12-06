@@ -1115,13 +1115,13 @@
       "files": [
         {
           "path": "enhanced/zh-cn/dlss5-zh-cn.addon32",
-          "size": 652288,
-          "sha256": "90c0dbb4f58e47ba4946bbf0465612d6de25433f9b1da5e8767a7869aaffdced"
+          "size": 652800,
+          "sha256": "a10d3e098f12473d9094bb41612722d274c90bc78e3fc6b59621a9cd2bb8790c"
         },
         {
           "path": "enhanced/zh-cn/dlss5-zh-cn.addon64",
-          "size": 697856,
-          "sha256": "4cb6e50cf234d675621df4168b2f53e18f153fb1293a98451b12ff1c41d3b767"
+          "size": 698368,
+          "sha256": "1a8d490abed1c60a7e5520183aee0335123a36be23fcba3008d3fb1f85a8ef26"
         },
         {
           "path": "enhanced/zh-cn/winmm.dll",
@@ -1129,7 +1129,7 @@
           "sha256": "6bb30decb5a91b28ced9234350897f43748dbe9e0863243a4856d899692730fc"
         }
       ],
-      "contentId": "8955cac1db6ff9da58ea336105aae22df1cceba0cf9479f5854091a5e7ced4f3"
+      "contentId": "2a4d1d9d899540f0b43cc0f13ef032b56bc6f43c652a59c8c564d4d12ef91b78"
     },
     {
       "id": "encore",
