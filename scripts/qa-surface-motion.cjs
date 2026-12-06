@@ -1,0 +1,142 @@
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { expect } = require('@playwright/test');
+
+async function checkPill(target, axis) {
+  const sample = await target.evaluate(async (button, axis) => {
+    const pill = button.closest('[data-pill-ready]').querySelector('.sliding-pill');
+    const coordinate = () => new DOMMatrixReadOnly(getComputedStyle(pill).transform)[axis];
+    const frame = () => new Promise(requestAnimationFrame);
+    await Promise.allSettled(pill.getAnimations().map(a => a.finished));
+    const from = coordinate();
+    button.click();
+    await frame();
+    await frame();
+    const move = pill.getAnimations().find(a => a.transitionProperty === 'transform');
+    if (!move) return null;
+    move.pause();
+    move.currentTime = move.effect.getTiming().duration / 5;
+    const during = coordinate();
+    move.play();
+    await move.finished;
+    return { from, during, to: coordinate() };
+  }, axis);
+  assert.ok(sample, 'The active indicator has a running transform transition after layout observation');
+  const progress = (sample.during - sample.from) / (sample.to - sample.from);
+  assert.ok(progress > 0 && progress < 1, JSON.stringify(sample));
+}
+
+async function checkDisclosure(details) {
+  const samples = await details.evaluate(async el => {
+    const samples = [];
+    for (const open of [true, false]) {
+      const before = el.offsetHeight;
+      el.querySelector('summary').click();
+      await new Promise(requestAnimationFrame);
+      const motion = el.getAnimations({subtree:true}).find(a =>
+        a.effect.getKeyframes().some(k => 'height' in k || 'blockSize' in k));
+      if (!motion) throw Error('Disclosure has no size animation');
+      motion.pause();
+      motion.currentTime = motion.effect.getTiming().duration / 5;
+      const during = el.offsetHeight;
+      motion.play();
+      await motion.finished;
+      samples.push({ before, during, after:el.offsetHeight, open:el.open === open });
+    }
+    return samples;
+  });
+  for (const {before, during, after, open} of samples) {
+    assert.ok(open && during > Math.min(before,after) && during < Math.max(before,after), JSON.stringify(samples));
+  }
+}
+
+async function checkGlow(target, expected) {
+  await target.hover();
+  const writes = await target.evaluate(async el => {
+    const box = el.getBoundingClientRect();
+    let writes = 0;
+    const observer = new MutationObserver(records => { writes += records.length; });
+    observer.observe(el, { attributes:true, attributeFilter:['style'] });
+    for (let i = 0; i < 4; i++) {
+      el.dispatchEvent(new PointerEvent('pointermove', {bubbles:true, pointerType:'mouse', clientX:box.left+5+i, clientY:box.top+5+i}));
+      await new Promise(requestAnimationFrame);
+    }
+    observer.disconnect();
+    return writes;
+  });
+  if (expected) assert.ok(writes > 0 && writes <= 8, 'Only the two glow coordinates change per frame');
+  else assert.equal(writes, 0, 'A surface without a pointer glow receives no inline writes');
+}
+
+async function buttonContrast(app, button, hover = false, pressed = false) {
+  const sample = await button.evaluate(async el => {
+    await new Promise(requestAnimationFrame);
+    await Promise.allSettled(el.getAnimations().map(a => a.finished));
+    const box=el.getBoundingClientRect();
+    return {x:Math.floor(box.left+8), y:Math.floor(box.top+box.height/2), hover:el.matches(':hover'), pressed:el.matches(':active')};
+  });
+  assert.deepEqual([sample.hover,sample.pressed],[hover,pressed]);
+  // Locator screenshots scroll their target and can clear :hover/:active in Electron.
+  // Capture the painted fill directly without moving the pointer.
+  return app.evaluate(async ({ BrowserWindow }, {x,y}) => {
+    const image = await BrowserWindow.getAllWindows()[0].webContents.capturePage({x,y,width:1,height:1});
+    const [b,g,r] = image.toBitmap();
+    const linear = x => x/255 <= 0.04045 ? x/255/12.92 : ((x/255+0.055)/1.055) ** 2.4;
+    return 1.05 / (0.05 + 0.2126*linear(r) + 0.7152*linear(g) + 0.0722*linear(b));
+  }, sample);
+}
+
+module.exports = async function verifySurfaceMotion(app, page, output) {
+  const nav = page.getByRole('navigation');
+  const graphics = page.getByRole('tab', {name:'Graphics & frame generation'});
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await checkPill(page.locator('.tabs [role="tab"]').nth(1), 'm41');
+  await graphics.click();
+  await checkPill(nav.getByRole('button',{name:'Settings',exact:true}), 'm42');
+  await page.getByRole('tab',{name:'Appearance',exact:true}).click();
+  await page.getByRole('combobox',{name:'Theme',exact:true}).click();
+  await page.getByRole('option',{name:'Light',exact:true}).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme','light');
+  await nav.getByRole('button',{name:'Games',exact:true}).click();
+  const details = page.locator('details.setup-unavailable-routes');
+  await checkDisclosure(details);
+  await checkGlow(graphics, false);
+  await checkGlow(nav.getByRole('button',{name:'Games',exact:true}), false);
+  await checkGlow(page.getByRole('combobox',{name:'Rendering API',exact:true}), false);
+  await checkGlow(page.locator('.game-overview'), true);
+  const apply = page.locator('.apply-bar button.primary:enabled');
+  await checkGlow(apply, true);
+  await expect(apply).toHaveCSS('color','rgb(255, 255, 255)');
+  const contrasts = {};
+  for (const safe of [false,true]) {
+    await page.evaluate(safe=>{document.documentElement.dataset.safeGraphics=String(safe);},safe);
+    if (safe) {
+      await checkGlow(apply,false);
+      const thumb=page.locator('input.toggle-switch').first();
+      assert.equal(await thumb.evaluate(el=>getComputedStyle(el,'::before').transitionDuration),'0s');
+      await details.locator('summary').press('Enter');
+      assert.ok(await details.evaluate(el=>el.open && el.getAnimations({subtree:true}).length===0));
+      await details.locator('summary').press('Enter');
+    }
+    const mode = safe ? 'solid' : 'glass';
+    await page.mouse.move(1,1);
+    contrasts[mode] = await buttonContrast(app,apply);
+    const height = await apply.evaluate(el=>el.offsetHeight);
+    await apply.hover({position:{x:8,y:Math.floor(height/2)}});
+    contrasts[mode+'Hover'] = await buttonContrast(app,apply,true);
+    await page.mouse.down();
+    contrasts[mode+'Pressed'] = await buttonContrast(app,apply,true,true);
+    await page.mouse.move(1,1);
+    await page.mouse.up();
+  }
+  await page.evaluate(()=>delete document.documentElement.dataset.safeGraphics);
+  await page.emulateMedia({reducedMotion:'reduce'});
+  await checkGlow(apply,false);
+  await details.locator('summary').press('Space');
+  assert.ok(await details.evaluate(el=>el.open && el.getAnimations({subtree:true}).every(a=>a.effect.getTiming().duration<=1)));
+  await details.locator('summary').press('Space');
+  await page.emulateMedia({reducedMotion:null});
+  for (const [state,ratio] of Object.entries(contrasts)) assert.ok(ratio >= 4.5, state+' contrast '+ratio);
+  console.log('Light primary contrast',Object.fromEntries(Object.entries(contrasts).map(([key,value])=>[key,Number(value.toFixed(2))])));
+  if (output) await page.screenshot({path:path.join(output,'game-light-primary-1440.png'),animations:'disabled'});
+};

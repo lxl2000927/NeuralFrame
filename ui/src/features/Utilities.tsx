@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { getBridge } from "../bridge";
 import { Empty, Loading, Row, Select, Switch } from "../components";
+import { SlidingPill } from "../SlidingPill";
 import { errorText } from "../domain";
 import { HardwareSettings } from "./HardwareSettings";
 import { SoftwareUpdate, type UpdateProps } from "./SoftwareUpdate";
@@ -229,7 +230,7 @@ export function Settings({
                 {t("排除目录只影响自动发现，手动添加的游戏会保留。")}
               </p>
               {(data.roots || []).map((dir) => (
-                <Row key={dir} label={dir}>
+                <Row key={dir} label={dir} copyLabel>
                   <button
                     onClick={() => {
                       void action(async () => {
@@ -246,7 +247,7 @@ export function Settings({
                 <p className="muted">{t("当前没有额外扫描来源。")}</p>
               )}
               {(data.excludedRoots || []).map((dir) => (
-                <Row key={dir} label={dir} hint={t("已排除")}>
+                <Row key={dir} label={dir} copyLabel hint={t("已排除")}>
                   <button
                     onClick={() => {
                       void action(async () => {
@@ -276,7 +277,7 @@ export function Settings({
             <div className="settings-table">
               {data.folders.length ? (
                 data.folders.map((dir) => (
-                  <Row label={dir} key={dir}>
+                  <Row label={dir} key={dir} copyLabel>
                     <button
                       className="icon-button danger"
                       aria-label={t("移除扫描目录 {0}", [dir])}
@@ -307,6 +308,7 @@ export function Settings({
                       key={dir}
                       label={dir.split(/[\\/]/).pop() || dir}
                       hint={dir}
+                      copyHint
                     >
                       <button
                         onClick={() => {
@@ -329,7 +331,7 @@ export function Settings({
         return (
           <>
             <div className="settings-table">
-              <Row label={t("封面缓存")} hint={data.posterDir}>
+              <Row label={t("封面缓存")} hint={data.posterDir} copyHint>
                 <span>
                   {data.posterCount || 0}
                   {t("张自定义封面")}
@@ -450,6 +452,7 @@ export function Settings({
           buttons[next].focus();
           buttons[next].click();
         }}>
+        <SlidingPill activeSelector='[role="tab"][aria-selected="true"]' activeKey={category} />
         {categories.map(({id, label, icon:Icon}) => (
           <button key={id} type="button" id={"settings-tab-" + id} role="tab"
             aria-controls={"settings-" + id} aria-selected={category === id}

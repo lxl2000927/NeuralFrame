@@ -3,6 +3,7 @@ import { getBridge } from "../bridge";
 import { Activity, ChevronDown, Download, ExternalLink, Monitor } from "lucide-react";
 import { errorText, gamePathKey, sameExecutable } from "../domain";
 import { Select } from "../components";
+import { SlidingPill } from "../SlidingPill";
 import { t } from "../i18n";
 import type { Game, GameExecutable } from "../types";
 import type { Run } from "./Games";
@@ -68,18 +69,28 @@ export function PerformanceMonitor({games,dir,onGame,target,onTarget,active,refr
     finally { setSaving(false); }
   };
   return <section className="monitor-panel" aria-label={t("F7 性能监控")}>
-    <header className="monitor-heading"><Activity aria-hidden="true" size={21}/><h2>{t("F7 性能监控")}</h2>
-      {exe && !issue && <span className="monitor-installed" data-installed={!previewOnly && installed}>{t(previewOnly ? "仅预览" : installed ? "已安装" : "未安装")}</span>}</header>
+    <header className="monitor-heading"><Activity aria-hidden="true" size={18}/><h2>{t("F7 性能监控")}</h2>
+      {exe && !issue && <span className="monitor-installed" data-installed={!previewOnly && installed} data-preview={previewOnly || undefined}>{t(previewOnly ? "仅预览" : installed ? "已安装" : "未安装")}</span>}</header>
     <fieldset className="monitor-body" disabled={busy}>
       <div className="monitor-target">
-        <label>{t("目标游戏")}<Select label={t("目标游戏")} value={dir} disabled={!games.length}
+        <label><span>{t("目标游戏")}</span><Select label={t("目标游戏")} value={dir} disabled={!games.length}
           options={games.map(game=>[game.dir,game.name])} onChange={onGame}/></label>
-        {!!exes.length && <label>{t("可执行文件")}<Select label={t("可执行文件")} value={exe?.path || explicit || ""} disabled={!!exe && exes.length < 2}
+        {!!exes.length && <label><span>{t("可执行文件")}</span><Select label={t("可执行文件")} value={exe?.path || explicit || ""} disabled={!!exe && exes.length < 2}
           options={exes.map(item=>[item.path,item.rel])} onChange={path=>onTarget({dir,path})}/></label>}
       </div>
       {issue ? <p className="monitor-issue" role="status">{t(issue)} {read?.error && <button onClick={()=>setRetry(v=>v+1)}>{t("重试")}</button>}</p>
         : exe && <MonitorSettings key={draftKey} draft={drafts[draftKey] || {}} setDraft={changeDraft} exe={exe} dir={dir} run={previewOnly ? undefined : run}/>}
     </fieldset>
+    <dl className="monitor-compat">
+      <div>
+        <dt>{t("依赖与联动")}</dt>
+        <dd>{t("基于 ReShade（add-on 版）原生运行，无需 NeuralFrame 后台常驻；可独立部署，也可与 DLSS 5、补帧及 OptiScaler（LoadReshade）并存。")}</dd>
+      </div>
+      <div>
+        <dt>{t("适用范围")}</dt>
+        <dd>{t("支持 32/64 位 DX9–DX12、OpenGL、Vulkan（32 位 DX8/DDraw 经 dgVoodoo）；鸣潮独立加载器与 Proton Vulkan 仅支持预览。")}</dd>
+      </div>
+    </dl>
     <details className="monitor-export"><summary><Download size={15} aria-hidden="true"/>{t("导出插件文件")}<ChevronDown size={15} aria-hidden="true"/></summary><div className="monitor-files">
       <Select label={t("插件位数")} value={bits} options={[["64","64-bit"],["32","32-bit"]]} onChange={value=>{setExportBits(value);setFileMessage(null);}} disabled={saving}/>
       <button disabled={saving} onClick={()=>void saveFile()}><Download size={15}/>{t("保存 F7 插件文件")}</button>
@@ -107,19 +118,22 @@ function MonitorSettings({exe,dir,run,draft,setDraft}:{exe:GameExecutable;dir:st
   return <div className="monitor-editor">
     <div className="monitor-controls">
       <fieldset className="monitor-modes"><legend>{t("监控显示模式")}</legend>
-        <div>{["隐藏","精简","详细"].map((label,index)=><label key={label}>
-          <input type="radio" name={`mode-${exe.path}`} checked={mode === index} onChange={()=>setDraft({...draft,mode:index === defaultMode ? undefined : index})}/>
-          <span>{t(label)}</span>
-        </label>)}</div>
+        <div>
+          <SlidingPill activeSelector='label[data-active="true"]' activeKey={String(mode)} kind="tab"/>
+          {["隐藏","精简","详细"].map((label,index)=><label key={label} data-active={mode === index || undefined}>
+            <input type="radio" name={`mode-${exe.path}`} checked={mode === index} onChange={()=>setDraft({...draft,mode:index === defaultMode ? undefined : index})}/>
+            <span>{t(label)}</span>
+          </label>)}
+        </div>
       </fieldset>
-      {run ? <>
+      {run ? <div className="monitor-actions">
         <p className="monitor-keys"><kbd>F7</kbd>{t("切换显示模式")}<kbd>Home</kbd>{t("调整浮窗位置")}</p>
         <button className="primary" disabled={saved?.installed && !changed} onClick={()=>void apply()}>{t(saved?.installed ? "预览监控设置" : "预览安装并应用设置")}</button>
-      </> : <p className="monitor-issue">{t("独立加载路线暂不支持游戏内 F7。可在这里预览显示模式和浮窗位置。")}</p>}
+      </div> : <p className="monitor-issue">{t("独立加载路线暂不支持游戏内 F7。可在这里预览显示模式和浮窗位置。")}</p>}
     </div>
     <fieldset className="monitor-position"><legend>{t("浮窗位置")}</legend>
-      <div className="monitor-screen">
-        <span className="monitor-screen-center" aria-hidden="true"><Monitor size={18}/>{t(mode === 0 ? "浮窗已隐藏" : "位置预览")}</span>
+      <div className="monitor-screen" data-hidden={mode === 0 || undefined}>
+        <span className="monitor-screen-center" aria-hidden="true"><Monitor size={14}/>{t(mode === 0 ? "浮窗已隐藏" : "位置预览")}</span>
         {["左上","右上","左下","右下"].map((label,index)=><label key={label}>
           <input type="radio" aria-label={t(label)} name={`corner-${exe.path}`} checked={corner === index} onChange={()=>setDraft({...draft,corner:index === defaultCorner ? undefined : index})}/>
           <span className="monitor-anchor"><span>{t(label)}</span>

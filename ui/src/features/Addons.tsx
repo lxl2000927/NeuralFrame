@@ -59,7 +59,7 @@ export function Addons({
     }
   };
   return (
-    <div className="page-scroll">
+    <div className="page-scroll addons-page">
       <div className="section-toolbar">
         <h2>{t("组件文件")}{rows && <small className="section-count">{rows.length}</small>}</h2>
         <div className="inline-actions">

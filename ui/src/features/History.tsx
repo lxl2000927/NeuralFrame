@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { getBridge } from "../bridge";
 import { useWindowReturn } from "../useWindowReturn";
-import { Empty, Loading, Select } from "../components";
+import { Empty, Loading, RecordSummary, Select } from "../components";
 import { errorText, frameRouteLabels, gamePathKey, profiles, resourcePresets } from "../domain";
 import type { Game, HistoryRow, MessageFn } from "../types";
 
@@ -38,7 +38,7 @@ const routeNames: Record<string, string> = {
   optiscaler: "OptiScaler",
   encore:"RTX Encore", anr:"ANR FG", "anr-addon":"ANR FG · OptiScaler Add-on",
   ...frameRouteLabels,
-  sm86:"Dlssg_for_sm86", "sm86-delta":"Dlssg_for_sm86 R3 · 三角洲 / 迈尔斯", hud:"F7 性能监控",
+  sm86:"Dlssg_for_sm86", "sm86-delta":"Dlssg_for_sm86 · 三角洲 / 迈尔斯", hud:"F7 性能监控",
 };
 const configurationNames: Record<string, string> = {
   resourcePreset: "渲染资源开销",
@@ -137,7 +137,7 @@ export function History({
         .includes(query.toLowerCase()),
   );
   return (
-    <div className="page-scroll">
+    <div className="page-scroll history-page">
       <div className="section-toolbar">
         <div>
           <p className="muted">{t("查看组件变更、安装配置与恢复记录。")}</p>
@@ -235,22 +235,22 @@ export function History({
         <div className="history-list">
           {filtered.map((r) => (
             <details className="history-entry" key={r.id}>
-              <summary>
+              <RecordSummary>
                 <ChevronRight size={15} aria-hidden="true" />
                 <strong className="history-name" title={r.name || r.dir}>{r.name || r.dir}</strong>
                 <time dateTime={r.date}>{dateTime(r.date)}</time>
                 <span className="history-action">
                   {t(actionNames[r.action] || r.action)}
                 </span>
-              </summary>
+              </RecordSummary>
               <div className="history-body">
                 <dl className="history-metadata">
                   <dt>{t("文件变更")}</dt>
                   <dd>{changeSummary(r)}</dd>
                   <dt>{t("游戏目录")}</dt>
-                  <dd>{r.dir}</dd>
+                  <dd data-copyable>{r.dir}</dd>
                   <dt>{t("目标程序")}</dt>
-                  <dd>{r.exe || t("未记录")}</dd>
+                  <dd data-copyable={!!r.exe}>{r.exe || t("未记录")}</dd>
                   <dt>{t(r.action.startsWith("component-") ? "操作方式" : "安装方式")}</dt>
                   <dd>
                     {t(routeNames[r.route || ""] || r.route || t("未记录"))}
@@ -267,7 +267,7 @@ export function History({
                       .map(([key, value]) => (
                         <div className="history-config-row" key={key}>
                           <dt>{t(configurationNames[key] || key)}</dt>
-                          <dd>{configurationValue(key, value)}</dd>
+                          <dd data-copyable>{configurationValue(key, value)}</dd>
                         </div>
                       ))}
                 </dl>
@@ -287,9 +287,9 @@ export function History({
                             <td className="path">{f.rel}</td>
                             <td>{t(actionNames[f.action] || f.action)}</td>
                             <td>
-                              <span title={f.beforeHash}>{f.before || (f.beforeHash ? `SHA-256 ${f.beforeHash.slice(0, 12)}` : "—")}</span>
+                              <span title={f.beforeHash} data-copyable={!!(f.before || f.beforeHash)}>{f.before || (f.beforeHash ? `SHA-256 ${f.beforeHash.slice(0, 12)}` : "—")}</span>
                               {" → "}
-                              <span title={f.afterHash}>{f.after || (f.afterHash ? `SHA-256 ${f.afterHash.slice(0, 12)}` : "—")}</span>
+                              <span title={f.afterHash} data-copyable={!!(f.after || f.afterHash)}>{f.after || (f.afterHash ? `SHA-256 ${f.afterHash.slice(0, 12)}` : "—")}</span>
                             </td>
                           </tr>
                         ))}

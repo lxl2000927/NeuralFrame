@@ -39,10 +39,10 @@ export function HardwareSettings({active, refreshToken, disabled}: {
     {!data ? !error && <Loading text="读取硬件信息…" skeleton="rows" /> :
       <div className="settings-table hardware-information" aria-busy={loading}>
         <Row label={t("本机物理显卡")} hint={gpu?.architecture?.sm ? "CUDA sm_" + gpu.architecture.sm : undefined}>
-          <span>{gpu?.detected === false ? t("未识别") : gpu?.name || "—"}</span>
+          <span data-copyable={gpu?.detected !== false && !!gpu?.name}>{gpu?.detected === false ? t("未识别") : gpu?.name || "—"}</span>
         </Row>
         <Row label={t("显存")}><span>{gpu?.vramTotalMB ? `${gpu.vramTotalMB} MiB` : t("显存信息不可用")}</span></Row>
-        <Row label={t("显卡驱动与功耗上限")} hint={power}><span>{gpu?.driver || "—"}</span></Row>
+        <Row label={t("显卡驱动与功耗上限")} hint={power}><span data-copyable={!!gpu?.driver}>{gpu?.driver || "—"}</span></Row>
         <Row label={t("处理器与系统内存")} hint={[hardware?.cpuCores ? t("{0} 个逻辑核心", [hardware.cpuCores]) : "", hardware?.ramGB ? `${hardware.ramGB} GB RAM` : ""].filter(Boolean).join(" · ")}>
           <span>{hardware?.cpu || "—"}</span>
         </Row>

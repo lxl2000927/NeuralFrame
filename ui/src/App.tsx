@@ -24,9 +24,10 @@ import {
 } from "lucide-react";
 import { getBridge } from "./bridge";
 import { Loading } from "./components";
+import { SlidingPill } from "./SlidingPill";
 import { retryMissingArtwork } from "./useArtwork";
 import { GameCard, showGameMenu, type CardAction, type GameMenuHandler } from "./GameCard";
-import { HomeIntake, HomeActivity, HomeShelf } from "./features/Home";
+import { HomeIntake, HomeShelf } from "./features/Home";
 import { errorText, gamePathKey, groupByLauncher } from "./domain";
 import { movePresets } from "./presetStorage";
 import { TransferFeedback, useOperation } from "./useOperation";
@@ -54,15 +55,9 @@ function preloadablePage<P extends object>(load: () => Promise<{ default: Compon
 }
 const Games = preloadablePage(async () => ({ default: (await import("./features/Games")).Games }));
 const Library = preloadablePage(async () => ({ default: (await import("./features/Library")).Library }));
-const Addons = lazy(() =>
-  import("./features/Addons").then((m) => ({ default: m.Addons })),
-);
-const Settings = lazy(() =>
-  import("./features/Utilities").then((m) => ({ default: m.Settings })),
-);
-const History = lazy(() =>
-  import("./features/History").then((m) => ({ default: m.History })),
-);
+const Addons = preloadablePage(async () => ({ default: (await import("./features/Addons")).Addons }));
+const Settings = preloadablePage(async () => ({ default: (await import("./features/Utilities")).Settings }));
+const History = preloadablePage(async () => ({ default: (await import("./features/History")).History }));
 const Overlay = preloadablePage(async () => ({ default: (await import("./features/Overlay")).Overlay }));
 const nav = [
   { id: "home", label: "首页", icon: Home },
@@ -124,7 +119,7 @@ function ToastItem({
           <Info size={16} />
         )}
       </span>
-      <div className="toast-text">{t(item.text)}
+      <div className="toast-text" data-copyable={item.tone === "error"}>{t(item.text)}
         {item.actions?.map((action, index) => (
           <button key={index} className="toast-action" type="button" onClick={() => {
             onDismiss(item.id);
@@ -157,7 +152,7 @@ export default function App() {
     return () => window.removeEventListener("online", online);
   }, []);
   useEffect(() => {
-    const commonPages = [Games, Library, Overlay];
+    const commonPages = [Games, Library, Overlay, Settings, History, Addons];
     let cancelled = false;
     let idle: number;
     const next = () => {
@@ -238,7 +233,7 @@ export default function App() {
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "f") return;
       const modalLayer = document.querySelector('dialog[open], [aria-modal="true"]');
       const scope = modalLayer || document.querySelector(".page-slot:not([hidden])");
-      const input = scope?.querySelector<HTMLInputElement>(".search-box input, .component-search input");
+      const input = scope?.querySelector<HTMLInputElement>(".search-box input");
       if (!input || input.disabled) return;
       event.preventDefault();
       input.focus();
@@ -556,6 +551,7 @@ export default function App() {
         </div>
       </header>
       <nav className="sidebar" id="primary-navigation" aria-label={t("主导航")}>
+        <SlidingPill activeSelector=".nav-item.active" activeKey={page} kind="nav" />
         <div className="nav-primary">{nav.map(renderNavItem)}</div>
         {renderNavItem(settingsPage)}
       </nav>
@@ -634,7 +630,7 @@ export default function App() {
                 hidden={page !== id}
                 aria-label={t("{0}页面", [label])}
               >
-                <Suspense fallback={<Loading skeleton="table" />}>
+                <Suspense fallback={<Loading skeleton={id === "settings" || id === "overlay" || id === "addons" ? "cards" : id === "games" || id === "home" ? "rows" : "table"} />}>
                   {id === "games" &&
                     (loading && !games.length ? (
                       <Loading text={t("读取游戏库…")} skeleton="rows" />
@@ -679,7 +675,6 @@ export default function App() {
                             </section>
                           ))}
                         </>}
-                        <HomeActivity message={setNotice} />
                       </div>
                       {homeDragOver && games.length > 0 && (
                         <div className="home-drop-overlay" aria-hidden="true">

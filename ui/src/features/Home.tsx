@@ -5,8 +5,6 @@ import { getBridge } from "../bridge";
 import { useWindowReturn } from "../useWindowReturn";
 import { errorText, gamePathKey } from "../domain";
 import { dateTime, t } from "../i18n";
-import { useJobLog } from "../useJobLog";
-import { SessionLogList } from "./SessionLog";
 import type { Game, MessageFn } from "../types";
 
 type Message = MessageFn;
@@ -91,12 +89,4 @@ export function HomeIntake({
       {matches.map(({game,at})=><button key={game.key} onClick={()=>select(game.dir)}><Artwork game={game}/><span><strong>{game.name}</strong><small>{dateTime(at)}</small></span></button>)}
     </div></section>
   </div>;
-}
-
-export function HomeActivity({ message }: { message: Message }) {
-  const { rows, lines, clear } = useJobLog();
-  return <section className="home-activity"><div className="section-toolbar"><h2>{t("活动日志")}</h2><div className="inline-actions">
-    <button disabled={!lines.length} onClick={()=>void getBridge().copyText(lines.join("\n")).then(ok=>message(t(ok?"已复制日志":"复制失败"), ok ? "ok" : "error")).catch(e=>message(errorText(e), "error"))}>{t("复制日志")}</button>
-    <button disabled={!lines.length} onClick={clear}>{t("清空日志")}</button>
-  </div></div>{rows.length?<div className="home-activity-log"><SessionLogList rows={rows} /></div>:<p className="muted">{t("本次运行还没有操作记录。")}</p>}</section>;
 }

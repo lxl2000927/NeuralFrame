@@ -2,6 +2,7 @@ import { t } from "./i18n";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown } from "lucide-react";
+import { useMenuDisclosure } from "./menuFocus";
 
 export function Select({
   label,
@@ -27,7 +28,7 @@ export function Select({
     0,
     items.findIndex(([id]) => id === value),
   );
-  const [open, setOpen] = useState(false);
+  const { open, present, panel: popup, setOpen, dismiss } = useMenuDisclosure();
   const [active, setActive] = useState(selected);
   const [position, setPosition] = useState({
     left: 0,
@@ -37,7 +38,6 @@ export function Select({
   });
   const trigger = useRef<HTMLButtonElement>(null);
   const anchor = useRef<{ left: number; top: number } | null>(null);
-  const popup = useRef<HTMLDivElement>(null);
   const search = useRef({ text: "", at: 0 });
   const id = useId();
   const visible = open && !disabled;
@@ -63,6 +63,7 @@ export function Select({
     const width = Math.min(Math.max(r.width, 180), innerWidth - 24);
     // Measure after setting width so wrapped version names anchor above correctly.
     if (popup.current) {
+      popup.current.dataset.side = upward ? "above" : "below";
       popup.current.style.width = `${width}px`;
       popup.current.style.maxHeight = `${maxHeight}px`;
     }
@@ -78,7 +79,12 @@ export function Select({
     });
   }, [visible, items.length]);
   useEffect(() => {
-    if (!visible) return;
+    if (!present || disabled) return;
+    // Page navigation can hide the trigger while its portal still lives in
+    // document.body. Dismiss it even if the original close is still fading.
+    const owner = trigger.current?.closest<HTMLElement>(".page-slot");
+    const visibility = owner && new MutationObserver(() => { if (owner.hidden) dismiss(); });
+    if (owner && visibility) visibility.observe(owner, { attributes: true, attributeFilter: ["hidden"] });
     const outside = (event: PointerEvent) => {
       if (
         !trigger.current?.contains(event.target as Node) &&
@@ -91,20 +97,20 @@ export function Select({
       // Focusing an off-screen control can deliver its scroll event after the
       // menu opens. Close only when scrolling actually moves the anchor.
       const rect = trigger.current?.getBoundingClientRect(), previous = anchor.current;
-      if (rect && previous && (Math.abs(rect.left - previous.left) > 1 || Math.abs(rect.top - previous.top) > 1)) setOpen(false);
+      if (rect && previous && (Math.abs(rect.left - previous.left) > 1 || Math.abs(rect.top - previous.top) > 1)) dismiss();
     };
-    const close = () => setOpen(false);
     document.addEventListener("pointerdown", outside, true);
     document.addEventListener("scroll", scrolled, true);
-    window.addEventListener("resize", close);
-    window.addEventListener("blur", close);
+    window.addEventListener("resize", dismiss);
+    window.addEventListener("blur", dismiss);
     return () => {
+      visibility?.disconnect();
       document.removeEventListener("pointerdown", outside, true);
       document.removeEventListener("scroll", scrolled, true);
-      window.removeEventListener("resize", close);
-      window.removeEventListener("blur", close);
+      window.removeEventListener("resize", dismiss);
+      window.removeEventListener("blur", dismiss);
     };
-  }, [visible]);
+  }, [present, disabled, dismiss, setOpen]);
   useEffect(() => {
     if (visible)
       popup.current
@@ -112,8 +118,8 @@ export function Select({
         ?.scrollIntoView({ block: "nearest" });
   }, [active, visible]);
   useEffect(() => {
-    if (disabled) setOpen(false);
-  }, [disabled]);
+    if (disabled) dismiss();
+  }, [disabled, dismiss]);
   return (
     <>
       <button
@@ -196,11 +202,13 @@ export function Select({
         <span>{items[selected]?.[1]}</span>
         <ChevronDown size={15} aria-hidden="true" />
       </button>
-      {visible &&
+      {present && !disabled &&
         createPortal(
           <div
             ref={popup}
             className="select-popup"
+            inert={!visible}
+            aria-hidden={!visible || undefined}
             role="listbox"
             id={id}
             aria-label={t(label)}

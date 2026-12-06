@@ -132,6 +132,8 @@ export function SoftwareUpdate({
       <div className="settings-table">
         <Row
           label={"NeuralFrame " + version}
+          copyLabel
+          copyHint={!!result?.latest}
           hint={result ? releaseText(result) : t("从发布源读取最新版本号。")}
         >
           {(result?.newer || result?.notes) && (
@@ -204,7 +206,7 @@ export function SoftwareUpdate({
             </>
           }
         >
-          <p className="update-version">
+          <p className="update-version" data-copyable>
             {result.newer && (
               <>
                 <span>v{result.current}</span>
@@ -214,7 +216,7 @@ export function SoftwareUpdate({
             <strong>v{result.latest}</strong>
           </p>
           {result.assetName && (
-            <p className="update-file">
+            <p className="update-file" data-copyable>
               {result.assetName} · {((result.size || 0) / 1048576).toFixed(1)}{" "}
               MB
             </p>

@@ -1,7 +1,11 @@
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import { t } from "./i18n";
+import { installGlassSpecular } from "./glassGlow";
+import { installDisclosureMotion } from "./disclosureMotion";
 import "./styles.css";
+installGlassSpecular();
+installDisclosureMotion();
 if (window.lab) {
   createRoot(document.getElementById("root")!).render(<App />);
 } else {

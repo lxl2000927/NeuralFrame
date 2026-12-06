@@ -1,3 +1,5 @@
+@import "../shared/text-selection.css";
+
 :root {
   --accent: #6cc10a;
   --accent-2: #4d9200;
@@ -1001,7 +1003,7 @@ select option { background: var(--panel); color: var(--text); }
    the window's drag region over everything - including the dialogs, which sit
    on top of it - and Windows swallowed every click and keystroke before the
    page ever saw them. */
-.toolbar, .brand { -webkit-app-region: drag; }
+.toolbar, .brand { -webkit-app-region: drag; user-select: none; }
 .toolbar button, .toolbar .lang-wrap { -webkit-app-region: no-drag; }
 /* Anything floating above the page has to opt out too. The toolbar's drag strip
    sits underneath the sheet's close button at the default window size, and
@@ -1022,18 +1024,13 @@ select option { background: var(--panel); color: var(--text); }
 /* Closing is the one control worth colouring, and only under the pointer. */
 .win.close:hover { background: #d93b3b; color: #fff; }
 
-/* ---------------- native feel ----------------
-   A web page lets every label be swept into a blue selection and every image
-   dragged out of the window. Neither belongs in a desktop app, so both are
-   off except for input fields and diagnostic text that users need to copy. */
+/* The legacy game cards open their action menu from anywhere on the tile. */
+.card[data-dir], .rcard[data-dir] { user-select: none; }
+.set-row:has(.setting-switch) .k { user-select: none; }
 * {
-  user-select: none;
-  -webkit-user-select: none;
   -webkit-user-drag: none;
 }
 input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]), textarea {
-  user-select: text;
-  -webkit-user-select: text;
   cursor: text;
 }
 input[type="checkbox"], input[type="radio"], input[type="range"],
@@ -1048,9 +1045,8 @@ body { cursor: default; }
 }
 .card:focus-within .tools { opacity: 1; }
 
-#history, #history *, #log, #log *, .job, .job * {
+#history, #log, .job {
   user-select: text;
-  -webkit-user-select: text;
   cursor: text;
 }
 .job-toolbar { display: flex; justify-content: flex-end; margin: 14px 0 6px; }

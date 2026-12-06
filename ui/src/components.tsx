@@ -87,20 +87,46 @@ export function Artwork({
     </span>
   );
 }
+export function RecordSummary({ children, className }: { children: ReactNode; className?: string }) {
+  const press = useRef<{ x: number; y: number } | null>(null);
+  return (
+    <summary
+      className={className}
+      onPointerDown={event => { press.current = { x: event.clientX, y: event.clientY }; }}
+      onPointerCancel={() => { press.current = null; }}
+      onClick={event => {
+        const start = press.current;
+        press.current = null;
+        // Click coordinates are rounded, even when pointerdown landed between pixels.
+        if (!start || !event.detail || Math.hypot(event.clientX - start.x, event.clientY - start.y) < 2) return;
+        // Chromium also clicks the disclosure when a drag finishes selecting a record.
+        const selection = event.currentTarget.ownerDocument.getSelection();
+        if (selection && !selection.isCollapsed && selection.containsNode(event.currentTarget, true)) {
+          event.preventDefault();
+        }
+      }}
+    >{children}</summary>
+  );
+}
+
 export function Row({
   label,
   hint,
+  copyLabel,
+  copyHint,
   children,
 }: {
   label: string;
   hint?: string;
+  copyLabel?: boolean;
+  copyHint?: boolean;
   children: ReactNode;
 }) {
   return (
     <div className="setting-row">
       <div className="setting-label">
-        <span>{t(label)}</span>
-        {hint && <small>{t(hint)}</small>}
+        <span data-copyable={copyLabel}>{t(label)}</span>
+        {hint && <small data-copyable={copyHint}>{t(hint)}</small>}
       </div>
       <div className="setting-control">{children}</div>
     </div>

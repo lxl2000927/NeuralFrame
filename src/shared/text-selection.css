@@ -1,0 +1,19 @@
+/* Paths, errors and explicitly marked data can be copied from the desktop UI. */
+:where(pre, code, .path, .error, [data-copyable="true"]) {
+  user-select: text;
+}
+
+/* Controls stay non-selectable even inside a copyable message or table cell. */
+:where(button, input, select, option, label, summary, nav a,
+       [role="button"], [role="tab"], [role="option"], [role="combobox"],
+       [role="checkbox"], [role="radio"], [role="switch"], [role^="menuitem"]) {
+  user-select: none;
+}
+
+/* Text fields can be nested in a label or implement an editable combobox. */
+:where(textarea, input:not([type]),
+       input:is([type="text"], [type="search"], [type="url"], [type="email"],
+                [type="tel"], [type="password"], [type="number"]),
+       [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]) {
+  user-select: text;
+}

@@ -5,7 +5,7 @@ import {t} from "../i18n";
 import {errorText,gamePathKey,gameRouteLabels} from "../domain";
 import type {BatchScanProgress,BatchScanTask,CompatibilityReport,Game,MessageFn} from "../types";
 import {Empty,Modal} from "../components";
-import {moveMenuFocus} from "../menuFocus";
+import {moveMenuFocus,useMenuDisclosure} from "../menuFocus";
 import "./BatchScan.css";
 
 type Row=CompatibilityReport["rows"][number];
@@ -23,8 +23,8 @@ export function BatchScan({games,onClose,onOpenGame,message}:{games:Game[];onClo
   const [generation,setGeneration]=useState(0);
   const [query,setQuery]=useState("");
   const [status,setStatus]=useState<"all"|Status>("all");
-  const [menuOpen,setMenuOpen]=useState(false);
-  const searchInput=useRef<HTMLInputElement>(null),trigger=useRef<HTMLButtonElement>(null),menu=useRef<HTMLDivElement>(null);
+  const {open:menuOpen,present:menuPresent,panel:menu,setOpen:setMenuOpen,dismiss:dismissMenu}=useMenuDisclosure();
+  const searchInput=useRef<HTMLInputElement>(null),trigger=useRef<HTMLButtonElement>(null);
   const initialFocus=useRef<"Home"|"End">("Home");
   const returnExportFocus=useRef(false);
   const activeId=useRef<string|null>(null),pending=useRef<BatchScanProgress[]>([]),forceStart=useRef(false);
@@ -90,15 +90,15 @@ export function BatchScan({games,onClose,onOpenGame,message}:{games:Game[];onClo
     };
     document.addEventListener("pointerdown",close,true);
     return()=>document.removeEventListener("pointerdown",close,true);
-  },[menuOpen]);
+  },[menuOpen,menu,setMenuOpen]);
   useLayoutEffect(()=>{
     if(menuOpen) moveMenuFocus(menu.current,initialFocus.current);
     else if(!exporting && returnExportFocus.current) {
       returnExportFocus.current=false;
       trigger.current?.focus();
     }
-  },[menuOpen,exporting]);
-  const rescan=()=>{forceStart.current=true;setMenuOpen(false);setGeneration(value=>value+1);};
+  },[menuOpen,exporting,menu]);
+  const rescan=()=>{forceStart.current=true;dismissMenu();setGeneration(value=>value+1);};
   const stop=async()=>{
     if(!task||task.status!=="running")return;
     setStopping(true);
@@ -143,7 +143,7 @@ export function BatchScan({games,onClose,onOpenGame,message}:{games:Game[];onClo
   }),[indexedRows,status,needle]);
   const filtering=status!=="all"||Boolean(needle);
   const showDriver=Boolean(rows.some(row=>row.driverHint));
-  const closed=()=>{setMenuOpen(false);onClose();};
+  const closed=()=>{dismissMenu();onClose();};
   const menuKeys=(event:React.KeyboardEvent<HTMLDivElement>)=>{
     if(event.key==="Escape"){
       // Keep Escape from reaching the dialog: the menu closes first, the dialog stays.
@@ -166,10 +166,10 @@ export function BatchScan({games,onClose,onOpenGame,message}:{games:Game[];onClo
   </div>;
   const exportMenu=<>
     <button type="button" ref={trigger} className="batch-export-trigger" aria-haspopup="menu" aria-expanded={menuOpen}
-      disabled={!report||exporting} onClick={()=>{initialFocus.current="Home";setMenuOpen(open=>!open);}} onKeyDown={triggerKeys}>
+      disabled={!report||exporting} onClick={()=>{initialFocus.current="Home";setMenuOpen(!menuOpen);}} onKeyDown={triggerKeys}>
       <Download size={15} aria-hidden="true"/>{exportingLabel()}<ChevronDown size={14} aria-hidden="true"/>
     </button>
-    {menuOpen&&<div ref={menu} role="menu" className="batch-export-menu" aria-label={report?.complete===false?t("导出部分报告格式"):t("导出完整报告格式")} onKeyDown={menuKeys}>
+    {menuPresent&&<div ref={menu} role="menu" className="batch-export-menu" inert={!menuOpen} aria-hidden={!menuOpen || undefined} aria-label={report?.complete===false?t("导出部分报告格式"):t("导出完整报告格式")} onKeyDown={menuKeys}>
       <button type="button" role="menuitem" aria-label={t("导出 JSON")} onClick={()=>void exportReport("json")}>
         <Download size={15} aria-hidden="true"/><span><strong>JSON</strong><small>{t("完整数据，便于复核")}</small></span>
       </button>

@@ -4,23 +4,27 @@
   flex: 1;
   min-height: 0;
   min-width: 0;
-  background: var(--bg);
+  background: transparent;
   container-type: inline-size;
   --settings-inset: clamp(16px, 1.8vw, 28px);
 }
 .settings-tabs {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
   flex: none;
   gap: 3px;
-  margin: 16px var(--settings-inset) 0;
+  width: min(calc(100% - 2 * var(--settings-inset)), var(--content-max));
+  margin: 16px auto 0;
   padding: 4px;
   border: 1px solid var(--panel-edge);
   border-radius: var(--radius);
-  background: color-mix(in srgb, var(--bg) 88%, var(--panel-edge));
+  background: color-mix(in srgb, var(--bg) 78%, var(--surface));
   box-shadow: inset 0 1px 2px var(--inset-edge);
 }
 .settings-tabs button {
+  position: relative;
+  z-index: 1;
   min-width: 0;
   min-height: 34px;
   gap: 7px;
@@ -33,15 +37,22 @@
   white-space: normal;
   text-wrap: balance;
   box-shadow: none;
+  transition: color var(--dur-fast) var(--ease-fluid), background-color var(--dur-fast) var(--ease-fluid);
 }
 .settings-tabs svg { flex: none; }
 .settings-tabs button:hover:enabled { background: var(--hover); color: var(--text); }
 .settings-tabs button[aria-selected="true"] {
-  border-color: var(--panel-edge);
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--panel-edge));
   color: var(--accent-text);
-  background: var(--surface);
-  box-shadow: inset 0 1px 0 var(--rim), 0 1px 3px var(--inset-edge);
+  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  box-shadow: var(--glass-rim);
   font-weight: 650;
+}
+.settings-tabs[data-pill-ready="true"] button[aria-selected="true"],
+.settings-tabs[data-pill-ready="true"] button[aria-selected="true"]:hover:enabled {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
 }
 .settings-tabs button[aria-selected="true"] svg { color: var(--accent-text); }
 .settings-tabs button:focus-visible { outline-offset: -2px; }
@@ -50,7 +61,7 @@
   min-height: 0;
   min-width: 0;
   overflow: auto;
-  padding: 22px var(--settings-inset);
+  padding: 22px max(var(--settings-inset), calc((100% - var(--content-max)) / 2));
 }
 .settings-panel[hidden] { display: none; }
 .settings-panel:focus-visible { outline-offset: -3px; }
@@ -59,10 +70,10 @@
 .settings-panel .section-toolbar h3 { margin: 0; }
 .settings-panel .hardware-settings { margin: 0; }
 .settings-panel .settings-table, .settings-panel .advanced {
-  border: 1px solid var(--border);
+  border: 1px solid var(--panel-edge);
   border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow: none;
+  box-shadow: var(--glass-rim);
 }
 .settings-panel .setting-row { padding: 12px 16px; }
 .settings-panel .setting-label > span { font-weight: 550; }
@@ -79,7 +90,7 @@
 .update-file { overflow-wrap: anywhere; color: var(--muted); }
 .update-progress { display: grid; gap: 6px; }
 .update-progress progress { width: 100%; accent-color: var(--accent); }
-@container (max-width: 50rem) {
+@container (max-width: 56rem) {
   .settings-tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 10px; }
   .settings-tabs button { min-height: 30px; padding-inline: 4px; }
   .settings-panel { padding-block: 16px; }
