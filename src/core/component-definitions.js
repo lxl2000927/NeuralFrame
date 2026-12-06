@@ -10,7 +10,7 @@ const DEFINITIONS = Object.freeze({
   encore: {name:'RTX Encore', files:['rtx-encore.dll'], optionalFiles:['THIRD-PARTY-NOTICES.md'], online:'encore', managedRoute:true},
   'dlss-sr': {name:'DLSS 超分辨率', files:['nvngx_dlss.dll'], online:'rhi-sr'},
   'dlss-fg': {name:'DLSS 帧生成运行库', files:['nvngx_dlssg.dll'], online:'rhi-fg'},
-  'streamline': {name:'Streamline 配套运行库',files:[],managedRoute:true},
+  'streamline': {name:'Streamline 配套运行库',files:[],managedRoute:true,online:'rhi-streamline'},
   'dlss-rr': {name:'DLSS 光线重建',files:['nvngx_dlssd.dll'],managedRoute:true,online:'rhi-rr'},
   'dlss-nr': {name:'DLSS 神经渲染模型', files:['nvngx_dlssnr.dll'], online:'rhi-nr', additionalOnline:['smartergamers-nr']},
   'renodx-nr': {name:'RenoDX 神经渲染插件', files:['renodx-dlss5.addon64'], online:'renodx'},
@@ -22,7 +22,7 @@ const DEFINITIONS = Object.freeze({
   preloader: {name:'32 位老游戏预加载器', files:['winmm.dll'], internal:true},
   localization: {name:'中文面板适配层', files:['dlss5-zh-cn.addon32','dlss5-zh-cn.addon64'], pinned:true, internal:true},
   overlay: {name:'F8 紧凑叠加层', files:['dlss5-lab-overlay.addon64'], pinned:true, internal:true},
-  optiscaler: {name:'OptiScaler', files:[], online:'optiscaler', managedRoute:true}
+  optiscaler: {name:'OptiScaler', files:[], online:'optiscaler', additionalOnline:['optiscaler-presr'], managedRoute:true}
 });
 const PROVIDERS = Object.freeze({
   mfg:{repo:'mavismmg/MFGAdaUnlock-RenoDx',asset:/^renodx-mfgunlock\.addon64$/i},
@@ -35,9 +35,11 @@ const PROVIDERS = Object.freeze({
   'rhi-sr':{repo:'RankFTW/rhi-repo',asset:/^nvngx_dlss_[\w.-]+\.zip$/i},
   'rhi-fg':{repo:'RankFTW/rhi-repo',asset:/^nvngx_dlssg_[\w.-]+\.zip$/i},
   'rhi-rr':{repo:'RankFTW/rhi-repo',asset:/^nvngx_dlssd_(\d+(?:\.\d+){1,3})\.zip$/i},
+  'rhi-streamline':{repo:'RankFTW/rhi-repo',asset:/^streamline_(\d+(?:\.\d+){2,3}(?:-v\d+)?)\.zip$/i,keepArchive:true},
   reshade:{repo:'crosire/reshade',versionTag:/^v(\d+\.\d+\.\d+)$/},
   feeder:{repo:'jlrouzies-fr/DLSS5-Feeder',asset:/^DLSS5-Feeder-[\w.-]+\.zip$/i},
   optiscaler:{repo:'Dagherbou/OptiScaler_DLSSNR',asset:/^OptiScaler.*\.zip$/i, includePrerelease:true},
+  'optiscaler-presr':{repo:'pandaligx/RTX-FG-Manager',releaseTag:'payloads',asset:/^optiscaler-nr-(\d+\.\d+\.\d+)-base-[a-f\d]+\.zip$/i,keepArchive:true},
   anr:{repo:'apex-compute/ANR',asset:/^anr-fg-V\.B\d+-full\.zip$/i, keepArchive:true},
   'anr-addon':{repo:'apex-compute/ANR',asset:/^anr-fg-V\.B\d+-addon\.zip$/i, keepArchive:true},
   'intel-xefg':{repo:'intel/xess',asset:/^XeSS_SDK[_-](?:[2-9]|[1-9]\d+)\.\d+\.\d+\.zip$/i},
@@ -95,6 +97,11 @@ function builtins(payload, overlayDir) {
   if(fs.existsSync(encoreNotice))encoreFiles['THIRD-PARTY-NOTICES.md']=encoreNotice;
   add('encore',engineVersion('encore',encoreFile),encoreFiles);
   for(const [folder,label] of [['streamline','310.9.1'],['enhanced/streamline-2.14.16','310.9.16']])for(const [id,name] of [['dlss-sr','nvngx_dlss.dll'],['dlss-fg','nvngx_dlssg.dll']])add(id,label,{[name]:path.join(payload,folder,name)});
+  for (const pack of require('./runtime-catalog.json').packs.filter(p=>p.id==='rr-baseline' || p.id==='rr-modern' || p.id==='xemfg-intel')) {
+    const names=DEFINITIONS[pack.component].files;
+    const members=pack.files.filter(f=>names.includes(path.basename(f.path)));
+    add(pack.component,pack.version,Object.fromEntries(members.map(f=>[path.basename(f.path),path.join(payload,f.path)])));
+  }
   add('dlss-nr','310.8.SF-v2',{'nvngx_dlssnr.dll':path.join(payload,'streamline/nvngx_dlssnr.dll')});
   add('renodx-nr','8.5.0-rc10',{'renodx-dlss5.addon64':path.join(payload,'renodx-dlss5.addon64')});
   add('renodx-multipass','SF 26.1003.2350',{'renodx-dlss.addon64':path.join(payload,'feeder/host64/renodx-dlss.addon64')});

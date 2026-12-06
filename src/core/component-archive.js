@@ -79,4 +79,4 @@ async function mapFiles(root, component) {
   return result;
 }
 
-module.exports = { unpack, mapFiles };
+module.exports = { unpack, mapFiles, filesIn };

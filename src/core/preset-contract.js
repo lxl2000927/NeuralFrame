@@ -103,12 +103,25 @@ function settings(route,value, imported = false) {
   } else if (route==='encore') {
     if (source.encore !== undefined) result.encore=fields('encore',source.encore,encoreFields,!!source.components?.['dlss-nr']);
     if (source.encorePackageId !== undefined) result.encorePackageId=checked('encorePackageId',source.encorePackageId,packageId);
-  } else if (source.graphics !== undefined && !['optifg','xemfg-optiscaler'].includes(route)) {
+  } else if (source.graphics !== undefined && route==='xemfg-optiscaler') {
+    const graphics=fields('graphics',source.graphics,{mfgPackageId:packageId});
+    if (Object.keys(graphics).length) result.graphics=graphics;
+  } else if (source.graphics !== undefined && route!=='optifg') {
     const graphicsFields = {multiplier:number(route==='sm86-delta' ? 1 : 2,6,true)};
     if (route.startsWith('anr')) graphicsFields.sceneCut=bool;
     if (route==='anr') graphicsFields.neural=bool;
-    if (route==='xemfg') graphicsFields.xeMode=oneOf('auto','compatibility');
+    if (route==='xemfg') Object.assign(graphicsFields,{xeMode:oneOf('auto','compatibility'),mfgPackageId:packageId,intelPackageId:packageId});
     if (route.startsWith('sm86')) {
+      // A portable preset may refer to a build that has not been downloaded
+      // on this machine. The installer resolves the exact digest at preview.
+      const build=source.graphics?.buildId ?? route;
+      const bundled=require('./runtime-catalog.json').packs.some(p=>p.id===build && p.component===route);
+      if (!bundled && !(typeof build==='string' && build.startsWith(route+'-patch-') &&
+          /^[a-f0-9]{64}$/.test(build.slice((route+'-patch-').length)))) fail('所选 sm86 版本与当前路线不匹配。');
+      graphicsFields.buildId=oneOf(build);
+      graphicsFields.srMode=oneOf(...require('../shared/sm86-modes').srModes(route,build));
+      if (build!==route) Object.assign(graphicsFields,{dlssQuality:oneOf('Quality','Performance'),
+        xessQuality:oneOf('Quality','Performance'),rrMode:oneOf('Off','Mixed','Performance')});
       graphicsFields.engine=oneOf('DLSS','XeSS');
       graphicsFields.nativeRuntimes=value=>Array.isArray(value) && new Set(value).size===value.length &&
         value.every(oneOf('sr','rr','fg','streamline'));

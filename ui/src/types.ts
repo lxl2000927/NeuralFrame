@@ -119,10 +119,11 @@ export type MfgAdvanced = {
 export type NativeRuntimeKind = "sr" | "rr" | "fg" | "streamline";
 export type GraphicsRouteSettings = {
   neural?:boolean; multiplier?:number; sceneCut?:boolean; engine?:"DLSS"|"XeSS";
-  xeMode?:"auto"|"compatibility"; upgradeHost?:boolean; nativeRuntimes?:NativeRuntimeKind[];
+  buildId?:string; mfgPackageId?:string; srMode?:string; dlssQuality?:"Quality"|"Performance"; xessQuality?:"Quality"|"Performance"; rrMode?:"Off"|"Mixed"|"Performance";
+  xeMode?:"auto"|"compatibility"; intelPackageId?:string; upgradeHost?:boolean; nativeRuntimes?:NativeRuntimeKind[];
 };
 export type GraphicsRouteStatus = Omit<GraphicsRouteSettings,"multiplier"|"engine"> & {
-  route:string; exePath:string; filesPresent:boolean; error?:string; providerVersion?:string; driverDefault?:boolean;
+  route:string; exePath:string; filesPresent:boolean; error?:string; providerVersion?:string; intelVersion?:string; driverDefault?:boolean;
   multiplier?:number|null; enabled?:boolean|null; dynamic?:boolean|null; engine?:"DLSS"|"XeSS"|"FSR FG";
 };
 export type Status = {
@@ -363,6 +364,10 @@ export type ResetGame = {dir:string; name:string; files?:number; restored?:boole
 export type ResetProgress = {dir:string; index:number; total:number};
 export type ResetResult = Result & {games?:ResetGame[]; removedPackages?:number; removedBytes?:number};
 export type Result = {
+  componentName?:string;
+  componentVersion?:string;
+  package?:{component:string;version:string};
+  compatibility?:ComponentCompatibility;
   ok: boolean;
   message?: string;
   code?: string;
@@ -423,11 +428,15 @@ export type Progress = {
   id?: string;
 };
 export type ComponentCompatibility = {
+  gameSelectable?: boolean;
+  nativeOnly?: boolean;
+  releaseVersions?: string[];
+  patchCheck?: boolean;
   assessment?: "supported" | "verify" | "unsupported" | "route" | "route-version" | "internal";
   kind?: "selectable" | "route" | "pending" | "internal";
   ready: boolean; label: string; reason: string;
 };
-export type ModelRequirements = {architectures: string[]; source: "fingerprint" | "catalog"};
+export type ModelRequirements = {architectures: string[]; source: "fingerprint" | "catalog" | "binary"};
 export type ComponentSource = {name: string; url?: string; kind?: "project" | "release"};
 export type Library = {
   ok: boolean;
@@ -505,6 +514,7 @@ export type Updates = {
     provider?: string;
     downloadId?: string;
     cachedPackageId?: string;
+    requiresArchiveDownload?: boolean;
     pairedPackId?: string;
     catalogModelId?: string;
     downloadable: boolean;

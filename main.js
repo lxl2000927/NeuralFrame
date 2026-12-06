@@ -695,6 +695,7 @@ app.whenReady().then(async () => {
   // this point: without the guard it would create a window and take over the
   // overlay endpoint on its way out.
   if (!singleInstance || devHandoff) return;
+  require('./src/core/component-patches').useProfile(app.getPath('userData'));
   // Registered here rather than at load: main.js is exercised in a plain vm
   // context by the tests, where src modules are stubbed and cannot be called.
   require('./src/overlay-ipc')({ app, ipcMain, dialog, shell, window: () => win, bridge: () => overlayBridge, language: desktopLanguage, exclusiveMutation });
@@ -1572,13 +1573,11 @@ ipcMain.handle('acknowledge-driver', (_event, names) => {
 // Which OptiScaler build a game uses, and the ones it may choose between. Only
 // names from the pinned list are accepted - the folder is still hash-verified
 // and still puts back anything swapped into it by hand (#191).
-ipcMain.handle('optiscaler-builds', (_event, dir) => ({
-  // The version is the identity; the label is what a person reads. Two of these
-  // are one project's versions and one is another fork entirely, so a bare
-  // number would read as "older" when it is neither older nor newer.
-  builds: optiscaler.RELEASES.map((r) => ({ version: r.version, label: r.label || r.version })),
-  current: dir && readGamePreference(loadState().optiscalerVersion, dir) || optiscaler.RELEASE.version
-}));
+ipcMain.handle('optiscaler-builds', (_event, dir) => {
+  const current = dir && readGamePreference(loadState().optiscalerVersion,dir) || optiscaler.RELEASE.version;
+  const installed = dir && backends.readManifest(dir)?.optiscaler?.version;
+  return {current,builds:optiscaler.availableBuilds(app.getPath('userData'),current,installed)};
+});
 
 ipcMain.handle('set-optiscaler-build', (_event, dir, version) => {
   if (typeof dir !== 'string' || !dir) return null;
@@ -2934,7 +2933,7 @@ async function prepareComponents(request, dependencies, source) {
         fetcher:(...args) => require('electron').net.fetch(...args)};
       if (dependency === 'dgvoodoo') await ensureDgVoodoo(dir, signal, options);
       else if (dependency === 'lumenite') await ensureLumenite(dir, signal, options);
-      else if (typeof dependency === 'string' && optiscaler.RELEASES.some(r => dependency === 'optiscaler:' + r.version))
+      else if (typeof dependency === 'string' && optiscaler.releases(dir).some(r => dependency === 'optiscaler:' + r.version))
         await optiscaler.ensureOptiScaler(dir, dependency.slice(11), signal, options);
       else throw new Error('未知的缓存组件');
     }

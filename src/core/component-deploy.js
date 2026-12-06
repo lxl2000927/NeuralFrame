@@ -118,28 +118,31 @@ function claimGraphicsModel(dir, config) {
 }
 // Classic MFG consumes these overrides at its checked destinations. A second
 // generic pass would rewrite a newer provider or one just restored by Off.
-function claimClassicMfgFiles(dir) {
+function claimClassicMfgFiles(dir,mode) {
   const owner = context.getStore();
   if (!owner || !same(owner.dir, dir)) return;
+  if (mode && mode!=='off' && owner.packages.some(p=>p.component==='dlss-fg' && p.nativeOnly))
+    throw fail('此 DLSS-G 版本仅适用于游戏原生帧生成，请先在组件与版本中清除该覆盖。');
   owner.remaining = {...owner.remaining};
   for (const component of ['dlss-fg','mfg-renodx','mfg-universal']) delete owner.remaining[component];
 }
 async function prepare(lib,selection){
   const packages=[];
   for(const [component,id] of Object.entries(selection||{})){
-    const p=lib.package(id);if(p.component!==component||!lib.compatibility(p).ready)throw fail('所选组件尚未适配');
+    const p=lib.package(id), compatibility=lib.compatibility(p);
+    if(p.component!==component||!compatibility.ready)throw fail('所选组件尚未适配');
     await lib.verify(p);
     for (const file of p.files) {
       if (/\.(dll|asi|addon32|addon64)$/i.test(file.rel) &&
           !pe.getBitness(safe(lib.directory(p),file.rel),{dllOnly:true})) throw fail('不是有效的游戏 DLL 或插件：'+file.rel);
     }
-    if(component==='dlss-fg'&&!/^310\.9\.(0|1|16)\.0$/.test(p.files[0].version||''))throw fail('当前 MFG 适配层不支持这个帧生成运行库');
+    if(component==='dlss-fg'&&!compatibility.nativeOnly&&!/^310\.9\.(0|1|16)\.0$/.test(p.files[0].version||''))throw fail('当前 MFG 适配层不支持这个帧生成运行库');
     if(component==='dlss-nr'){
       const models=require('./neural-models'),info=models.inspectNeuralModelBinary(safe(lib.directory(p),p.files[0].rel));
       const rows=await require('./install-guards').gpuInfo();
       if(!rows?.some(g=>models.evaluateModelGpuCompatibility(info,g.name,null).compatible))throw fail('神经模型与当前 GPU 架构不匹配，或无法读取显卡信息');
     }
-    packages.push(p);
+    packages.push(compatibility.nativeOnly ? {...p,nativeOnly:true} : p);
   }
   return packages;
 }
@@ -147,7 +150,7 @@ function match(p,filename){const name=path.basename(filename).toLowerCase();retu
 // Only the install call that owns this async context sees the selected versions.
 // Configuration writes and the localized/F8 adapters keep their existing sources.
 function resolveSource(gameDir,src,dest){const c=context.getStore();if(!c||!same(c.dir,gameDir)||/[_]DLSS5_Backup[\\/]/i.test(dest))return src;
-  for(const p of c.packages){const f=match(p,dest);if(f&&pe.getBitness(src,{dllOnly:true})===f.bitness)return safe(c.lib.directory(p),f.rel);}return src;
+  for(const p of c.packages){if(p.nativeOnly)continue;const f=match(p,dest);if(f&&pe.getBitness(src,{dllOnly:true})===f.bitness)return safe(c.lib.directory(p),f.rel);}return src;
 }
 async function managed(lib,dir,selection,work){
   const owner = {lib, dir, packages:await prepare(lib,selection), selected:selection || {}, remaining:selection};
@@ -163,6 +166,24 @@ async function managed(lib,dir,selection,work){
 function routeFileHashes(manifest) {
   return new Map(Object.entries({...manifest?.encore?.files,...manifest?.encore?.reusedFiles,...manifest?.optiscaler?.fixedFiles, ...manifest?.graphicsRoute?.files, ...manifest?.performanceMonitor?.files})
     .map(([rel, sha256]) => [path.normalize(rel).toLowerCase(), sha256]));
+}
+function nativeRuntimeTargets(scan,manifest) {
+  const files=new Set();
+  if (scan.chosen?.bitness!==64 || scan.chosen.hasOptiScalerConfig || (manifest?.route && manifest.route!=='native') ||
+      manifest?.mfg?.backend || manifest?.mfg?.mode && manifest.mfg.mode!=='off' ||
+      manifest?.neuralRendering?.mode && manifest.neuralRendering.mode!=='off') return files;
+  const bin=path.dirname(scan.chosen.path);
+  if (['renodx-mfgunlock.addon64','renodx-dlss5.addon64','renodx-dlss.addon64','dlss5-feed.cfg',
+    'MFGUnlocker.asi','OptiScaler/plugins/MFGUnlocker.asi','RTXMFG-Universal.json','rtx-encore.jsonc','dlssg_sm86.ini'].some(name=>fs.existsSync(path.join(bin,name)))) return files;
+  for (const item of scan.dlssFiles || []) {
+    const feature=pe.nvidiaFeatureForName(item.name);
+    if (!['fg','rr','sr'].includes(feature) || item.featureMismatch || item.bitness!==64 ||
+        (item.xeMfgNgxDx12!==feature && item.xeMfgNgxVk!==feature) ||
+        /(?:^|[\\/])(?:OptiScaler|host64|dlssg_sm86|RTXMFG-XeSS|_DLSS5_Backup)(?:[\\/]|$)/i.test(item.rel) ||
+        !pe.versionMentions(item.path,'NVIDIA')) continue;
+    files.add(path.resolve(item.path).toLowerCase());
+  }
+  return files;
 }
 function candidateFiles(dir, scan, manifest, acceptsName) {
   const files=new Set((scan.dlssFiles||[]).map(f=>f.path));
@@ -187,6 +208,7 @@ async function targets(dir,packages){
   const files = candidateFiles(dir, scan, manifest, name => packages.some(p => match(p, name)));
   const wuwa = require('./wuthering-waves'), isProtected = wuwa.protectedComponentFiles(wuwa.gameRoot(dir, scan.chosen.path));
   const rows=[], pinnedPackages=new Set(), protectedPackages=new Set(), mismatchedPackages=new Set(), pins=routeFileHashes(manifest);
+  const native=packages.some(p=>p.nativeOnly) && nativeRuntimeTargets(scan,manifest);
   for (const file of files) {
     if (!fs.existsSync(file) || !fs.statSync(file).isFile()) continue;
     for (const p of packages) {
@@ -195,6 +217,7 @@ async function targets(dir,packages){
       if (isProtected(file)) protectedPackages.add(p.id);
       else if (pins.has(path.relative(dir,file).toLowerCase())) pinnedPackages.add(p.id);
       else if (hasFeatureMismatch(file)) mismatchedPackages.add(p.id);
+      else if (p.nativeOnly && !native.has(path.resolve(file).toLowerCase())) pinnedPackages.add(p.id);
       else rows.push({file,p,f});
     }
   }
@@ -369,4 +392,4 @@ async function rollback(lib,dir,snapshotId){
   try { await fs.promises.rmdir(journal.safePath(dir, folder)); } catch { /* An unused directory can remain. */ }
   return result;
 }
-module.exports={digest,prepare,resolveSource,resolveManagedSelection,claimGraphicsModel,claimClassicMfgFiles,managed,applySelection,rollback,candidateFiles,routeFileHashes,hasFeatureMismatch};
+module.exports={digest,prepare,resolveSource,resolveManagedSelection,claimGraphicsModel,claimClassicMfgFiles,managed,applySelection,rollback,candidateFiles,routeFileHashes,nativeRuntimeTargets,hasFeatureMismatch};

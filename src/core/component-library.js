@@ -52,7 +52,7 @@ function runtimeCaches(userData) {
   const {DGVOODOO, LUMENITE} = require('./runtime-components');
   const specs = [
     ['dgVoodoo2', DGVOODOO.version], ['LumeniteFX', LUMENITE.commit.slice(0,8)],
-    ...require('./optiscaler').RELEASES.map(release => ['OptiScaler', release.version]),
+    ...require('./optiscaler').releases(userData).map(release => ['OptiScaler', release.version]),
   ];
   const rows = [];
   for (const [name, version] of specs) {
@@ -95,6 +95,8 @@ function installedPackageReferences(manifest) {
     refs.push({component:'mfg-universal',id:loader.packageId || manifest.mfg?.packageId || manifest.mfgPackageId,sha:loader.sha256 || manifest.mfg?.sha256});
   }
   if (manifest.neuralRendering?.sha256) refs.push({component:'dlss-nr',sha:manifest.neuralRendering.sha256});
+  if (manifest.graphicsRoute?.mfgPackageId) refs.push({component:'mfg-universal',id:manifest.graphicsRoute.mfgPackageId});
+  if (manifest.graphicsRoute?.intelPackageId) refs.push({component:'xemfg-intel',id:manifest.graphicsRoute.intelPackageId});
   return refs;
 }
 class ComponentLibrary {
@@ -131,6 +133,15 @@ class ComponentLibrary {
       seed[key] = { stamp, id: installed.id, localStamp: this.cacheStamp(installed) };
     }
     await this.importLegacyModels(seed);
+    for (const pkg of this.catalog().packages) {
+      if (pkg.component!=='dlss-nr' || modelRequirements(pkg)) continue;
+      const file=pkg.files.find(f=>f.rel==='nvngx_dlssnr.dll');
+      if (!file) continue;
+      const source=safe(this.directory(pkg),file.rel);
+      const info=require('./neural-models').inspectNeuralModelBinary(source);
+      if (info.valid && info.sha256===file.sha256)
+        await this.importPackage({...pkg,files:{[file.rel]:source}});
+    }
     if (JSON.stringify(seed) !== previousContents) await journal.atomicJson(marker, seed);
     this.initialized=true;
   })();try{await this.ready;}finally{this.ready=null;}}
@@ -180,7 +191,7 @@ class ComponentLibrary {
     } catch { return null; }
   }
   async verify(p){for(const f of p.files){const file=safe(this.directory(p),f.rel);if(!fs.existsSync(file)||await digest(file)!==f.sha256)throw fail('组件文件已变化或缺失，请重新下载：'+f.rel);}return p;}
-  compatibility(p){return componentCompatibility(p);}
+  compatibility(p,snapshot){return componentCompatibility(p,this.userData,snapshot);}
   importPackage(spec, signal){
     // First-use seeding can overlap a manual import already in flight. Each
     // publication reads and replaces the catalog, so keep these writes ordered.
@@ -192,7 +203,9 @@ class ComponentLibrary {
     signal?.throwIfAborted();
     const def=DEFINITIONS[spec.component];if(!def)throw fail('未知组件');
     if(!spec.files||!Object.keys(spec.files).length||Object.keys(spec.files).length>200)throw fail('无效的组件清单');
-    const expected=requiredPackageFiles(spec.component,Object.keys(spec.files));
+    const names=Object.keys(spec.files);
+    const archiveOnly=spec.patchArchive && names.length===1 && /\.zip$/i.test(names[0]) && /^[a-f0-9]{64}$/.test(spec.archiveSha256);
+    const expected=archiveOnly ? [] : requiredPackageFiles(spec.component,names);
     if(expected.length&&expected.some(n=>!spec.files[n]))throw fail('组件包不完整，缺少配套文件');
     if(expected.length&&Object.keys(spec.files).some(n=>!expected.includes(n)&&!def.optionalFiles?.includes(n)))throw fail('组件包含未声明文件');
     const entries=[];
@@ -202,23 +215,26 @@ class ComponentLibrary {
       if(binary&&!bits)throw fail('不是有效的 Windows 二进制：'+rel);
       if(binary&&/32|winmm/i.test(rel)&&bits!==32)throw fail('需要 32 位组件：'+rel);
       if(binary&&!/32|winmm/i.test(rel)&&bits!==64)throw fail('需要 64 位组件：'+rel);
-      let sha256;
-      if (spec.component === 'dlss-nr' || spec.component === 'dlss-fg') {
+      let sha256,architectures;
+      if (binary && (spec.component === 'dlss-nr' || spec.component === 'dlss-fg')) {
         const isModel = spec.component === 'dlss-nr';
         const info = isModel ? require('./neural-models').inspectNeuralModelBinary(file, {fresh:true}) : require('./mfg-manager').inspectDlssgBinary(file);
         if (!info.valid) throw fail(isModel ? '不是有效的神经渲染模型' : '不是有效的 NVIDIA 帧生成运行库');
         sha256 = info.sha256;
+        if (isModel) architectures=info.architectures;
       }
-      if (spec.component === 'dlss-sr' || spec.component === 'dlss-rr') {
+      if (binary && (spec.component === 'dlss-sr' || spec.component === 'dlss-rr')) {
         const feature = spec.component === 'dlss-sr' ? 'sr' : 'rr';
         const product = feature === 'sr' ? 'DLSS Super Resolution' : 'DLSS Ray Reconstruction';
         const identified = pe.matchesNvidiaFeature(file, feature) && (pe.versionMentions(file, product) ||
           require('./neural-models').identifyNgxBuffer(await fs.promises.readFile(file)).kind === 'dlss_' + feature);
         if (!identified) throw fail(feature === 'sr' ? '不是有效的 DLSS 超分运行库' : '不是有效的 DLSS 光线重建运行库');
       }
-      entries.push({rel,sha256:sha256 || await digest(file),size:st.size,version:binary?pe.getFileVersion(file):null,bitness:bits||null});
+      entries.push({rel,sha256:sha256 || await digest(file),size:st.size,version:binary?pe.getFileVersion(file):null,bitness:bits||null,...(architectures && {architectures})});
     }
-    const describeEngine=spec.component==='encore' ? files=>require('./engine-packages').describe('encore',{files}) : null;
+    if (entries.length===1 && /\.zip$/i.test(entries[0].rel) && spec.archiveSha256 && entries[0].sha256!==spec.archiveSha256)
+      throw fail('组件压缩包校验失败');
+    const describeEngine=spec.component==='encore' ? files=>require('./engine-packages').describe('encore',{files},this.userData) : null;
     const assessed=describeEngine?.(entries);
     if (assessed?.noticeMismatch) throw Object.assign(fail(assessed.reason),{noticeMismatch:true});
     // Adding the upstream notice to an existing engine does not create a
@@ -230,6 +246,8 @@ class ComponentLibrary {
       ? { ...existing, trustedAdapter: true, version: String(spec.version || existing.version).slice(0,100), source: String(spec.source || '已适配组件缓存').slice(0,200) }
       : null;
     if(existing){
+      if (entries[0]?.architectures && !existing.files[0].architectures)
+        updated={...(updated || existing),files:entries};
       if (spec.archiveSha256 && spec.archiveSha256 !== existing.archiveSha256 &&
           !existing.releaseArchives?.some(a => a.sha256 === spec.archiveSha256)) {
         const archive = {sha256:spec.archiveSha256, releaseUrl:spec.releaseUrl || null};
@@ -475,7 +493,8 @@ class ComponentLibrary {
     return {ok:true, removedPackages:removed.length, removedBytes:removed.reduce((sum,row)=>sum+row.size,0)+(includeTemporary?before.partialBytes:0),
       warning, cache:this.cacheInfo(extraGameDirectories)};
   }
-  async list(dir){await this.init();const packages=this.catalog().packages.map(p=>({...p,compatibility:this.compatibility(p),engine:['encore','mfg-universal'].includes(p.component)?require('./engine-packages').describe(p.component,p):undefined,modelRequirements:modelRequirements(p),present:p.files.every(f=>{
+  async list(dir){await this.init();const checks=require('./component-patches').index(this.userData);
+    const packages=this.catalog().packages.map(p=>({...p,compatibility:this.compatibility(p,checks),engine:['encore','mfg-universal'].includes(p.component)?require('./engine-packages').describe(p.component,p,this.userData,checks):undefined,modelRequirements:modelRequirements(p),present:p.files.every(f=>{
     try {
       const stat = fs.statSync(safe(this.directory(p),f.rel));
       return stat.isFile() && (f.size == null || stat.size === f.size);

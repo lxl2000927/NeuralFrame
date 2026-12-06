@@ -5,6 +5,10 @@
 // default branch or all releases of a component.
 const CHECKED_AT = '2026-11-14';
 const SOURCES = {
+  universal173: {label:'MFG Unlocker 1.7.3',url:'https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.3'},
+  encore252: {label:'RTX Encore 2.5.2',url:'https://github.com/SilyNoMeta/rtx-encore/releases/tag/v2.5.2'},
+  sm86043: {label:'Dlssg_for_sm86 0.4.3',url:'https://github.com/sdli1995/dlssg_for_sm86/releases/tag/0.4.3'},
+  managerCatalog: {label:'RTX-FG-Manager · 4.3.49',url:'https://github.com/pandaligx/RTX-FG-Manager/blob/fd3329cca62f452bddedc7a7a9572f47a9db7549/cloud/bundles/catalog.json'},
   renodx190: { label: 'RenoDX MFG 1.9.0 版本说明', url: 'https://github.com/mavismmg/MFGAdaUnlock-RenoDx/blob/1.9.0/docs/releases/1.9.0.md' },
   renodx155: { label: 'RenoDX MFG 1.5.5 版本说明', url: 'https://github.com/mavismmg/MFGAdaUnlock-RenoDx/blob/1.5.5/docs/releases/1.5.5.md' },
   universal171: { label: 'MFG Unlocker 1.7.1 项目说明', url: 'https://github.com/dashdogy/MFG-Unlocker/blob/v1.7.1/README.md' },
@@ -78,6 +82,16 @@ add('mfg-universal', ['1.7.0'], '已整理项目支持说明',
     record('DLSS 5 神经渲染', '模型不包含在组件中', '通过 SR / DLAA / RR 路径接入；项目不提供或自动下载模型，需另备匹配显卡的模型文件。'),
   ], ['universal170']);
 
+add('mfg-universal',['1.7.3'],'已整理版本说明与验证范围',
+  '作者修复了独立 XeMFG 在部分 DLSS 帧生成游戏中固定输出 2× 的问题。',[],['universal173'],'2026-12-05');
+add('encore',['2.5.2'],'已整理版本说明与验证范围',
+  '作者修复了《无人深空》搭配 ReShade 6.8 时的 Vulkan 神经渲染问题，发布时仍待游戏内验证。',[],['encore252'],'2026-12-05');
+add('sm86',['0.4.3'],'已整理版本说明与验证范围',
+  '新增超分模式、帧生成质量和光线重建选项。作者原版与 RTXManager 完整包使用不同的入口文件。',[],['sm86043','managerCatalog'],'2026-12-05');
+add('sm86-delta',['0.4.3+rtxfg.1'],'已整理版本说明与验证范围',
+  'RTXManager 为《三角洲行动》和 Steam 版《迈尔斯》提供的 0.4.3 R1 专用包。',[],['managerCatalog'],'2026-12-05');
+add('optiscaler',['0.10.0'],'已整理版本说明与验证范围',
+  '中文 NR / Pre-SR / MFG 构建搭配私有 Streamline 2.14.16，模型可在游戏页另选。',[],['managerCatalog'],'2026-12-05');
 add('encore', ['2.5.1'], '已整理版本说明与验证范围',
   '修复 DX12 游戏同时使用 ReShade 附加组件和 DLSS 超分时的启动崩溃。', [], ['encore251'], '2026-11-29');
 add('encore', ['2.5.0'], '已整理版本说明与验证范围',

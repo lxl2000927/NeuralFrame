@@ -27,7 +27,15 @@ function parseNumericVersion(version) {
   return m ? m[1] : String(version || '');
 }
 
-function comparePackagesDesc(a, b) {
+function comparePackagesDesc(a, b, targets) {
+  const fileVersion = pkg => pkg.files.find(file => targets.has(file.rel.toLowerCase() + '/' + file.bitness) &&
+    /^\d+\.\d+\.\d+(?:\.\d+)?$/.test(file.version))?.version;
+  const left = fileVersion(a), right = fileVersion(b);
+  if (!!left !== !!right) return left ? -1 : 1;
+  if (left && right) {
+    const binaryOrder = require('./apply').compareVersions(right,left);
+    if (binaryOrder) return binaryOrder;
+  }
   const byVersion = parseNumericVersion(b.version).localeCompare(parseNumericVersion(a.version), undefined, { numeric: true });
   if (byVersion !== 0) return byVersion;
   return String(b.at || '').localeCompare(String(a.at || ''));
@@ -42,8 +50,10 @@ function recommendedSelectionForGame(library, dir, availablePackages, rows, save
   const selection = {};
   const targetFiles = new Set(rows.filter(row => row.present && row.selectionTarget)
     .map(row => row.name.toLowerCase() + '/' + row.bitness));
+  const nativeFiles = new Set(rows.filter(row=>row.present && row.selectionTarget && row.nativeRuntimeTarget)
+    .map(row=>row.name.toLowerCase()+'/'+row.bitness));
   const applicable = availablePackages.filter(pkg => pkg.present && pkg.compatibility?.ready &&
-    pkg.files?.some(file => targetFiles.has(file.rel.toLowerCase() + '/' + file.bitness)));
+    pkg.files?.some(file => (pkg.compatibility.nativeOnly ? nativeFiles : targetFiles).has(file.rel.toLowerCase() + '/' + file.bitness)));
 
   for (const component of SAFE_AUTO_COMPONENTS) {
     if (saved[component]) {
@@ -52,8 +62,8 @@ function recommendedSelectionForGame(library, dir, availablePackages, rows, save
     }
     const candidates = applicable
       .filter(pkg => pkg.component === component)
-      .filter(pkg => component !== 'dlss-fg' || /^310\.9\.(0|1|16)\.0$/.test(pkg.files?.[0]?.version || ''))
-      .sort(comparePackagesDesc);
+      .filter(pkg => component !== 'dlss-fg' || pkg.compatibility.nativeOnly || /^310\.9\.(0|1|16)\.0$/.test(pkg.files?.[0]?.version || ''))
+      .sort((a,b)=>comparePackagesDesc(a,b,targetFiles));
     if (candidates[0]) selection[component] = candidates[0].id;
   }
 

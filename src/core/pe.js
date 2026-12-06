@@ -159,6 +159,80 @@ function getImports(file) {
   }
 }
 
+// Public loader interface, independent of link addresses and binary timestamps.
+// Include unnamed exports, their ordinals and forwarding targets.
+function interfaceDigest(file) {
+  let fd;
+  try {
+    fd = fs.openSync(file, 'r');
+    const h = readHeaders(fd);
+    if (!h?.dll || !h.is64 || h.machine !== 0x8664) return null;
+    const dir = h.dirs[0], size = fs.fstatSync(fd).size;
+    const table = (rva, bytes) => {
+      const offset = rvaToOffset(h,rva,bytes);
+      if (!rva || offset === null || offset + bytes > size) throw Error('PE table');
+      return readAt(fd,bytes,offset);
+    };
+    const string = rva => {
+      const offset = rvaToOffset(h,rva,1);
+      const value = offset !== null && readCString(fd,offset);
+      if (!value || value.length >= 256 || !/^[\x21-\x7e]+$/.test(value)) throw Error('PE name');
+      return value;
+    };
+    const header = table(dir.rva,40), base = header.readUInt32LE(16);
+    const count = header.readUInt32LE(20), named = header.readUInt32LE(24);
+    if (!count || count > 8192 || named > 8192) return null;
+    const addresses = table(header.readUInt32LE(28),count*4);
+    const entries = Array.from({length:count},(_,i)=>{
+      const rva = addresses.readUInt32LE(i*4);
+      if (!rva) return null;
+      table(rva,1);
+      return [base+i,rva >= dir.rva && rva < dir.rva + dir.size ? string(rva) : '',[]];
+    });
+    if (named) {
+      const names = table(header.readUInt32LE(32),named*4), ordinals = table(header.readUInt32LE(36),named*2);
+      for (let i=0;i<named;i++) entries[ordinals.readUInt16LE(i*2)][2].push(string(names.readUInt32LE(i*4)));
+    }
+    // Compare imported symbols as well as module names. A new function from
+    // the same companion DLL can require a newer runtime just as a new DLL can.
+    const imports=[];
+    for (const [index,stride] of [[1,20],[13,32]]) {
+      const directory=h.dirs[index];
+      if (!directory?.rva) continue;
+      if (directory.size<stride || directory.size>65536) return null;
+      const descriptors=table(directory.rva,directory.size);
+      let terminated=false;
+      for (let pos=0;pos+stride<=descriptors.length;pos+=stride) {
+        const descriptor=descriptors.subarray(pos,pos+stride);
+        if (descriptor.every(byte=>byte===0)) { terminated=true; break; }
+        const delay=index===13;
+        if (delay && descriptor.readUInt32LE(0)!==1) return null;
+        const module=string(descriptor.readUInt32LE(delay?4:12)).toLowerCase();
+        const thunk=descriptor.readUInt32LE(delay?16:0) || (!delay && descriptor.readUInt32LE(16));
+        if (!thunk) return null;
+        const symbols=[];
+        for (let i=0;;i++) {
+          if (i>=8192) return null;
+          const value=table(thunk+i*8,8).readBigUInt64LE(0);
+          if (!value) break;
+          if (value>>63n) symbols.push('#'+Number(value & 0xffffn));
+          else {
+            if (value>0xffffffffn) return null;
+            symbols.push(string(Number(value)+2));
+          }
+        }
+        if (!symbols.length) return null;
+        imports.push([index,module,symbols.sort()]);
+      }
+      if (!terminated) return null;
+    }
+    if (!imports.length) return null;
+    imports.sort((a,b)=>a[0]-b[0] || (a[1]<b[1]?-1:a[1]>b[1]?1:0));
+    return require('node:crypto').createHash('sha256').update(JSON.stringify([imports,entries])).digest('hex');
+  } catch { return null; }
+  finally { if (fd !== undefined) fs.closeSync(fd); }
+}
+
 // Returns the executable architecture without loading or executing it. The
 // optional-header magic is authoritative: PE32 is 32-bit and PE32+ is 64-bit.
 function getBitness(file, { dllOnly = false, exeOnly = false } = {}) {
@@ -356,4 +430,4 @@ function matchesUpscalerName(file, name) {
   return true;
 }
 
-module.exports = { getImports, hasExports, getBitness, getFileVersion, versionMentions, findMarkers, nvidiaFeatureForName, matchesNvidiaFeature, matchesUpscalerName };
+module.exports = { getImports, hasExports, interfaceDigest, getBitness, getFileVersion, versionMentions, findMarkers, nvidiaFeatureForName, matchesNvidiaFeature, matchesUpscalerName };

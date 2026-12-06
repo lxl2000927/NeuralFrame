@@ -87,6 +87,41 @@ test('preserving or choosing a local engine does not prepare the new recommendat
 test('status and missing-dependency inspection never create cache or fetch',async t=>{const f=fixture(t);let fetches=0;const r=new RuntimePayload(path.join(f.root,'profile'),{manifest:f.manifest,bundledRoot:f.src,fetcher:()=>{fetches++;throw Error('unexpected');}});r.list();await assert.rejects(r.require(['test']),e=>e.dependencies[0]==='runtime:test');assert.equal(fetches,0);assert.equal(fs.existsSync(r.root),false);});
 test('prepare is explicit, cache survives application restart and uses no network',async t=>{const f=fixture(t),options={manifest:f.manifest,bundledRoot:f.src,fetcher:()=>{throw Error('no network');}},r=new RuntimePayload(path.join(f.root,'profile'),options);await r.prepare(['test']);await r.require(['test']);fs.unlinkSync(path.join(f.src,f.p.files[0].path));const next=new RuntimePayload(r.userData,options);await next.prepare(['test']);await next.require(['test']);assert.equal(next.payloadDir,r.payloadDir);});
 test('hash verification detects same-sized corruption and repairs from immutable store',async t=>{const f=fixture(t),r=new RuntimePayload(path.join(f.root,'profile'),{manifest:f.manifest,bundledRoot:f.src});await r.prepare(['test']);const file=path.join(r.payloadDir,f.p.files[0].path);fs.unlinkSync(file);fs.writeFileSync(file,Buffer.alloc(f.bytes.length,1));await assert.rejects(r.require(['test']));await r.prepare(['test']);assert.deepEqual(fs.readFileSync(file),f.bytes);});
+test('a replacement runtime file cannot inherit the previous file hash proof at the same timestamp', async t=>{
+  const f=fixture(t), cache=new RuntimePayload(path.join(f.root,'profile'),{manifest:f.manifest,bundledRoot:f.src});
+  await cache.prepare(['test']);await cache.require(['test']);
+  const target=path.join(cache.payloadDir,f.p.files[0].path);
+  const before={plain:fs.statSync(target),bigint:fs.statSync(target,{bigint:true})};
+  const replacement=path.join(path.dirname(target),'replacement.dll');
+  fs.writeFileSync(replacement,Buffer.alloc(f.bytes.length,1));
+  fs.unlinkSync(target);fs.renameSync(replacement,target);
+  const lstat=fs.promises.lstat;
+  t.mock.method(fs.promises,'lstat',async (file,options)=>{
+    const stat=await lstat(file,options);
+    if (file===target) {
+      const original=options?.bigint ? before.bigint : before.plain;
+      for (const key of ['mtimeMs','ctimeMs','mtimeNs','ctimeNs']) stat[key]=original[key];
+    }
+    return stat;
+  });
+  await assert.rejects(cache.require(['test']));
+  await cache.prepare(['test']);assert.deepEqual(fs.readFileSync(target),f.bytes);
+});
+test('runtime cache repair tolerates a transient Windows file lock', {skip:process.platform!=='win32'}, async t=>{
+  const f=fixture(t), cache=new RuntimePayload(path.join(f.root,'profile'),{manifest:f.manifest,bundledRoot:f.src});
+  await cache.prepare(['test']);
+  const target=path.join(cache.payloadDir,f.p.files[0].path);
+  fs.unlinkSync(target);fs.writeFileSync(target,Buffer.alloc(f.bytes.length,1));
+  const rename=fs.promises.rename;
+  let busy=true;
+  t.mock.method(fs.promises,'rename',async (from,to)=>{
+    if (to===target && busy) {busy=false;throw Object.assign(Error('file in use'),{code:'EBUSY'});}
+    return rename(from,to);
+  });
+  await cache.prepare(['test']);
+  assert.equal(busy,false);
+  assert.deepEqual(fs.readFileSync(target),f.bytes);
+});
 test('legacy library is reused by hash with locally retained licenses',async t=>{const f=fixture(t),profile=path.join(f.root,'profile'),id=sha('old'),dir=path.join(profile,'component-library-v1/packages',id);fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,'plugin.dll'),f.bytes);fs.unlinkSync(path.join(f.src,f.p.files[0].path));fs.writeFileSync(path.join(profile,'component-library-v1/catalog.json'),JSON.stringify({packages:[{id,files:[{rel:'plugin.dll',sha256:sha(f.bytes)}]}]}));const r=new RuntimePayload(profile,{manifest:f.manifest,bundledRoot:f.src,fetcher:()=>{throw Error('must reuse');}});await r.prepare(['test']);await r.require(['test']);});
 test('a stale duplicate record cannot hide a verified local source and force another download', async t => {
   const f = fixture(t), profile = path.join(f.root,'profile'), id = sha('valid package');

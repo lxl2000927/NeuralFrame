@@ -9,6 +9,7 @@ const { digest, safe } = require('./component-library');
 const { allowedAsset, downloadWithSources } = require('./download-sources');
 const { sweepPartials } = require('./asset-download');
 const { unpack } = require('./component-archive');
+const publishFile = require('./publish-file');
 const routes = require('../shared/install-routes');
 const catalog = require('./runtime-catalog.json');
 const {componentCompatibility,modelRequirements}=require('./component-compatibility');
@@ -17,11 +18,13 @@ const nonempty = value => value !== undefined && value !== 'off';
 
 function requiredPacks({kind, config = {}, route, mfgRoute, target, scan = {}, customModel = false, modelDownload, reuseSr = false, reuseProxy = false} = {}) {
   if (kind === 'restore' || route === 'optifg') return [];
-  if (route === 'xemfg') return ['mfg-universal', 'mfg-license', 'xemfg-intel'];
-  if (route === 'xemfg-optiscaler') return ['mfg-universal', 'mfg-license', ...(config.graphics?.upgradeHost ? ['xemfg-opti-host'] : [])];
+  if (route === 'xemfg' || route === 'xemfg-optiscaler') {
+    return [...(config.graphics?.mfgPackageId ? [] : ['mfg-universal']), 'mfg-license',
+      ...(route === 'xemfg' ? (config.graphics?.intelPackageId ? [] : ['xemfg-intel']) : config.graphics?.upgradeHost ? ['xemfg-opti-host'] : [])];
+  }
   if (route === 'sm86' || route === 'sm86-delta') {
     const native = require('./sm86-native');
-    return [route,...native.validate(config.graphics?.nativeRuntimes ?? []).map(kind=>native.packIds[kind])];
+    return [require('./sm86-builds').sm86Pack(route,config.graphics?.buildId,config.userDataDir).id,...native.validate(config.graphics?.nativeRuntimes ?? []).map(kind=>native.packIds[kind])];
   }
   if (route === 'anr' && config.graphics?.neural)
     return ['anr','renodx-nr',...(!customModel && !modelDownload ? ['nr-3108'] : []),config.runtimeStack === 'oct2026-310.9.16' ? 'sr-modern' : 'sr-baseline','localization','reshade'];
@@ -110,13 +113,14 @@ class RuntimePayload {
       if (!p.bundled && (!allowedAsset(p.url,p.repository || manifest.repository) || !/^[a-f0-9]{64}$/.test(p.sha256) || !(p.size > 0 && p.size <= 512*1024*1024))) throw error('组件下载地址或校验值无效');
     }
   }
-  pack(id) { const p=this.packs.get(id); if (!p) throw error('未知的配套组件：'+id); return p; }
+  patchPacks() { return this.catalog===catalog ? require('./component-patches').index(this.userData).packs : new Map(); }
+  pack(id) { const p=this.packs.get(id) || this.patchPacks().get(id); if (!p) throw error('未知的配套组件：'+id); return p; }
   directory(p) { return safe(this.root,'packs/'+p.contentId); }
   async valid(file, f) {
     try {
-      const s=await fs.promises.lstat(file);
-      if (!s.isFile() || s.isSymbolicLink() || s.size !== f.size) return false;
-      const stamp=`${f.sha256}:${s.size}:${s.mtimeMs}:${s.ctimeMs}`;
+      const s=await fs.promises.lstat(file,{bigint:true});
+      if (!s.isFile() || s.isSymbolicLink() || s.size !== BigInt(f.size)) return false;
+      const stamp=[f.sha256,s.dev,s.ino,s.size,s.mtimeNs,s.ctimeNs].join(':');
       if (this.proofs.get(file)===stamp) return true;
       if (await digest(file)!==f.sha256) return false;
       this.proofs.set(file,stamp); return true;
@@ -149,16 +153,19 @@ class RuntimePayload {
         return stat?.isFile() && stat.size === file.size;
       } catch { return false; }
     };
-    return [...this.packs.values()].filter(p=>!p.bundled).map(p=>({
+    const checks=require('./component-patches').index(this.userData);
+    const optional=this.catalog===catalog ? [...checks.packs.values()] : [];
+    return [...this.packs.values(),...optional].filter(p=>!p.bundled).map(p=>({
       id:p.id,name:p.name,component:p.component,version:p.version,size:p.size,repository:p.repository || this.catalog.repository,
         url:p.url,sha256:p.sha256,files:p.files,cacheRoot:this.payloadDir,upstreams:p.upstreams || [],
-      compatibility:componentCompatibility({...p, trustedAdapter:true}),
-      ...(['encore','mfg-universal'].includes(p.component) ? {engine:require('./engine-packages').describe(p.component,p)} : {}),
+      compatibility:componentCompatibility({...p, trustedAdapter:true},this.userData,checks),
+      ...(['encore','mfg-universal'].includes(p.component) ? {engine:require('./engine-packages').describe(p.component,p,this.userData,checks)} : {}),
       modelRequirements:modelRequirements(p),
       // Match all package files by name and digest, never by displayed version.
       // A route pack can contain several complete local packages (e.g. Feeder).
       packageIds:packages.filter(local=>local.component===p.component && local.files?.length &&
-        local.files.every(f=>p.files.some(file=>path.basename(file.path).toLowerCase()===f.rel.toLowerCase() && file.sha256===f.sha256))).map(local=>local.id),
+        ((local.files.length===1 && /\.zip$/i.test(local.files[0].rel) && local.files[0].sha256===p.sha256 && local.files[0].size===p.size) ||
+        local.files.every(f=>p.files.some(file=>path.basename(file.path).toLowerCase()===f.rel.toLowerCase() && file.sha256===f.sha256)))).map(local=>local.id),
       downloaded:p.files.every(present)
     }));
   }
@@ -171,7 +178,7 @@ class RuntimePayload {
     for (const pack of missing.filter(p => !p.bundled)) {
       if (await this.complete(this.directory(pack), pack)) continue;
       index ??= await this.localCandidates();
-      if (!await this.localFiles(pack, index)) downloads.push({name:pack.name,size:pack.size});
+      if (!await this.localArchive(pack,index) && !await this.localFiles(pack, index)) downloads.push({name:pack.name,size:pack.size});
     }
     if (modelDownload) {
       dependencies.push('model:' + modelDownload.downloadId);
@@ -236,6 +243,10 @@ class RuntimePayload {
     }
     return sources;
   }
+  async localArchive(pack,index) {
+    for (const file of index.get(pack.sha256) || []) if (await this.valid(file,pack)) return file;
+    return null;
+  }
   async obtain(p,index,temp,position={}) {
     const tag={id:p.id,name:p.name,index:position.index,count:position.count,overallTotal:position.overallTotal || p.size};
     const sources = await this.localFiles(p,index);
@@ -248,9 +259,11 @@ class RuntimePayload {
       return;
     }
     if(p.bundled) throw error('中文适配组件不完整，请重新下载管理器。');
+    const local = await this.localArchive(p,index);
     const archive = safe(temp,'__archive.zip');
     try {
-      await downloadWithSources(p, {
+      if (local) await this.copy(local,archive);
+      else await downloadWithSources(p, {
         cacheRoot: this.root, destination: archive, fetcher: this.fetcher, signal: this.controller.signal,
         mirror:position.mirror || '', priority:position.priority || 'mirror',
         purgeOnAbort: ()=>this.discardOnAbort,
@@ -295,7 +308,7 @@ class RuntimePayload {
             // Hashing can outlive a cancel click; do not publish that result.
             this.checkCancelled();
             await fs.promises.mkdir(stored,{recursive:true});
-            for(const f of p.files) {const dest=safe(stored,f.path);await fs.promises.mkdir(path.dirname(dest),{recursive:true});await fs.promises.rename(safe(temp,f.path),dest);}
+            for(const f of p.files) {const dest=safe(stored,f.path);await fs.promises.mkdir(path.dirname(dest),{recursive:true});await publishFile(safe(temp,f.path),dest);}
           } finally {await fs.promises.rm(temp,{recursive:true,force:true});}
         }
         for(const f of p.files) {
@@ -305,7 +318,7 @@ class RuntimePayload {
           if(viewReady)continue;
           await fs.promises.mkdir(path.dirname(dest),{recursive:true});
           const pending=dest+'.'+crypto.randomUUID()+'.pending';
-          try {try{await fs.promises.link(source,pending);}catch{await fs.promises.copyFile(source,pending);}this.checkCancelled();await fs.promises.rename(pending,dest);}
+          try {try{await fs.promises.link(source,pending);}catch{await fs.promises.copyFile(source,pending);}this.checkCancelled();await publishFile(pending,dest);}
           finally {await fs.promises.rm(pending,{force:true});}
         }
         // A completed rename remains cached, but a late stop must not report ready.

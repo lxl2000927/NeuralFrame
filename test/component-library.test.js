@@ -129,6 +129,31 @@ test('batch upgrades recheck upstream withdrawal at confirmation and keep the in
   assert.equal((await batch.preview()).games[0].status,'up-to-date');
   assert.deepEqual(fs.readFileSync(path.join(f.game,'nvngx_dlss.dll')),fs.readFileSync(f.a));
 });
+test('library and route listings read the compatibility record directory once per snapshot',async t=>{
+  const f=fixture(t);
+  await f.add(f.a);await f.add(f.b);
+  const runtime=new (require('../src/core/runtime-payload').RuntimePayload)(f.userData);
+  const dir=path.join(f.library.root,'patch-contracts-v1'),lstat=fs.lstatSync;
+  let reads=0;
+  t.mock.method(fs,'lstatSync',function(file,...args){
+    if (file===dir) reads++;
+    return lstat.call(this,file,...args);
+  });
+  const {packages}=await f.library.list(f.game);
+  assert.ok(packages.length>=2);assert.equal(reads,1);
+  reads=0;assert.ok(runtime.list(packages).length>2);assert.equal(reads,1);
+});
+test('batch preview ranks the deployable DLL version above a misleading package label and respects a saved choice', async t => {
+  const f=fixture(t), batch=await deployedBatch(f,f.b);
+  const older=await f.library.importPackage({component:'dlss-sr',version:'99.0',files:{'nvngx_dlss.dll':f.a}});
+  const target=path.join(f.game,'nvngx_dlss.dll');
+  const preview=await batch.preview();
+  assert.equal(preview.games[0].status,'ready');
+  assert.equal(preview.games[0].changes[0].afterVersion,'3.0.0.0');
+  assert.deepEqual(fs.readFileSync(target),fs.readFileSync(f.a));
+  await f.library.select(f.game,{'dlss-sr':older.id});
+  assert.equal((await batch.preview()).games[0].status,'up-to-date');
+});
 test('batch upgrade leaves a newer installed DLL intact when the only cached candidate is older', async t => {
   const f = fixture(t), target = path.join(f.game,'nvngx_dlss.dll');
   fs.copyFileSync(f.b,target);
@@ -359,7 +384,7 @@ test('damaged release cache preserves installed packages and can be rebuilt by c
     assert.equal(recovered.ok, true);
     assert.deepEqual(recovered.errors, []);
     assert.ok(requests > before, 'damaged metadata never keeps a stale check throttle');
-    assert.equal(JSON.parse(fs.readFileSync(updater.cache, 'utf8')).sourcesVersion, 6);
+    assert.equal(JSON.parse(fs.readFileSync(updater.cache, 'utf8')).sourcesVersion, recovered.sourcesVersion);
     assert.deepEqual(f.library.catalog(), catalog);
     assert.deepEqual(f.library.profile(f.game), profile);
     assert.deepEqual(fs.readFileSync(path.join(f.game, 'nvngx_dlss.dll')), fs.readFileSync(f.a));
@@ -804,10 +829,7 @@ test('GitHub quota or secondary limits pause remaining repositories and persist 
     assert.equal(calls, initialCalls);
   }
 });
-function zip(entries){const locals=[],central=[];let offset=0;for(const [name,bytes,mode=0]of entries){const n=Buffer.from(name),b=Buffer.from(bytes);let crc=0xffffffff;for(const byte of b){crc^=byte;for(let i=0;i<8;i++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}crc=(crc^0xffffffff)>>>0;
- const h=Buffer.alloc(30);h.writeUInt32LE(0x04034b50);h.writeUInt16LE(20,4);h.writeUInt32LE(crc,14);h.writeUInt32LE(b.length,18);h.writeUInt32LE(b.length,22);h.writeUInt16LE(n.length,26);locals.push(h,n,b);
- const c=Buffer.alloc(46);c.writeUInt32LE(0x02014b50);c.writeUInt16LE(0x0314,4);c.writeUInt16LE(20,6);c.writeUInt32LE(crc,16);c.writeUInt32LE(b.length,20);c.writeUInt32LE(b.length,24);c.writeUInt16LE(n.length,28);c.writeUInt32LE((mode*65536)>>>0,38);c.writeUInt32LE(offset,42);central.push(c,n);offset+=h.length+n.length+b.length;}
- const body=Buffer.concat(central),end=Buffer.alloc(22);end.writeUInt32LE(0x06054b50);end.writeUInt16LE(entries.length,8);end.writeUInt16LE(entries.length,10);end.writeUInt32LE(body.length,12);end.writeUInt32LE(offset,16);return Buffer.concat([...locals,body,end]);}
+const {zip} = require('./fixtures/component-zip');
 const modelRepo = 'SmarterGamers/SmarterGamers-DLSS5-Swapper';
 const modelProvider = 'smartergamers-nr';
 const modelFile = 'nvngx_dlssnr.dll';

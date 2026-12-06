@@ -710,7 +710,7 @@ async function applyMfgConfiguration(gameDir, options = {}, onLog = () => {}) {
 
   return journal.transaction(gameDir, async () => {
     const manifest = apply.beginManifest(gameDir, exePath, scan.chosen.api || 'dxgi', {requireSameExe:true});
-    componentDeploy.claimClassicMfgFiles(gameDir);
+    componentDeploy.claimClassicMfgFiles(gameDir,mode);
     const addonDest = path.join(exeDir, 'renodx-mfgunlock.addon64');
     const asiDest = path.join(exeDir, 'OptiScaler', 'plugins', 'MFGUnlocker.asi');
     const reshadeIniPath = path.join(exeDir, 'ReShade.ini');

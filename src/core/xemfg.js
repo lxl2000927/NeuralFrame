@@ -35,6 +35,18 @@ const competingLoaders = [releases[0].item, catalog.packs.find(pack => pack.id =
   catalog.packs.find(pack => pack.id === 'encore').files.find(item => item.path.endsWith('/rtx-encore.dll')),
   catalog.packs.find(pack => pack.id === 'anr').files.find(item => item.path.endsWith('/dxgi.dll'))];
 
+async function intelSelection(id,userData) {
+  if (!id) return null;
+  if (!userData || !/^[a-f0-9]{64}$/.test(id)) throw fail('请选择已核验的 Intel XeSS 帧生成与 XeLL 组合。');
+  const {ComponentLibrary,safe}=require('./component-library');
+  const library=new ComponentLibrary(userData), pkg=library.package(id);
+  if (pkg.component!==intel.component || !library.compatibility(pkg).gameSelectable)
+    throw fail('请选择已核验的 Intel XeSS 帧生成与 XeLL 组合。');
+  await library.verify(pkg);
+  return {version:pkg.version,files:Object.fromEntries(pkg.files.map(f=>[f.rel,{sha256:f.sha256,size:f.size}])),
+    source:name=>safe(library.directory(pkg),name)};
+}
+
 function localPath(gameDir, exePath, name) {
   return journal.safePath(gameDir, path.relative(gameDir, path.join(path.dirname(exePath), name)));
 }
@@ -137,6 +149,10 @@ async function install(options) {
     const manifest = apply.beginManifest(gameDir, exePath, api, { requireSameExe: true });
     if (manifest.route && manifest.route !== 'xemfg') throw conflict(manifest.route);
     const old = manifest.graphicsRoute;
+    const packageId = graphics.mfgPackageId ?? old?.mfgPackageId;
+    const selected = await require('./engine-packages').xeMfgSelection(packageId,options);
+    const intelPackageId=graphics.intelPackageId ?? old?.intelPackageId;
+    const sdk=await intelSelection(intelPackageId,options.userDataDir);
     if (old || manifest.performanceMonitor) require('./optional-graphics').checkOwned(gameDir, manifest);
     for (const name of conflicting) if (fs.existsSync(local(name))) throw conflict(name);
     for (const name of otherProxyNames) {
@@ -147,13 +163,17 @@ async function install(options) {
     }
     const files = { ...old?.files };
     const pending = [];
-    for (const { pack, item, name } of releases) {
+    for (const release of releases) {
+      const {pack,name} = release;
+      const member=path.basename(name);
+      const item = name === PROXY && selected ? selected : pack===intel && sdk ? sdk.files[member] : release.item;
       const dest = local(name);
       if (matches(dest, item)) continue;
       const rel = path.relative(gameDir,dest);
-      if (fs.existsSync(dest) && !(name === PROXY && old?.files?.[rel] &&
-          require('./engine-packages').identify('mfg-universal',old.files[rel]).verified)) throw conflict(name);
-      const src = journal.safePath(options.payloadDir, item.path);
+      const owned=old?.files?.[rel];
+      if (fs.existsSync(dest) && !(owned && (name===PROXY && require('./engine-packages').identify('mfg-universal',owned).verified ||
+          pack===intel && owned===(old.intelPackageId ? old.intelFiles?.[member]?.sha256 : release.item.sha256)))) throw conflict(name);
+      const src = name === PROXY && selected ? selected.filePath : pack===intel && sdk ? sdk.source(member) : journal.safePath(options.payloadDir, item.path);
       if (!matches(src, item)) {
         throw Object.assign(fail('请重新准备组件：' + pack.name), { dependencies: ['runtime:' + pack.id] });
       }
@@ -165,7 +185,9 @@ async function install(options) {
     const { text, record } = planControl(readControl(control), old?.control, graphics.multiplier, !fs.existsSync(local(PROXY)), graphics.xeMode);
     manifest.route = 'xemfg';
     Object.assign(manifest.game, { bitness, apiLabel });
-    manifest.graphicsRoute = { files, settings: [rel], control: record, version: engine.version, proxy: PROXY };
+    manifest.graphicsRoute = { files, settings: [rel], control: record, version: selected?.version || engine.version,
+      ...(sdk && {intelPackageId,intelVersion:sdk.version,intelFiles:sdk.files}),
+      ...(packageId && {mfgPackageId:packageId,providerSha256:selected.sha256}), proxy: PROXY };
     for (const { src, dest, item } of pending) {
       await apply.copyTracked(manifest, gameDir, src, dest, { kind: 'addon' });
       if (!matches(dest, item)) throw fail('部署后组件指纹不匹配：' + path.basename(dest));
@@ -180,11 +202,16 @@ function inspect(gameDir, manifest) {
   if (manifest?.route !== 'xemfg') return null;
   const exePath = journal.safePath(gameDir, manifest.game.exe);
   const local = name => localPath(gameDir, exePath, name);
-  const state = { route: 'xemfg', exePath, version: manifest.graphicsRoute?.version,
+  const state = { route: 'xemfg', exePath, version: manifest.graphicsRoute?.version, mfgPackageId:manifest.graphicsRoute?.mfgPackageId,
+    intelPackageId:manifest.graphicsRoute?.intelPackageId,intelVersion:manifest.graphicsRoute?.intelVersion || intel.version,
     engine: 'XeSS', neural: false, multiplier: null, dynamic: null, enabled: null, filesPresent: false };
   try {
-    const old = require('./engine-packages').byVersion('mfg-universal',state.version);
-    const intact = releases.every(({ item, name }) => matches(local(name), name===PROXY && old ? old : item, true));
+    const receipt=manifest.graphicsRoute;
+    const old = require('./engine-packages').byVersion('mfg-universal',state.version,receipt?.providerSha256 || receipt?.files?.[path.relative(gameDir,local(PROXY))]);
+    const intact = (!state.mfgPackageId || !!old) && releases.every(({ pack,item,name }) => {
+      const expected=name===PROXY && old ? old : pack===intel && state.intelPackageId ? receipt.intelFiles?.[path.basename(name)] : item;
+      return !!expected && matches(local(name),expected,true);
+    });
     if (intact) state.providerVersion = old?.version || engine.version;
     state.filesPresent = intact && fs.existsSync(local(CONTROL));
     const control = readControl(local(CONTROL));

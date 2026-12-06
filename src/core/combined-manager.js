@@ -709,13 +709,19 @@ async function applyCombinedStages(gameDir, config, onLog) {
   }
   if (optionalGraphics.isRoute(config.route)) {
     if (protectedRoot) throw new Error('鸣潮使用独立加载路线。');
+    const sameTarget = existingManifest?.route === config.route && existingManifest.game?.exe &&
+      path.relative(path.resolve(gameDir,existingManifest.game.exe),exePath) === '';
+    const previous = sameTarget && existingManifest.graphicsRoute;
+    const graphics = {...(previous?.buildId && {buildId:previous.buildId}),
+      ...(previous?.intelPackageId && {intelPackageId:previous.intelPackageId}),
+      ...(previous?.mfgPackageId && {mfgPackageId:previous.mfgPackageId}), ...config.graphics};
     const options = {gameDir, exePath, route:config.route, target:scan.chosen, api:scan.chosen.api,
       apiLabel:scan.chosen.apiLabel, bitness:scan.chosen.bitness, gpuName, payloadDir:effectivePayloadDir,
-      userDataDir, graphics:config.graphics, reshadeProxy:config.reshadeProxy, apiOverride:config.apiOverride,
+      userDataDir, graphics, reshadeProxy:config.reshadeProxy, apiOverride:config.apiOverride,
       hardwareProfile:effectiveProfile, runtimeStack:effectiveRuntimeStack, neuralModelId, neuralModelSha256:config.neuralModelSha256,
       antiCheatAcknowledged:config.antiCheatAcknowledged};
     optionalGraphics.validateTarget(options);
-    if (config.requirePayload) await config.requirePayload({kind:'enhanced',route:config.route,config:{graphics:config.graphics,runtimeStack:effectiveRuntimeStack},
+    if (config.requirePayload) await config.requirePayload({kind:'enhanced',route:config.route,config:{graphics,runtimeStack:effectiveRuntimeStack},
       ...modelRequirements(config.route === 'anr' && config.graphics?.neural)});
     await backends.install(options, onLog);
     return {ok:true, restartRequired:true};
@@ -865,11 +871,11 @@ async function applyCombinedStages(gameDir, config, onLog) {
       }
     }
     if (['d3d8', 'd3d9', 'ddraw'].includes(targetApi)) {
-      probe.feeder.dgVoodooDir = await ensureDgVoodoo(effectiveUserDataDir);
+      probe.feeder.dgVoodooDir = await ensureDgVoodoo(effectiveUserDataDir, undefined, {payloadDir:effectivePayloadDir});
       onLog({ code: 'legacyWrapperReady', params: { api: targetApi, bitness: targetBitness } });
     }
     try {
-      probe.feeder.lumeniteRoot = await ensureLumenite(effectiveUserDataDir, undefined, {optional:true});
+      probe.feeder.lumeniteRoot = await ensureLumenite(effectiveUserDataDir, undefined, {optional:true, payloadDir:effectivePayloadDir});
       onLog({ code: 'motionProviderReady', params: { provider: probe.feeder.lumeniteRoot ? 'LumeniteFX Kernel 2.0' : 'vort_Motion' } });
     } catch (err) {
       if (err.code === 'errPreviewChanged') throw err;

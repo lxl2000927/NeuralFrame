@@ -203,18 +203,20 @@ async function upscalerFields(gameDir, exePath, api, target, text) {
   return (choices[0] || []).filter(disabled).map(key => ['Inputs',key,'true']);
 }
 
-async function deploy({gameDir,exePath,api,apiLabel,bitness,target,graphics = {},old,local,copy,edit,checkedSource}) {
+async function deploy({gameDir,exePath,api,apiLabel,bitness,target,graphics = {},old,local,copy,edit,checkedSource,payloadDir,userDataDir}) {
   const host = detectHost(exePath, false);
   const antiCheatWarning = require('./compatibility').hasAntiCheat(gameDir,exePath) || !!target?.antiCheatWarning;
   const issue = require('../shared/install-routes').xemfgOptiReason({...target,api,apiLabel,bitness,xeMfgOptiHost:host,antiCheatWarning});
   if (issue) throw fail(issue);
-  if (Object.keys(graphics).some(key=>key!=='upgradeHost') || (graphics.upgradeHost!==undefined && typeof graphics.upgradeHost!=='boolean')) throw fail('XeMFG 插件倍率由 OptiScaler 的游戏内菜单设置。');
+  if (Object.keys(graphics).some(key=>!['upgradeHost','mfgPackageId'].includes(key)) || (graphics.upgradeHost!==undefined && typeof graphics.upgradeHost!=='boolean')) throw fail('XeMFG 插件倍率由 OptiScaler 的游戏内菜单设置。');
+  const packageId = graphics.mfgPackageId ?? old?.mfgPackageId;
+  const selected = await require('./engine-packages').xeMfgSelection(packageId,{payloadDir,userDataDir});
   assertNoOtherLoader(path.dirname(exePath));
   const config = local('OptiScaler.ini');
   const inputs = await upscalerFields(gameDir,exePath,api,target,configText(config));
   for (const [pack, name] of [[engine,plugin], [license,notice]]) {
-    const item = pack.files[0], dest = local(name);
-    const source = checkedSource(pack,item);
+    const item = pack === engine && selected ? selected : pack.files[0], dest = local(name);
+    const source = pack === engine && selected ? selected.filePath : checkedSource(pack,item);
     if (!old?.files?.[path.relative(gameDir,dest)] && matches(dest,item,false)) continue;
     await copy(source,dest,item.sha256);
   }
@@ -237,16 +239,19 @@ async function deploy({gameDir,exePath,api,apiLabel,bitness,target,graphics = {}
       if (!matches(destNotice,noticeItem,false)) await copy(checkedSource(hostPack,noticeItem),destNotice,noticeItem.sha256);
     }
   }
-  return {providerDir:path.relative(gameDir, local('OptiScaler/plugins')), providerVersion:engine.version,hostUpgrade};
+  return {providerDir:path.relative(gameDir, local('OptiScaler/plugins')), providerVersion:selected?.version || engine.version,
+    ...(packageId && {mfgPackageId:packageId,providerSha256:selected.sha256}),hostUpgrade};
 }
 
 function inspect(gameDir,manifest) {
   const exePath = safePath(gameDir,manifest.game.exe), bin = path.dirname(exePath);
   const host = detectHost(exePath);
-  const state = {route:'xemfg-optiscaler',exePath,filesPresent:false,providerVersion:undefined,enabled:null};
+  const state = {route:'xemfg-optiscaler',exePath,filesPresent:false,providerVersion:undefined,enabled:null,mfgPackageId:manifest.graphicsRoute?.mfgPackageId};
   try {
-    const saved=require('./engine-packages').byVersion('mfg-universal',manifest.graphicsRoute?.providerVersion);
-    const present = matches(safePath(bin,plugin),saved || engine.files[0],true);
+    const rel=path.relative(gameDir,safePath(bin,plugin));
+    const receipt=manifest.graphicsRoute;
+    const saved=require('./engine-packages').byVersion('mfg-universal',receipt?.providerVersion,receipt?.providerSha256 || receipt?.files?.[rel]);
+    const present = (!state.mfgPackageId || !!saved) && matches(safePath(bin,plugin),saved || engine.files[0],true);
     if (present) state.providerVersion = saved?.version || engine.version;
     state.upgradeHost = !!manifest.graphicsRoute?.hostUpgrade;
     const text = configText(safePath(bin,'OptiScaler.ini'));

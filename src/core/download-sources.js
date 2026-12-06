@@ -1,6 +1,17 @@
 'use strict';
 const {downloadAsset} = require('./asset-download');
 
+async function bounded(response,max) {
+  let size=0;
+  const parts=[];
+  for await (const chunk of response.body) {
+    size+=chunk.length;
+    if (size>max) throw Object.assign(Error('响应超过大小限制'),{code:'errComponentLibrary'});
+    parts.push(Buffer.from(chunk));
+  }
+  return Buffer.concat(parts);
+}
+
 function allowedAsset(address, repository) {
   try {
     const url = new URL(address);
@@ -48,4 +59,4 @@ async function downloadWithSources(asset, options) {
   }
   throw last || Error('下载失败');
 }
-module.exports = {allowedAsset, mirrorUrl, sourceUrls, downloadWithSources};
+module.exports = {allowedAsset, mirrorUrl, sourceUrls, downloadWithSources, bounded};

@@ -13,7 +13,7 @@ const SR_SCALES = ['game','dlaa','ultra','quality','balanced','performance','ult
 function capabilities(version = '2.3.0') {
   if (version && typeof version === 'object') return version;
   const newer = /^2\.(?:[4-9]|[1-9]\d+)\./.test(String(version));
-  return {nrPassPlacement:newer,dlssCustomScale:true,dlssCustomScaleMin:newer ? 33 : 50,spatialUpscaling:['2.5.0','2.5.1'].includes(version)};
+  return {nrPassPlacement:newer,dlssCustomScale:true,dlssCustomScaleMin:newer ? 33 : 50,spatialUpscaling:['2.5.0','2.5.1','2.5.2'].includes(version)};
 }
 function document(text) {
   if (Buffer.byteLength(text) > 2 * 1024 * 1024) throw fail('Encore 配置超过读取上限。');

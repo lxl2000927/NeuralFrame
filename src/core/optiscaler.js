@@ -9,6 +9,7 @@ const ini = require('./feeder-config');
 const { cached, downloadRuntimeFile, fetchBytes, fetchVerified } = require('./runtime-components');
 const { safePath } = require('./file-journal');
 const distribution = require('./optiscaler-0997.json');
+const distribution0100 = require('./optiscaler-0100.json');
 // More than one pinned build, because upgrading one broke a game and there was
 // no way back: No Man's Sky runs on 0.1.1.5 and crashes on 0.2.0-patch1, and
 // the only cure anybody had was to keep an old copy of the whole app (#238).
@@ -73,6 +74,13 @@ const RELEASES = Object.freeze([
     host:distribution.files.find(file=>file.path==='dxgi.dll'), optionalModel:true,
     layout:{files:[...distribution.files,...distribution.streamline.files],streamline:distribution.streamline}
   }),
+  Object.freeze({
+    version:'0.10.0',optionalUpdate:true,label:'0.10.0 · NR / Pre-SR / MFG · 简体中文菜单',
+    url:'https://github.com/pandaligx/RTX-FG-Manager/releases/download/payloads/optiscaler-nr-0.10.0-base-5f3016a8998d.zip',
+    sha256:'5f3016a8998dadfe65414eacd749291a85ec786e712cac72601aaa16def2b096',size:175551372,
+    host:distribution0100.files.find(file=>file.path==='dxgi.dll'),optionalModel:true,
+    layout:{files:[...distribution0100.files,...distribution.streamline.files],streamline:distribution.streamline}
+  }),
   // What 2.2.1 shipped. Same archive layout, so it satisfies the same
   // validation; kept for the titles the newer build regressed on.
   Object.freeze({
@@ -90,7 +98,37 @@ const RELEASES = Object.freeze([
 const RELEASE = RELEASES[0];
 // An unknown name resolves to the current build rather than failing: a state
 // file naming a version this app no longer carries must not stop an install.
-const releaseFor = (version) => RELEASES.find((r) => r.version === version) || RELEASE;
+function releases(root) { return [...RELEASES,...require('./component-patches').index(root).releases.values()]; }
+function releaseFor(version,root) {
+  const known=RELEASES.find(r=>r.version===version);
+  if (known) return known;
+  if (typeof version==='string' && version.includes('+nf.')) {
+    const release=require('./component-patches').index(root).releases.get(version);
+    if (!release) throw fail('errOptiPayload','找不到此构建的核验记录，请在组件页重新校验。');
+    return release;
+  }
+  return RELEASE;
+}
+function libraryArchive(cacheRoot,release) {
+  const {ComponentLibrary,safe}=require('./component-library');
+  const library=new ComponentLibrary(cacheRoot);
+  for (const pkg of library.catalog().packages) {
+    if (pkg.component!=='optiscaler') continue;
+    const entry=pkg.files.find(f=>f.sha256===release.sha256 && f.size===release.size && /\.zip$/i.test(f.rel));
+    if (entry && library.cacheStamp(pkg)) return safe(library.directory(pkg),entry.rel);
+  }
+  return null;
+}
+function availableBuilds(cacheRoot,current,installedVersion) {
+  return releases(cacheRoot).filter(release=>{
+    if (!release.optionalUpdate || release.version===current || release.version===installedVersion) return true;
+    const base=path.join(cacheRoot,'components','OptiScaler-'+release.version);
+    const archive=fs.lstatSync(base+'.zip',{throwIfNoEntry:false});
+    // This inexpensive availability check is for the picker. Preview and
+    // confirmation verify the archive, companion runtime and deployed files.
+    return (archive?.isFile() && archive.size===release.size && fs.existsSync(path.join(base,'.preview-proof.json'))) || libraryArchive(cacheRoot,release);
+  }).map(release=>({version:release.version,label:release.label || release.version}));
+}
 const LIBRARIES = [
   'libxess.dll', 'libxess_dx11.dll', 'libxess_fg.dll', 'libxell.dll',
   'amd_fidelityfx_vk.dll', 'amd_fidelityfx_upscaler_dx12.dll',
@@ -123,7 +161,7 @@ function hostConfig(exePath, api, receipt) {
     // An old receipt without a build can still identify the exact installed
     // release. An explicitly different build must not inherit its status.
     const legacy = receipt.version == null || receipt.version === '';
-    const release = RELEASES.find(r => (legacy || r.version === receipt.version) && matches(host,r.host,cached));
+    const release = releases().find(r => (legacy || r.version === receipt.version) && matches(host,r.host,cached));
     if (!release) return false;
     if (release.layout.streamline && !release.layout.streamline.files.every(file =>
       matches(safePath(dir,file.path),file,cached))) return false;
@@ -209,7 +247,7 @@ async function verifyCache(base, release, mode) {
   if (state && verifiedPreviews.get(state)?.has(key)) return true;
   const {Worker} = require('node:worker_threads');
   const valid = await new Promise((resolve,reject) => {
-    const worker = new Worker(path.join(__dirname,'optiscaler-verify-worker.js'),{workerData:{base,version:release.version,mode}});
+    const worker = new Worker(path.join(__dirname,'optiscaler-verify-worker.js'),{workerData:{base,release,mode}});
     worker.once('message',result=>result.error ? reject(fail('errOptiPayload',result.error)) : resolve(result.valid));
     worker.once('error',reject);
     worker.once('exit',code=>reject(Error('OptiScaler verification worker exited: '+code)));
@@ -220,15 +258,41 @@ async function verifyCache(base, release, mode) {
   }
   return valid;
 }
-async function ensureOptiScaler(cacheRoot, version, signal, options) {
-  const release = releaseFor(version);
+const preparations = new Map();
+async function ensureOptiScaler(cacheRoot, version, signal, options = {}) {
+  const release = options.checkedRelease || releaseFor(version,cacheRoot);
   const base = path.join(path.resolve(cacheRoot), 'components', `OptiScaler-${release.version}`);
-  const archive = base + '.zip';
   if (require('./preview-fs').active()) {
     if (await verifyCache(base,release,'cache')) return base;
     require('./preview-fs').external('需要先准备 OptiScaler 缓存（不会修改游戏）', 'optiscaler:' + release.version);
   }
-  if (!await verifyCache(base,release,'archive')) await downloadRuntimeFile(release, archive, cacheRoot, signal, options);
+  // Serialize writers to this build. Each caller retains its own cancellation signal.
+  const previous = preparations.get(base);
+  const pending = (async () => {
+    await previous?.catch(()=>{});
+    signal?.throwIfAborted();
+    if (release.layout.files && await verifyCache(base,release,'cache')) return base;
+    return prepareOptiScaler(cacheRoot,base,release,signal,options);
+  })();
+  preparations.set(base,pending);
+  try { return await pending; }
+  finally { if (preparations.get(base) === pending) preparations.delete(base); }
+}
+async function prepareOptiScaler(cacheRoot,base,release,signal,options) {
+  const archive = base + '.zip';
+  if (!await verifyCache(base,release,'archive')) {
+    const source=options.archiveSource || (release.optionalUpdate && libraryArchive(cacheRoot,release));
+    if (source) {
+      const temp=archive+'.'+require('node:crypto').randomUUID()+'.tmp';
+      await fs.promises.mkdir(path.dirname(archive),{recursive:true});
+      try {
+        await fs.promises.copyFile(source,temp);
+        if (await require('./component-library').digest(temp)!==release.sha256) throw fail('errOptiPayload');
+        signal?.throwIfAborted();
+        await require('./publish-file')(temp,archive);
+      } finally { await fs.promises.rm(temp,{force:true}); }
+    } else await downloadRuntimeFile(release, archive, cacheRoot, signal, options);
+  }
   // Rebuild from the verified archive before deployment. Copy an
   // explicit file list, not unknown files that may have appeared in the cache.
   signal?.throwIfAborted();
@@ -265,14 +329,16 @@ function sm86ConfigRel(manifest) {
   return path.join(path.dirname(manifest.game.exe),sm86Config.path);
 }
 function preserveTunedConfig(gameDir, manifest, {checkingArchive = false} = {}) {
-  if (manifest.optiscaler?.version !== '0.9.97') return manifest;
+  const release = releases().find(item=>item.version===manifest.optiscaler?.version);
+  const configFile = release?.layout.files?.find(file=>file.path===sm86Config.path);
+  if (!configFile) return manifest;
   const rel = sm86ConfigRel(manifest);
   if (!manifest.added.includes(rel)) return manifest;
   // An editable INI alone cannot prove a retired installation is still live,
   // even if the user has since reset its contents to the distributed defaults.
   if (!checkingArchive) {
     const file = safePath(gameDir,rel);
-    if (!fs.existsSync(file) || cached(file,sm86Config.sha256)) return manifest;
+    if (!fs.existsSync(file) || cached(file,configFile.sha256)) return manifest;
   }
   return {...manifest, added:manifest.added.filter(item=>item!==rel)};
 }
@@ -383,7 +449,7 @@ async function install(config, log) {
   const { gameDir, exePath, api, optiRoot, source } = config;
   // Which build this game asked for. #238 gave every game its own choice, and
   // the manifest recorded the default no matter what was installed.
-  const release = releaseFor(config.optiVersion);
+  const release = releaseFor(config.optiVersion,config.userDataDir);
   await verifyCache(optiRoot,release,'payload');
   const manifest = beginManifest(gameDir, exePath, api);
   assertOwnedFiles(gameDir,manifest);
@@ -448,4 +514,4 @@ async function install(config, log) {
   await saveActiveManifest(gameDir, manifest);
   return manifest;
 }
-module.exports = { RELEASE, RELEASES, releaseFor, LIBRARIES, ensureOptiScaler, validatePayload, configure, copyPlan, hookFor, checkConflicts, installed, assertNeuralTarget, assertOwnedFiles, preserveTunedConfig, install };
+module.exports = { RELEASE, RELEASES, releases, releaseFor, availableBuilds, LIBRARIES, ensureOptiScaler, validatePayload, configure, copyPlan, hookFor, checkConflicts, installed, assertNeuralTarget, assertOwnedFiles, preserveTunedConfig, install };

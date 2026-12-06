@@ -8,7 +8,7 @@ const text = evidence => JSON.stringify(evidence);
 test('uncollected releases never borrow evidence from a known version', () => {
   for (const [component, version] of [
     ['mfg-renodx', '1.9.1'], ['mfg-renodx', '1.9.0-beta.1'], ['mfg-renodx', '1.9.0 patched'],
-    ['mfg-universal', '1.7.3'], ['encore', '2.4.3'], ['streamline', '2.13'],
+    ['mfg-universal', '1.7.3-preview'], ['encore', '2.4.3'], ['streamline', '2.13'],
     ['renodx-nr', '8.5.0-rc10'], ['unknown', '1.9.0'], ['__proto__', 'constructor'],
   ]) {
     const result = projectEvidence(component, version);
@@ -147,6 +147,9 @@ test('production runtime rows resolve exact evidence through the actual UI wrapp
     ['mfg-optiscaler-170', ['v1.7.0']],
     ['encore', ['v2.5.1']], ['anr',['FG-V.B20']], ['anr-addon',['FG-V.B20']],
     ['sm86',['0.4.2','sm86-10']], ['sm86-delta',['v4.3.42']],
+    ['sm86-043-stock',['0.4.3','fd3329cca62f452bddedc7a7a9572f47a9db7549']],
+    ['sm86-043',['0.4.3','fd3329cca62f452bddedc7a7a9572f47a9db7549']],
+    ['sm86-delta-043',['fd3329cca62f452bddedc7a7a9572f47a9db7549']],
     ['mfg-renodx', ['1.5.5']],
     ['sl-modern', ['v2.14.16']],
     ['sr-modern', ['v310.9.16']],

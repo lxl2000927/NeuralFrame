@@ -316,7 +316,8 @@ for (const missingIndex of [false, true]) test(`default debug IPC prepares and r
   fs.writeFileSync(source, Buffer.alloc(pack.files[0].size, 7));
   const corrupt = await operation();
   assert.equal(corrupt.code, 'errRuntimeComponents');
-  assert.equal((await handlers.get('component-prepare')(event, corrupt.dependencies)).ok, true);
+  const repaired = await handlers.get('component-prepare')(event, corrupt.dependencies);
+  assert.equal(repaired.ok, true, JSON.stringify(repaired));
   const plan = await operation();
   assert.ok(plan.preview, JSON.stringify(plan));
   assert.equal(fs.existsSync(path.join(f.bin, 'version.dll')), false);

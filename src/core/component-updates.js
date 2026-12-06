@@ -3,13 +3,15 @@ const fs=require('fs'),path=require('path'),crypto=require('crypto');
 const {DEFINITIONS,PROVIDERS,RANKFTW_NR_SFV2,RANKFTW_NR_310916}=require('./component-definitions');
 const {safe,hash,fail}=require('./component-library');
 const {componentCompatibility,modelRequirements}=require('./component-compatibility');
-const {allowedAsset,downloadWithSources}=require('./download-sources');
+const patchRecords=require('./component-patches');
+const runtimePolicy=require('./runtime-release-policy');
+const {allowedAsset,downloadWithSources,bounded}=require('./download-sources');
 const {unpack,mapFiles}=require('./component-archive');
 const {sweepPartials}=require('./asset-download');
 const {additionVariant}=require('../shared/component-addition');
 const journal=require('./file-journal');
 const MB=1024*1024;
-const SOURCES_VERSION = 6;
+const SOURCES_VERSION = 8;
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;
 const MODEL_PROVIDER = 'smartergamers-nr';
 const MODEL_NAME = 'nvngx_dlssnr.dll';
@@ -56,7 +58,6 @@ function rateLimitDeadline(response, now) {
   const retryAt = retry && /^\d+$/.test(retry) ? now + Number(retry) * 1000 : Date.parse(retry);
   return Math.max(now + CHECK_INTERVAL_MS, Number.isFinite(reset) ? reset : 0, Number.isFinite(retryAt) ? retryAt : 0);
 }
-async function bounded(response,max){let size=0;const parts=[];for await(const chunk of response.body){size+=chunk.length;if(size>max)throw fail('响应超过大小限制');parts.push(Buffer.from(chunk));}return Buffer.concat(parts);}
 function requestSignal(parent, timeout) {
   const limited = AbortSignal.timeout(timeout);
   return parent ? AbortSignal.any([parent, limited]) : limited;
@@ -116,9 +117,9 @@ function candidates(releases,provider) {
         version = match[1];
         if (match[2]) version += '+rtxfg.' + match[2];
         if (match[3]) version += '.hf' + match[3];
-      } else if (provider === 'rhi-rr') {
+      } else if (provider === 'rhi-rr' || provider === 'rhi-streamline') {
         version = match[1];
-        if (release.tag_name !== 'dlssd-' + version) continue;
+        if (release.tag_name !== (provider==='rhi-rr' ? 'dlssd-' : 'streamline-') + version) continue;
       } else if (component === 'anr' || component === 'anr-addon') {
         version = release.tag_name.replace(/^FG-V\./i,'');
       }
@@ -126,7 +127,7 @@ function candidates(releases,provider) {
       out.push({
         id:hash(JSON.stringify([provider,release.id,asset.id,asset.digest])),
         component,provider,repo:def.repo,tag:release.tag_name,name:asset.name,url:asset.browser_download_url,
-        releaseUrl,version,prerelease:!def.releaseTag && !!release.prerelease,
+        releaseUrl,version,prerelease:!!release.prerelease,
         size:asset.size,sha256:sha || null,publishedAt:def.releaseTag ? asset.created_at : release.published_at,
         downloadable:!!sha && Number.isSafeInteger(asset.size) && asset.size > 0 && asset.size <= 512 * MB
       });
@@ -269,14 +270,32 @@ async function smarterGamersModels(releases, fetcher, previous, trackedModelTags
 function pinnedModelFor(candidate) {
   return pinnedModels.find(p => candidate.provider === p.provider && candidate.url === p.url && candidate.sha256 === p.sha256);
 }
-function findCachedPackage(packages, candidate, pinned) {
+function findCachedPackage(packages, candidate, pinned, failedCheck=false) {
   if (!candidate.sha256) return null;
+  if (failedCheck) {
+    const archive=packages.find(p=>p.component===candidate.component && p.files.length===1 &&
+      /\.zip$/i.test(p.files[0].rel) && p.files[0].sha256===candidate.sha256 && p.files[0].size===candidate.size);
+    if (archive) return archive;
+  }
   if (pinned) return packages.find(p => p.component === 'dlss-nr' &&
     p.files.some(f => f.rel === MODEL_NAME && f.sha256 === pinned.modelSha256));
   const directFile = /\.(dll|addon64|addon32)$/i.test(candidate.name);
-  return packages.find(p => p.component === candidate.component && (p.archiveSha256 === candidate.sha256 ||
+  const matches=p => p.component === candidate.component && (p.archiveSha256 === candidate.sha256 ||
     p.releaseArchives?.some(a => a.sha256 === candidate.sha256) ||
-    (directFile && p.files.length === 1 && p.files.some(f => f.rel.toLowerCase() === candidate.name.toLowerCase() && f.sha256 === candidate.sha256))));
+    (directFile && p.files.length === 1 && p.files.some(f => f.rel.toLowerCase() === candidate.name.toLowerCase() && f.sha256 === candidate.sha256)));
+  const first=packages.find(matches);
+  // A retained ZIP may later pass a new compatibility check. Prefer the
+  // game-selectable engine package produced by that check.
+  if (first && first.files.every(f=>/\.zip$/i.test(f.rel)))
+    return packages.find(p=>matches(p) && p.files.some(f=>!/\.zip$/i.test(f.rel))) || first;
+  return first;
+}
+function retainUnadaptedArchive(c,state) {
+  return (state.patchCheck || ['rhi-sr','rhi-rr','rhi-fg','intel-xefg','feeder','renodx','multipass'].includes(c.provider)) &&
+    ['unsupported','route-version'].includes(state.assessment);
+}
+function archiveMember(pkg,c) {
+  return pkg?.files.find(f=>/\.zip$/i.test(f.rel) && f.sha256===c.sha256 && f.size===c.size);
 }
 function withdrawnIds(tracked) {
   const ids = new Set(tracked.filter(row => row.withdrawn).map(row => row.packageId));
@@ -309,8 +328,9 @@ function previousAdditionHistory(index) {
   const history = {};
   for (const provider of Object.keys(PROVIDERS)) {
     const rows = index.candidates.filter(item=>item.provider === provider);
-    const full = !!index.checkedAt && !index.errors.some(error=>error.provider === provider) &&
-      (index.sourcesVersion === SOURCES_VERSION || rows.length > 0);
+    const previouslyChecked = index.sourcesVersion === SOURCES_VERSION ||
+      (provider!=='rhi-streamline' && (index.sourcesVersion===7 || index.sourcesVersion===6 && provider!=='optiscaler-presr'));
+    const full = !!index.checkedAt && !index.errors.some(error=>error.provider === provider) && (previouslyChecked || rows.length > 0);
     if (full || rows.length) history[provider] = {full,latest:false,seen:rows.map(additionFor).filter(Boolean).map(entry=>entry.key)};
   }
   return history;
@@ -404,15 +424,27 @@ class ComponentUpdates{
   withLocalModels(index) {
     const packages = this.lib.catalog().packages;
     const {MODEL_DATABASE} = require('./neural-models');
-    const runtimePacks = require('./runtime-catalog.json').packs;
+    const patches = patchRecords.index(this.lib.userData);
+    const runtimePacks = [...require('./runtime-catalog.json').packs,...patches.packs.values()];
     const {trackedReleases = [], additionHistory, ...publicIndex} = index;
     const localIds = new Set(packages.map(pkg => pkg.id));
     const withdrawn = withdrawnIds(trackedReleases);
     return {...publicIndex, withdrawn:trackedReleases.filter(row => withdrawn.has(row.packageId) && localIds.has(row.packageId)), candidates:index.candidates.map(c => {
       const pinned = pinnedModelFor(c);
-      const cached = findCachedPackage(packages,c,pinned);
-      const compatibility = componentCompatibility(cached || c);
-      const engine = ['encore','mfg-universal'].includes(c.component) ? require('./engine-packages').describe(c.component,cached || c) : undefined;
+      const proof=patchRecords.releaseRecord(patches,c);
+      const releaseState=componentCompatibility(c,this.lib.userData,patches);
+      const archiveOnly=retainUnadaptedArchive(c,releaseState);
+      const cached=findCachedPackage(packages,c,pinned,!!proof?.issue || archiveOnly);
+      const zip=archiveMember(cached,c);
+      const needsExtraction=zip && !PROVIDERS[c.provider]?.keepArchive && (releaseState.gameSelectable || releaseState.ready);
+      const checkRelease=releaseState.patchCheck || archiveOnly || needsExtraction;
+      const compatibility=needsExtraction ? {kind:'pending',ready:false,assessment:'verify',patchCheck:true,label:'待核验兼容性',
+        reason:'原包已缓存，校验并提取文件后即可在游戏页选择。'} :
+        archiveOnly && !releaseState.patchCheck ? {...releaseState,patchCheck:true} :
+        cached && !checkRelease ? componentCompatibility(cached,this.lib.userData,patches) : releaseState;
+      const requiresArchiveDownload=!!cached && !zip &&
+        (compatibility.assessment==='verify' && compatibility.patchCheck || archiveOnly);
+      const engine = ['encore','mfg-universal'].includes(c.component) ? require('./engine-packages').describe(c.component,checkRelease ? c : cached || c,this.lib.userData,patches) : undefined;
       const dllHash = c.name?.toLowerCase() === MODEL_NAME ? c.sha256 :
         pinned?.modelSha256 || cached?.files.find(file => file.rel === MODEL_NAME)?.sha256;
       const direct = DEFINITIONS[c.component]?.files;
@@ -423,16 +455,25 @@ class ComponentUpdates{
         (fingerprints.length && fingerprints.every(f => pack.files.some(file =>
           path.basename(file.path).toLowerCase() === f.rel.toLowerCase() && file.sha256 === f.sha256)))
       ));
-      const metadata = {cachedPackageId:cached?.id, compatibility, engine, pairedPackId:paired?.id};
+      const checking=archiveOnly || compatibility.patchCheck && ['verify','unsupported'].includes(compatibility.assessment);
+      const metadata = {cachedPackageId:cached?.id, ...(requiresArchiveDownload && {requiresArchiveDownload:true}),
+        compatibility, engine, pairedPackId:checking ? undefined : paired?.id};
       if (c.component !== 'dlss-nr') return {...c, ...metadata};
       const catalogModelId = dllHash ? MODEL_DATABASE.find(model => model.sha256 === dllHash)?.id : undefined;
       return {...c, ...metadata, downloadId:pinned?.id, catalogModelId,
-        modelRequirements:modelRequirements({...c,dllSha256:dllHash})};
+        modelRequirements:modelRequirements({...c,files:cached?.files,dllSha256:dllHash})};
     })};
   }
   status(){return this.withLocalModels(this.readIndex());}
   withdrawnPackageIds() {
     return withdrawnIds(this.readIndex().trackedReleases || []);
+  }
+  downloaded(pkg,release) {
+    const checks=patchRecords.index(this.lib.userData);
+    const componentVersion=patchRecords.releaseRecord(checks,release)?.runtime?.version || runtimePolicy.offer(release)?.version || release.version || pkg.version;
+    const archiveState=archiveMember(pkg,release) && componentCompatibility(release,this.lib.userData,checks);
+    const compatibility=archiveState?.assessment==='unsupported' ? archiveState : componentCompatibility(pkg,this.lib.userData,checks);
+    return {ok:true,package:pkg,componentVersion,componentName:DEFINITIONS[pkg.component].name,compatibility};
   }
   async check({published = false} = {}) {
     if (this.pendingCheck) return this.pendingCheck;
@@ -629,18 +670,42 @@ class ComponentUpdates{
       if(!c||!provider||componentFor(c.provider)!==c.component||!c.downloadable||!provider.asset?.test(c.name)||!validDownloadUrl(c,provider)||!/^([a-f0-9]{64})$/.test(c.sha256))throw fail('下载记录无效或缺少 SHA-256，请重新检查更新');
       this.onProgress({stage:'prepare',name:c.name,loaded:0,total:c.size});
       const pinned = pinnedModelFor(c);
-      const cached = findCachedPackage(this.lib.catalog().packages, c, pinned);
+      const patches=require('./component-patches'), policy=require('./component-patch-policy');
+      const snapshot=patches.index(this.lib.userData), knownPatch=patches.releaseRecord(snapshot,c);
+      const releaseState=componentCompatibility(c,this.lib.userData,snapshot);
+      const checkPatch=policy.offer(c) && (!knownPatch || knownPatch.issue) && !releaseState.gameSelectable;
+      const retainArchive=!checkPatch && retainUnadaptedArchive(c,releaseState);
+      let opti = c.component === 'optiscaler' && (knownPatch?.release || require('./optiscaler').RELEASES.find(r=>r.sha256===c.sha256 && r.url===c.url));
+      const prepareOpti = archiveSource => require('./optiscaler').ensureOptiScaler(this.lib.userData,opti.version,this.controller.signal,{
+        archiveSource,checkedRelease:opti,mirror,priority,fetcher:this.fetcher,onProgress:this.onProgress,purgeOnAbort:()=>this.discardOnAbort
+      });
+      const cached = findCachedPackage(this.lib.catalog().packages, c, pinned,!!knownPatch?.issue || retainArchive);
+      let cachedArchive;
       if (cached) {
         this.onProgress({stage:'verify',name:c.name,loaded:0,total:c.size});
         const verified = await this.lib.verify(cached).catch(() => null);
         this.controller.signal.throwIfAborted();
-        if (verified) return {ok:true,package:verified,compatibility:this.lib.compatibility(verified)};
+        const zip=archiveMember(verified,c);
+        if (verified && !checkPatch && (retainArchive ? zip : !zip || provider.keepArchive) &&
+            (!knownPatch?.runtime || runtimePolicy.matches(knownPatch.runtime,verified))) {
+          if (c.component==='dlss-nr' && !modelRequirements(verified)) {
+            const model=await this.lib.importPackage({...verified,files:{[MODEL_NAME]:safe(this.lib.directory(verified),MODEL_NAME)}},this.controller.signal);
+            return this.downloaded(model,c);
+          }
+          if (opti) {
+            const zip = verified.files.find(f=>f.sha256===opti.sha256);
+            await prepareOpti(zip && safe(this.lib.directory(verified),zip.rel));
+            this.controller.signal.throwIfAborted();
+          }
+          return this.downloaded(verified,c);
+        }
+        if (zip) cachedArchive=safe(this.lib.directory(verified),zip.rel);
       }
       if (!Number.isSafeInteger(c.size) || c.size <= 0 || c.size > 512 * MB) throw fail('组件文件大小超出范围');
       temp=safe(this.lib.root,'downloads/'+crypto.randomUUID());await fs.promises.mkdir(temp,{recursive:true});
-      const archive=safe(temp,c.name);
+      const archive=cachedArchive || safe(temp,c.name);
       try {
-        await downloadWithSources(c, {
+        if (!cachedArchive) await downloadWithSources(c, {
           cacheRoot:this.lib.root, destination:archive, fetcher:this.fetcher, signal:this.controller.signal, mirror, priority,
           purgeOnAbort:()=>this.discardOnAbort,
           onProgress:(loaded,source,sourceReason,connections)=>this.onProgress({stage:'download',name:c.name,loaded,total:c.size,source,sourceReason,connections})
@@ -650,18 +715,36 @@ class ComponentUpdates{
       const signal = this.controller.signal;
       signal.throwIfAborted();
       const modelRelease = c.provider === MODEL_PROVIDER;
-      let files;
-      if (/\.zip$/i.test(c.name) && !provider.keepArchive) {
+      let files,assessment,record=knownPatch;
+      if (/\.zip$/i.test(c.name) && !retainArchive && (!provider.keepArchive || checkPatch)) {
         const dest=safe(temp,'unpacked');
         await fs.promises.mkdir(dest);
         await unpack(archive,dest,signal);
-        files=await mapFiles(dest,c.component);
-      } else files = {[modelRelease ? MODEL_NAME : c.name]:archive};
+        if (checkPatch) {
+          assessment=await policy.assess(c,dest,{signal,fetcher:this.fetcher});
+          record=patches.describe(c,assessment);
+          opti=record?.release || opti;
+        }
+        if (!provider.keepArchive && !assessment?.issue) {
+          files=record?.runtime ? Object.fromEntries(record.runtime.files.map(f=>[f.rel,safe(dest,f.archivePath)])) : await mapFiles(dest,c.component);
+        }
+      }
+      if (opti) {
+        try { await prepareOpti(archive); }
+        catch (error) {
+          signal.throwIfAborted();
+          if (!assessment?.members || !['componentNetwork','errOptiPayload','componentIntegrity'].includes(error.code)) throw error;
+          assessment={issue:'preparation'};
+        }
+      }
+      if (!files) files = {[modelRelease ? MODEL_NAME : c.name]:archive};
       if (pinned && require('./neural-models').inspectNeuralModelBinary(files[MODEL_NAME]).sha256 !== pinned.modelSha256) {
         throw fail('RankFTW 发布包内的模型 DLL 指纹不匹配');
       }
-      const p=await this.lib.importPackage({component:c.component,version:modelRelease || pinned ? undefined : c.version || c.tag,files,source:provider.repo,releaseUrl:c.releaseUrl,archiveSha256:c.sha256,trustedAdapter:false},signal);
-      return{ok:true,package:p,compatibility:this.lib.compatibility(p)};
+      const runtimeVersion=record?.runtime?.version;
+      const p=await this.lib.importPackage({component:c.component,version:modelRelease || pinned ? undefined : runtimeVersion || c.version || c.tag,files,source:provider.repo,releaseUrl:c.releaseUrl,archiveSha256:c.sha256,patchArchive:!!assessment?.issue || retainArchive,trustedAdapter:false},signal);
+      if (assessment) await patches.save(this.lib.userData,c,assessment);
+      return this.downloaded(p,c);
     }catch(e){
       if(this.controller.signal.aborted)return{ok:false,cancelled:true,discarded:this.discardOnAbort,message:this.discardOnAbort?'下载已取消，临时分段已清理，未修改游戏文件':'下载已暂停，已保留进度；再次下载将继续，未修改游戏文件'};
       throw e;

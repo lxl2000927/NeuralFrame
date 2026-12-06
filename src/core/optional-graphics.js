@@ -56,7 +56,8 @@ function readConfig(file) {
   const stat = fs.statSync(file);
   if (!stat.isFile() || stat.size > 4 * 1024 * 1024) throw fail('配置文件无效：' + file);
   const data = fs.readFileSync(file);
-  const encoding = data[0] === 0xff && data[1] === 0xfe ? 'utf16le' : 'utf8';
+  const encoding = data[0] === 0xff && data[1] === 0xfe ? 'utf16le'
+    : path.basename(file).toLowerCase()==='dlssg_sm86.ini' && !require('node:buffer').isUtf8(data) ? 'latin1' : 'utf8';
   const text = data.toString(encoding);
   if (text.includes('\0') || (encoding === 'utf16le' && data.length % 2)) throw fail('配置文件编码无效：' + file);
   return { text, encoding };
@@ -100,6 +101,8 @@ function validateTarget(options) {
     if (target?.sm86NativeKinds && selected.some(kind=>!target.sm86NativeKinds.includes(kind)))
       throw fail('所选游戏程序缺少对应的原生运行库，请重新选择。');
   }
+  if (options.graphics?.buildId !== undefined) require('./sm86-builds').sm86Pack(route, options.graphics.buildId,options.userDataDir);
+  if (options.graphics?.intelPackageId !== undefined && route!=='xemfg') throw fail('Intel 运行库选版仅适用于独立 XeMFG 路线。');
   const neural = options.graphics?.neural;
   if (neural !== undefined && (route !== 'anr' || typeof neural !== 'boolean'))
     throw fail('神经渲染选项只适用于 ANR 完整包。');
@@ -280,12 +283,12 @@ async function install(options) {
       await apply.copyTracked(manifest, gameDir, source, dest, { kind: 'addon' });
     files[rel] = sha;
   }
-  async function edit(dest, initial, fields, allowExisting = false) {
+  async function edit(dest, initial, fields, allowExisting = false, initialEncoding = 'utf8') {
     const rel = path.relative(gameDir, dest);
     if (fs.existsSync(dest) && !allowExisting && !old?.settings.includes(rel)) ownedConflict(rel);
     const currentFile = fs.existsSync(dest) ? readConfig(dest) : null;
     const current = currentFile?.text ?? null;
-    const encoding = currentFile?.encoding || 'utf8';
+    const encoding = currentFile?.encoding || initialEncoding;
     const base = current ?? profile[rel] ?? initial;
     const bom = base.startsWith('\uFEFF') ? '\uFEFF' : '';
     let text = base.slice(bom.length);
@@ -371,7 +374,7 @@ async function install(options) {
     } else {
       const {host,hooks,optiLoader,missingWrappers} = monitorHost(exe,options.reshadeProxy);
       if (missingWrappers.length) {
-        const dg = await require('./runtime-components').ensureDgVoodoo(userDataDir);
+        const dg = await require('./runtime-components').ensureDgVoodoo(userDataDir, undefined, {payloadDir});
         for (const name of missingWrappers) {
           const source = path.join(dg, 'MS', bitness === 32 ? 'x86' : 'x64', name);
           await copy(source, local(name), digest(source));
@@ -416,7 +419,23 @@ async function install(options) {
   } else if (route === 'optifg') {
     manifest.graphicsRoute = await require('./optifg').deploy({...options, graphics, old, local, edit});
   } else {
-    const pack = catalog.packs.find((p) => p.id === route);
+    const sm86 = route.startsWith('sm86');
+    const pack = sm86 ? require('./sm86-builds').sm86Pack(route,graphics.buildId ?? old?.buildId,userDataDir)
+      : catalog.packs.find((p) => p.id === route);
+    if (sm86 && old?.buildId && old.buildId !== pack.id) {
+      const previous = require('./sm86-builds').sm86Pack(route,old.buildId,userDataDir);
+      const nextNames = new Set(pack.files.map(f=>f.path.slice(('enhanced/'+pack.id+'/').length)));
+      for (const item of previous.files) {
+        const name = item.path.slice(('enhanced/'+previous.id+'/').length);
+        if (nextNames.has(name)) continue;
+        const dest=local(name), rel=path.relative(gameDir,dest);
+        if (!owned[rel]) continue;
+        if (owned[rel]!==item.sha256 || !manifest.added.includes(rel)) ownedConflict(rel);
+        if (fs.existsSync(dest)) { await journal.capture(gameDir,dest); await fs.promises.unlink(dest); }
+        manifest.added = manifest.added.filter(entry=>entry!==rel);
+        delete files[rel];
+      }
+    }
     const addonOnly = route === 'anr-addon',
       isAnr = route.startsWith('anr');
     const opti = local('OptiScaler.ini');
@@ -532,7 +551,7 @@ async function install(options) {
     }
     for (const item of pack.files) {
       const source = checkedSource(pack, item);
-      const name = item.path.slice(('enhanced/' + route + '/').length);
+      const name = item.path.slice(('enhanced/' + pack.id + '/').length);
       const dest = addonOnly
         ? journal.safePath(gameDir, path.relative(gameDir, path.join(path.dirname(addonDir), name)))
         : local(route === 'anr' && name === 'dxgi.dll' ? anrHook : name);
@@ -549,9 +568,10 @@ async function install(options) {
       } else if (name === 'OptiScaler.ini') {
         await edit(dest, textFile(source), chainReShade ? [['Plugins', 'LoadReshade', 'true']] : []);
       } else if (name === 'dlssg_sm86.ini') {
+        const template = readConfig(source);
         const base = fs.existsSync(dest)
           ? textFile(dest)
-          : (profile[path.relative(gameDir, dest)] ?? textFile(source));
+          : (profile[path.relative(gameDir, dest)] ?? template.text);
         const engine = graphics.engine || ini.getIni(base, 'FrameGeneration', 'Engine') || 'DLSS';
         const frames =
           multiplier === undefined
@@ -563,6 +583,22 @@ async function install(options) {
           ['FrameGeneration', 'Engine', graphics.engine],
           ['FrameGeneration', 'MaxGeneratedFrames', frames],
         ];
+        const srMode = graphics.srMode ?? ini.getIni(base,'SuperResolution','Mode') ?? 'Off';
+        if (!require('../shared/sm86-modes').srModes(route,pack.id).includes(srMode))
+          throw fail('所选 sm86 版本不支持当前超分模式，请在游戏页选择受支持的模式。');
+        fields.push(['SuperResolution','Mode',srMode]);
+        if (pack.id !== route) {
+          for (const [section,values,selected] of [
+            ['DLSSG',['Quality','Performance'],graphics.dlssQuality],
+            ['XeSSFG',['Quality','Performance'],graphics.xessQuality],
+            ['RayReconstruction',['Off','Mixed','Performance'],graphics.rrMode],
+          ]) {
+            const value = selected ?? ini.getIni(base,section,'Mode') ?? values[0];
+            if (!values.includes(value)) throw fail('无效的 sm86 配置：'+section);
+            fields.push([section,'Mode',value]);
+          }
+        } else if (graphics.dlssQuality || graphics.xessQuality || graphics.rrMode) throw fail('所选 sm86 版本不支持这些质量设置。');
+        manifest.graphicsRoute = {...manifest.graphicsRoute,buildId:pack.id};
         if (miles) {
           const count = ini.getIni(base,'General','Enabled') === '0' || frames===0 ? null : frames;
           const milesProfile = await require('./miles-profile').schedule(gameDir,exePath,count,options.milesDriver);
@@ -579,7 +615,7 @@ async function install(options) {
             ['Compatibility', 'DeltaForceRuntimeId', id],
           );
         }
-        await edit(dest, base, fields);
+        await edit(dest, base, fields,false,base===template.text ? template.encoding : 'utf8');
       } else {
         let mayReplace = moveHost && name === 'dxgi.dll';
         if (previousProvider && fs.existsSync(dest)) {
@@ -688,11 +724,16 @@ function inspect(gameDir, manifest) {
       } catch (error) { status.error = error.message; }
     }
   }
-  const pack = catalog.packs.find(item => item.id === manifest.route);
+  const sm86 = manifest.route.startsWith('sm86');
+  let pack;
+  try {
+    pack = sm86 ? require('./sm86-builds').sm86Pack(manifest.route,records?.buildId) : catalog.packs.find(item => item.id === manifest.route);
+  } catch (error) { return {...status,filesPresent:false,buildId:records?.buildId,error:error.message}; }
+  if (sm86) status.buildId = pack.id;
   const delta = manifest.route==='sm86-delta';
-  const core = pack?.files.find(item => item.path.endsWith(delta ? '/version.dll' : '/nvngx_dlssg.dll'));
+  const core = pack?.files.find(item => item.path.endsWith(sm86 ? '/version.dll' : '/nvngx_dlssg.dll'));
   const providerFile = core && Object.keys(records?.files || {}).find(rel => path.basename(rel).toLowerCase() === path.basename(core.path) &&
-    (anr || delta || records.files[rel] === core.sha256));
+    (anr || sm86 || records.files[rel] === core.sha256));
   if (providerFile) {
     const file = journal.safePath(gameDir, providerFile), sha = records.files[providerFile];
     const version = sha === core.sha256 ? pack.version : delta && sha==='9c54ac17483e3aa2bf7d65bd934823d89141e5d7addc39565c599e733dbce561'
@@ -700,10 +741,13 @@ function inspect(gameDir, manifest) {
     const size = fs.existsSync(file) ? fs.statSync(file).size : 0;
     if (version && (sha === core.sha256 ? size === core.size : size > 0 && size < 32 * 1024 * 1024) && digest(file) === sha)
       status.providerVersion = version;
-    else if (anr || delta) {
+    else if (anr || sm86) {
       status.filesPresent = false;
-      status.error = anr ? 'ANR 提供程序与部署记录不一致。' : 'sm86 R3 入口与部署记录不一致。';
+      status.error = anr ? 'ANR 提供程序与部署记录不一致。' : 'sm86 入口与部署记录不一致。';
     }
+  } else if (sm86) {
+    status.filesPresent = false;
+    status.error = 'sm86 入口与部署记录不一致。';
   }
   if (!config) return status;
   let text;
@@ -724,6 +768,10 @@ function inspect(gameDir, manifest) {
   if (anr && !['0','1'].includes(sceneCut)) invalid.push('scene_cut');
   return {
     ...status,
+    ...(sm86 && {srMode:ini.getIni(text,'SuperResolution','Mode') || 'Off'}),
+    ...(sm86 && pack.id!==manifest.route && {
+      dlssQuality:ini.getIni(text,'DLSSG','Mode') || 'Quality',xessQuality:ini.getIni(text,'XeSSFG','Mode') || 'Quality',
+      rrMode:ini.getIni(text,'RayReconstruction','Mode') || 'Off'}),
     ...(minFrames===0 && validFrames && frames===0 && {driverDefault:true}),
     ...(!anr && ['0','1'].includes(ini.getIni(text,'General','Enabled')) && {enabled:ini.getIni(text,'General','Enabled')==='1'}),
     ...(manifest.graphicsRoute?.nativeRuntimes && {nativeRuntimes:manifest.graphicsRoute.nativeRuntimes}),

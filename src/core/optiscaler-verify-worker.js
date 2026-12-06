@@ -1,10 +1,9 @@
 'use strict';
 const {workerData, parentPort} = require('node:worker_threads');
-const {releaseFor,validatePayload} = require('./optiscaler');
+const {validatePayload} = require('./optiscaler');
 const {cached} = require('./runtime-components');
 const proof = require('./cache-proof');
-const {base,version,mode} = workerData;
-const release = releaseFor(version);
+const {base,release,mode} = workerData;
 function verify() {
   if (mode === 'archive') return cached(base+'.zip',release.sha256);
   if (mode === 'cache' && (!cached(base+'.zip',release.sha256) || !proof.valid(base,release.sha256))) return false;

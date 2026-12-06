@@ -10,6 +10,9 @@ const MFG_LICENSE = Object.freeze({name:'MFG-Unlocker-LICENSE.txt',size:1071,
   sha256:'433da96087fd9b91afd44c6350ca92da53167c9636a0a71e428f71036d8c372f'});
 const ENGINES = Object.freeze({
   'mfg-universal':Object.freeze({name:'MFGUnlocker.dll', marker:'MFGUnlocker', notice:MFG_LICENSE, noticePack:'mfg-license', versions:Object.freeze([
+    {version:'1.7.3',size:15880704,sha256:'ae31d1d40ad47c017e7a61c94b40ee828475ebc544bf4a84711c70b7fa46db7c',
+      archiveSha256:'004a22747fd00aa0ea906b5d9a6f2f7ef35578631b7f3849da73cba811cd1222',optionalUpdate:true,
+      capabilities:{neuralStrengths:true,neuralPresets:true,dx11NeuralRendering:true,diagnosticLogging:true,xeMfgStreamline:true}},
     {version:'1.7.2', size:15782400, sha256:'a9b1c01727fa72763bef8f604e44ec165ce1c98272de00719572b766a11cf28f',
       archiveSha256:'e002d624e3e7ba5cedab7211043c096fe8f555c30ff43500235a0686c7893f22', recommended:true,
       capabilities:{neuralStrengths:true, neuralPresets:true, dx11NeuralRendering:true, diagnosticLogging:true, xeMfgStreamline:true}},
@@ -21,6 +24,10 @@ const ENGINES = Object.freeze({
       capabilities:{neuralStrengths:true, neuralPresets:false, dx11NeuralRendering:false, diagnosticLogging:false}}
   ])}),
   encore:Object.freeze({name:'rtx-encore.dll', marker:'RTX Encore', notice:NOTICE, versions:Object.freeze([
+    {version:'2.5.2',size:47324160,sha256:'6c0dc8c78f54c737e09ba06cbf1eea287e11833aa51dad4753cc74c07f94036c',
+      archiveSha256:'28f7e1c261e607c56fc847f9f176f685e018c3f711248bb264822b379eb4edd4',optionalUpdate:true,
+      notice:Object.freeze({name:NOTICE.name,size:29109,sha256:'57ce4dda7399aa824025afa6eee08a13dd77151ef11680728764a38a207758c1'}),
+      capabilities:{nrPassPlacement:true,dlssCustomScale:true,dlssCustomScaleMin:33,spatialUpscaling:true}},
     {version:'2.5.1', size:47321600, sha256:'7701f6aec1561efada29e64aaedc9a7bf01721d481f29d333df0b682922b9758',
       archiveSha256:'89bd4fa597276bb9c36a89f8bfad704d581cb8aa577ad1e6b47777933f151552', recommended:true,
       notice:Object.freeze({name:NOTICE.name,size:29109,sha256:'57ce4dda7399aa824025afa6eee08a13dd77151ef11680728764a38a207758c1'}),
@@ -46,21 +53,26 @@ for (const engine of Object.values(ENGINES)) for (const version of engine.versio
 const fail = message => Object.assign(new Error(message), {code:'errComponentLibrary'});
 function info(component, version) {
   return version ? {...version, component, verified:true, compatible:true,
-    label:version.recommended ? '推荐版本 · 游戏页可选' : '已适配历史版本 · 游戏页可选',
-    reason:'文件指纹与已适配原版一致；由游戏安装路线应用。', capabilities:{...version.capabilities}}
+    label:version.recommended ? '推荐版本 · 游戏页可选' : version.optionalUpdate ? '已适配 · 游戏页可选' : '已适配历史版本 · 游戏页可选',
+    reason:version.autoVerified ? '已核验此补丁的文件、配置和配套依赖，可在对应游戏路线中选择。' : '文件指纹与已适配原版一致；由游戏安装路线应用。', capabilities:{...version.capabilities}}
     : {component, verified:false, compatible:false, recommended:false, capabilities:{},
       label:'等待适配', reason:'此文件指纹尚未验证配置协议和加载链；可下载保留，暂不能应用。'};
 }
-function identify(component, sha256) {
-  return info(component, ENGINES[component]?.versions.find(v=>v.sha256===sha256));
+function identify(component, sha256, root, snapshot) {
+  return info(component, ENGINES[component]?.versions.find(v=>v.sha256===sha256) ||
+    (sha256 && (snapshot || require('./component-patches').index(root)).engines.get(component+'/'+sha256)));
 }
 function recommended(component) {
   return info(component, ENGINES[component]?.versions.find(v=>v.recommended));
 }
-function byVersion(component, version) {
+function byVersion(component, version, sha256) {
+  if (sha256) {
+    const exact=identify(component,sha256);
+    return exact.version===version ? exact : undefined;
+  }
   return ENGINES[component]?.versions.find(v=>v.version===version);
 }
-function describe(component, pkg = {}) {
+function describe(component, pkg = {}, root,snapshot) {
   const engine = ENGINES[component];
   if (!engine || pkg.component && pkg.component !== component) return info(component);
   // Once actual file fingerprints exist, an archive association cannot hide a
@@ -68,17 +80,26 @@ function describe(component, pkg = {}) {
   if (Array.isArray(pkg.files)) {
     const files = pkg.files.filter(f=>path.basename(f.rel || f.path || '').toLowerCase()===engine.name.toLowerCase());
     if (files.length !== 1 || files[0].bitness && files[0].bitness !== 64) return info(component);
-    const version = engine.versions.find(v=>v.sha256===files[0].sha256 && (files[0].size == null || v.size===files[0].size));
+    const known = identify(component,files[0].sha256,root,snapshot);
+    const version = known.compatible && (files[0].size == null || known.size===files[0].size) ? known : null;
     const notice = version?.notice || engine.notice;
     if (version && notice && pkg.files.some(f=>path.basename(f.rel || f.path || '').toLowerCase()===notice.name.toLowerCase() &&
         (f.sha256 !== notice.sha256 || (f.size != null && f.size !== notice.size)))) {
       return {...info(component),version:version.version,noticeMismatch:true,label:'配套声明与引擎版本不符',
         reason:'请重新导入与引擎版本匹配的原版第三方声明。'};
     }
-    return info(component, version);
+    return version || info(component);
   }
-  return info(component, engine.versions.find(v=>v.sha256===pkg.sha256 ||
-    v.archiveSha256===(pkg.archiveSha256 || pkg.sha256)));
+  const hash = pkg.archiveSha256 || pkg.sha256;
+  const checks=require('./component-patches');
+  const checked=hash && (snapshot || checks.index(root));
+  const record=checked && (pkg.provider ? checks.releaseRecord(checked,pkg) : checked.archive.get(component+'/'+hash));
+  const pinned=hash && engine.versions.find(v=>v.sha256===pkg.sha256 || v.archiveSha256===hash);
+  if (pinned && pkg.provider && (pkg.tag?.replace(/^v/i,'')!==pinned.version ||
+      (pkg.name?.match(/\d+\.\d+\.\d+/)?.[0] || pinned.version)!==pinned.version)) {
+    return {...info(component,record?.engine),releaseMismatch:!record?.engine};
+  }
+  return info(component,pinned || record?.engine);
 }
 async function checkedFile(file, expected) {
   const {digest} = require('./component-library');
@@ -98,7 +119,7 @@ async function resolve({component, packageId, userDataDir, payloadDir} = {}) {
   if (packageId) {
     if (!userDataDir) throw fail('无法读取引擎组件库');
     const library = new ComponentLibrary(userDataDir), pkg = library.package(packageId);
-    metadata = describe(component, pkg);
+    metadata = describe(component, pkg,userDataDir);
     if (pkg.component !== component || !metadata.compatible) throw fail('所选引擎版本尚未适配，请选择推荐版本或其他已验证版本。');
     await library.verify(pkg);
     const entry = pkg.files.find(f=>f.rel.toLowerCase()===engine.name.toLowerCase());
@@ -133,4 +154,10 @@ async function resolve({component, packageId, userDataDir, payloadDir} = {}) {
   }
   return {...metadata, filePath, packageId:packageId || null, noticePath};
 }
-module.exports = {describe, identify, recommended, byVersion, resolve, legacyEncoreNotice};
+async function xeMfgSelection(packageId,options) {
+  if (!packageId) return null;
+  const selected = await resolve({component:'mfg-universal',packageId,userDataDir:options.userDataDir,payloadDir:options.payloadDir});
+  if (!selected.capabilities.xeMfgStreamline) throw fail('所选引擎版本不支持当前 XeMFG 路线。');
+  return selected;
+}
+module.exports = {describe, identify, recommended, byVersion, resolve, legacyEncoreNotice, xeMfgSelection};

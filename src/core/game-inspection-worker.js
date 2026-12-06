@@ -25,6 +25,7 @@ function bundledDlssVersion(payloadDir) {
 
 // The parent dispatches one read at a time so queued selections can be replaced.
 parentPort.on('message', async ({ id, task, dir, options }) => {
+  require('./component-patches').useProfile(options.userDataDir);
   if (options.userDataDir) scanCache.configure(path.join(options.userDataDir, 'inspection-symbols-v1.json'));
   try {
     if (task === 'bundled-dlss-version') {
