@@ -18,7 +18,7 @@ function load(t, { version = '2.2.1', fetchImpl, channel = 'upstream', releaseRe
   const handlers = new Map();
   const calls = { count: 0 };
   const stubs = {
-    './package.json': {version, distribution:{channel,releaseRepository}},
+    './package.json': {version, distribution:{channel,releaseRepository,upstreamRepository:'skyi7943-cmd/DLSS5-Swapper-Enhanced'}},
     electron: {
       net: { fetch: async (...args) => { calls.count++; return fetchImpl(...args); } },
       app: { setAppUserModelId() {}, whenReady: () => ({ then() {} }), on() {}, getPath: () => root, getVersion: () => electronVersion,
@@ -56,8 +56,9 @@ test('independent version line never treats an upstream 2.x release as its updat
 });
 
 test('independent release check uses only its configured repository', async t => {
-  const {handlers,calls}=load(t,{version:'0.1.0',channel:'independent',releaseRepository:'lxl2000927/DLSS5-Swapper-Enhanced',fetchImpl:async url=>{
-    assert.equal(url,'https://api.github.com/repos/lxl2000927/DLSS5-Swapper-Enhanced/releases/latest');return release('v0.1.1');
+  const {handlers,calls}=load(t,{version:'0.1.0',channel:'independent',releaseRepository:'lxl2000927/NeuralFrame',fetchImpl:async (url, options)=>{
+    assert.equal(url,'https://api.github.com/repos/lxl2000927/NeuralFrame/releases/latest');
+    assert.equal(options.headers['User-Agent'],'NeuralFrame/0.1.0');return release('v0.1.1');
   }});
   const result=await handlers.get('update-check')();assert.equal(result.newer,true);assert.equal(result.latest,'0.1.1');assert.equal(calls.count,1);
 });

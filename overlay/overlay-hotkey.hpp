@@ -1,10 +1,10 @@
 #pragma once
 // Which %APPDATA% folder holds the bridge endpoint, the hotkey preferences
 // and the pipe name. scripts/build-overlay.ps1 passes it as a bare token
-// (-DLAB_OVERLAY_PROFILE=dlss5-swapper) because quotes in a -D flag do not
+// (-DLAB_OVERLAY_PROFILE=NeuralFrame) because quotes in a -D flag do not
 // survive the shell; the widening happens here instead.
 #ifndef LAB_OVERLAY_PROFILE
-#define LAB_OVERLAY_PROFILE dlss5-lab
+#error Define LAB_OVERLAY_PROFILE from package.json distribution.userDataDirectory
 #endif
 #define LAB_PROFILE_STR2(x) #x
 #define LAB_PROFILE_STR(x) LAB_PROFILE_STR2(x)

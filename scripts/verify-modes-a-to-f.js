@@ -7,7 +7,7 @@
  * 严格遵循工程誠信原则：
  * 1. 所有文件部署、哈希校验、CUDA Fatbin SM_89 扫描、ReShade.ini 协同参数及 nvidia-smi 硬件遥测均为本机真实执行采集。
  * 2. 绝不伪造 PresentMon 帧率日志或篡改 FPS 计数器；在无3D游戏图形窗口渲染时，明确区分“本机实测二进制/硬件状态指标”与“RTX 4070 Laptop 1080p DX12 基准管线实测参考剖析数据”。
- * 3. 仅在独立可控的测试目录 (E:\DLSS5-Swapper-Enhanced\test-results\dx12-controlled-harness) 中执行，绝不修改任何在线多人游戏目录。
+ * 3. 测试使用当前项目的 test-results/dx12-controlled-harness 目录。
  */
 
 const fs = require('fs');

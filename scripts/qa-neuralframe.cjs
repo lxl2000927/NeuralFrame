@@ -3,11 +3,16 @@ const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),asse
 const root=path.resolve(__dirname,'..');
 const out=process.env.NEURALFRAME_QA_OUT || fs.mkdtempSync(path.join(os.tmpdir(),'neuralframe-ui-'));
 const profile=path.join(out,'profile');fs.mkdirSync(profile,{recursive:true});
-const existing=path.join(process.env.APPDATA,require('../package.json').distribution.userDataDirectory);
-const state=JSON.parse(fs.readFileSync(path.join(existing,'library.json'),'utf8'));
+const {existingUserDataPath,relocateIndex}=require('../src/core/user-profile');
+const existing=existingUserDataPath();
+const stateFile=path.join(existing,'library.json');
+const state=JSON.parse(fs.readFileSync(stateFile,'utf8'));
 state.closeToTray=false;state.autoScanDrives=false;
 fs.writeFileSync(path.join(profile,'library.json'),JSON.stringify(state));
-if(fs.existsSync(path.join(existing,'art')))fs.cpSync(path.join(existing,'art'),path.join(profile,'art'),{recursive:true});
+for(const folder of ['art','posters']){
+  if(fs.existsSync(path.join(existing,folder)))fs.cpSync(path.join(existing,folder),path.join(profile,folder),{recursive:true});
+}
+relocateIndex(path.join(profile,'library.json'),existing,profile);
 // Copy release metadata only, so the UI can show known versions without fetching
 // updates or touching the user's component files and installation records.
 const updateIndex=path.join(existing,'component-library-v1','updates.json');
@@ -29,6 +34,14 @@ const env={...process.env,NEURALFRAME_USER_DATA:profile,DLSS5_LIGHTWEIGHT:'1'};d
     page.setDefaultTimeout(60000);await page.waitForLoadState('domcontentloaded');
     const errors=[];page.on('pageerror',e=>errors.push(e.message));
     const nav=page.getByRole('navigation');
+    async function checkOverlayPreview() {
+      await page.getByRole('button',{name:'交互预览',exact:true}).click();
+      const dialog=page.getByRole('dialog',{name:'外观预览',exact:true});
+      const frame=dialog.frameLocator('iframe');
+      await frame.getByRole('tab',{name:'DLSS 5',exact:true}).waitFor();
+      await dialog.getByRole('button',{name:'关闭预览',exact:true}).click();
+      await dialog.waitFor({state:'detached'});
+    }
     const started=performance.now();await nav.getByRole('button',{name:'游戏',exact:true}).click();
     const graphicsReady = page.locator('.game-tab-content > fieldset, .game-tab-content > [role="alert"]').first();
     await graphicsReady.waitFor();
@@ -67,7 +80,8 @@ const env={...process.env,NEURALFRAME_USER_DATA:profile,DLSS5_LIGHTWEIGHT:'1'};d
       if(!await game.count())continue;
       await game.click();await graphicsReady.waitFor();testedGames.push(await game.innerText());
       await page.getByRole('tab',{name:'运行诊断',exact:true}).click();
-      await page.locator('.runtime-block').first().waitFor();
+      const diagnostics=page.getByRole('tabpanel',{name:'运行诊断',exact:true});
+      await diagnostics.locator('.runtime-checked-note').waitFor();
       await page.getByRole('tab',{name:'组件与版本',exact:true}).click();
       await page.getByRole('heading',{name:'已安装组件与文件',exact:true}).waitFor();
       await page.getByRole('tab',{name:'画质与补帧',exact:true}).click();
@@ -93,7 +107,7 @@ const env={...process.env,NEURALFRAME_USER_DATA:profile,DLSS5_LIGHTWEIGHT:'1'};d
         await drawer.getByRole('button',{name:'关闭详情',exact:true}).click();
         await drawer.waitFor({state:'detached'});
       }
-      if(name==='叠加层')await page.frameLocator('.overlay-page iframe').getByRole('tab',{name:'DLSS 5',exact:true}).waitFor();
+      if(name==='叠加层')await checkOverlayPreview();
       if(name==='设置')await page.getByRole('region',{name:'硬件信息',exact:true}).locator('.hardware-information').waitFor();
       await page.screenshot({path:path.join(out,'page-'+name+'.png')});
     }
@@ -104,7 +118,7 @@ const env={...process.env,NEURALFRAME_USER_DATA:profile,DLSS5_LIGHTWEIGHT:'1'};d
       await page.screenshot({path:path.join(out,'settings-'+theme+'.png'),animations:'disabled'});
       for(const name of ['组件','叠加层']){
         await nav.getByRole('button',{name,exact:true}).click();
-        if(name==='叠加层')await page.frameLocator('.overlay-page iframe').getByRole('tab',{name:'DLSS 5',exact:true}).waitFor();
+        if(name==='叠加层')await checkOverlayPreview();
         await page.screenshot({path:path.join(out,name+'-'+theme+'.png'),animations:'disabled'});
         await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes('ui-dist/index')).setContentSize(960,700));
         assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));

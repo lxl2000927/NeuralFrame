@@ -93,7 +93,8 @@ function recordDeploymentMove(userData, from, to, id, at) {
   }
   if (manifest?.vulkanLayer?.owned) {
     const vulkan = require('./vulkan-layer');
-    const target = safePath(userData, 'reshade-vulkan');
+    const layerDir = require('./user-profile').vulkanDirectory(userData);
+    const target = safePath(path.dirname(layerDir), 'reshade-vulkan');
     vulkan.checkOwnedTarget(manifest.vulkanLayer, target);
     const receipt = safePath(target, 'installs.json');
     const games = vulkan.readUsers(target);

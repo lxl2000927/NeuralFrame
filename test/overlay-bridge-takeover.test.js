@@ -128,3 +128,47 @@ test('the bridge reports what it is doing', async (t) => {
   assert.equal(live.state().listening, false);
   assert.equal(fs.existsSync(live.endpoint), false, 'the endpoint is removed on close');
 });
+
+test('an already deployed F8 client shares the NeuralFrame session and follows hotkey changes after migration', async t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(),'neuralframe-f8-upgrade-'));
+  const userData = path.join(base,'NeuralFrame'), legacyProfile = path.join(base,'dlss5-swapper-enhanced');
+  fs.mkdirSync(legacyProfile);
+  t.after(() => fs.rmSync(base, {recursive:true, force:true}));
+  const live = await startBridge({BrowserWindow:FakeWindow, userData, legacyProfile});
+  t.after(() => live.close());
+  const oldEndpoint = path.join(legacyProfile,'overlay-bridge.endpoint');
+  assert.equal(fs.readFileSync(oldEndpoint,'utf8'), fs.readFileSync(live.endpoint,'utf8'));
+  const legacyPipe = live.pipeName.replace('NeuralFrame-overlay-', 'dlss5-swapper-enhanced-overlay-');
+  const socket = await connect(legacyPipe);
+  publish(socket, true); await settle();
+  assert.equal(live.getStatus().effects,true);
+  const other = await connect(live.pipeName); await settle();
+  assert.equal(other.destroyed,true);
+  const prefs = require('../src/overlay-preferences');
+  prefs.save(userData,{hotkey:{key:120,mods:1}});
+  assert.deepEqual(prefs.read(legacyProfile).hotkey,{key:120,mods:1});
+  socket.destroy(); live.close();
+  assert.equal(fs.existsSync(oldEndpoint),false);
+});
+
+test('a migrated desktop does not replace a live older bridge endpoint', {skip:process.platform !== 'win32'}, async t => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(),'neuralframe-f8-owners-'));
+  const userData = path.join(base,'NeuralFrame'), legacyProfile = path.join(base,'dlss5-swapper-enhanced');
+  const previous = await startBridge({BrowserWindow:FakeWindow, userData:legacyProfile});
+  const token = fs.readFileSync(previous.endpoint,'utf8');
+  let current;
+  try {
+    current = await startBridge({BrowserWindow:FakeWindow, userData, legacyProfile});
+    assert.equal(current.state().listening,true);
+    assert.equal(fs.readFileSync(previous.endpoint,'utf8'),token);
+    current.close();
+    assert.equal(fs.readFileSync(previous.endpoint,'utf8'),token);
+    previous.close();
+    fs.writeFileSync(previous.endpoint, 'unrecognized file');
+    current = await startBridge({BrowserWindow:FakeWindow, userData, legacyProfile});
+    current.close();
+    assert.equal(fs.readFileSync(previous.endpoint,'utf8'),'unrecognized file');
+  } finally {
+    current?.close(); previous.close(); fs.rmSync(base,{recursive:true,force:true});
+  }
+});

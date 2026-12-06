@@ -1,9 +1,11 @@
 'use strict';
-// DLSS 5 Swapper
+// NeuralFrame
 // Finds the games already on the machine and installs DLSS 5 Neural
 // Rendering into them, using the scanners in src/core.
 const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, Menu, Tray, nativeImage, screen } = require('electron');
 const { version: applicationVersion, distribution: releaseDistribution } = require('./package.json');
+const devUI = app.isPackaged === false && typeof process.send === 'function' && process.argv.includes('--dev-ui');
+if (devUI) process.once('disconnect', () => app.quit());
 const previewFs = require('./src/core/preview-fs');
 const fs = previewFs.fs;
 const { ComponentReview } = require('./src/core/component-review');
@@ -90,12 +92,7 @@ async function managedReview(event, dir, request, work, token) {
 }
 const path = require('path');
 const { pathKey, hasUniquePathSpelling } = require('./src/core/path-key');
-// Reuse the established cache, game list and version locks during the rebrand.
-// An isolated profile can be selected for QA without touching the user's files.
-if (typeof app.setPath === 'function') {
-  const profile = process.env.NEURALFRAME_USER_DATA || path.join(app.getPath('appData'), require('./package.json').distribution.userDataDirectory);
-  app.setPath('userData', profile);
-}
+const userProfile = require('./src/core/user-profile');
 const { pathToFileURL, fileURLToPath } = require('url');
 const crypto = require('crypto');
 
@@ -544,8 +541,7 @@ const payloadMissing = () => missingPayload({
   packaged: app.isPackaged,
   resourcesPath: process.resourcesPath || __dirname,
   appRoot: __dirname,
-  portable: runningPortable(),
-  temp: app.getPath ? (() => { try { return app.getPath('temp'); } catch { return null; } })() : null
+  portable: runningPortable()
 });
 
 let windowSaveTimer;
@@ -578,7 +574,7 @@ function createWindow() {
       nodeIntegration: false
     }
   });
-  win.loadFile(path.join(__dirname, 'src', 'ui-dist', 'index.html'));
+  win.loadFile(path.join(__dirname, devUI ? 'dist/dev-ui' : 'src/ui-dist', 'index.html'));
   // Native activation is authoritative in Electron; renderer focus events can
   // be absent when another native window/dialog takes focus.
   for (const [event, focused] of [['focus', true], ['blur', false]]) {
@@ -628,10 +624,16 @@ app.setAppUserModelId('io.github.lxl2000927.neuralframe');
 //
 // The lock is asked for defensively - the IPC handlers in this file are also
 // exercised outside Electron, where app is a stand-in that has no such call.
-const singleInstance = typeof app.requestSingleInstanceLock === 'function'
-  ? app.requestSingleInstanceLock(!app.isPackaged && process.argv.includes('--restart-debug') ? { debugProject: __dirname } : {})
-  : true;
-if (!singleInstance) {
+const debugRestart = app.isPackaged === false && process.argv.includes('--restart-debug');
+const devHandoff = debugRestart && process.argv.includes('--handoff-dev');
+let singleInstance = false;
+try {
+  singleInstance = userProfile.claimApplicationProfile(app, debugRestart ? { debugProject: __dirname, devHandoff } : {}, devHandoff);
+} catch (error) {
+  dialog.showErrorBox('NeuralFrame', '无法打开用户数据目录。请关闭使用该目录的程序并检查磁盘空间与目录权限，然后重新启动。\n\n' + error.message);
+  process.exitCode = 1;
+}
+if (!singleInstance || devHandoff) {
   app.quit();
 } else {
   // Opening the app again raises the window - including when it is in the tray
@@ -649,7 +651,9 @@ if (!singleInstance) {
       return;
     }
     quitting = true;
-    app.relaunch();
+    // The development launcher supplies the new Electron IPC channel and Vite server.
+    if (data.devHandoff) app.releaseSingleInstanceLock();
+    else app.relaunch();
     app.quit();
   });
 }
@@ -679,16 +683,18 @@ let quitting = false;
 // cards and pictures. It has to be read before the app is ready, because that
 // is the last moment the flag can still be set.
 let safeGraphicsAtStartup = false;
-try {
-  safeGraphicsAtStartup = loadState().safeGraphics === true;
-  if (safeGraphicsAtStartup) app.disableHardwareAcceleration();
-} catch { /* a default is fine */ }
+if (singleInstance && !devHandoff) {
+  try {
+    safeGraphicsAtStartup = loadState().safeGraphics === true;
+    if (safeGraphicsAtStartup) app.disableHardwareAcceleration();
+  } catch { /* a default is fine */ }
+}
 
 app.whenReady().then(async () => {
   // app.quit() is asynchronous, so a copy that lost the lock still reaches
   // this point: without the guard it would create a window and take over the
   // overlay endpoint on its way out.
-  if (!singleInstance) return;
+  if (!singleInstance || devHandoff) return;
   // Registered here rather than at load: main.js is exercised in a plain vm
   // context by the tests, where src modules are stubbed and cannot be called.
   require('./src/overlay-ipc')({ app, ipcMain, dialog, shell, window: () => win, bridge: () => overlayBridge, language: desktopLanguage, exclusiveMutation });
@@ -697,7 +703,10 @@ app.whenReady().then(async () => {
   // who wants the app parked in the tray wants to see that it is.
   if (loadState().closeToTray !== false) ensureTray();
   try {
-    overlayBridge = await require('./src/overlay-bridge')({ BrowserWindow, userData: app.getPath('userData'), language: desktopLanguage });
+    overlayBridge = await require('./src/overlay-bridge')({
+      BrowserWindow, userData: app.getPath('userData'), language: desktopLanguage, safeGraphics: safeGraphicsAtStartup,
+      legacyProfile: process.platform === 'win32' && !process.env.NEURALFRAME_USER_DATA ? userProfile.migratedLegacyDir(app.getPath('userData')) : null,
+    });
     overlayBridge.refreshPreferences?.();
     if (quitting) overlayBridge.close();
   } catch (error) {
@@ -865,7 +874,7 @@ ipcMain.handle('save-diagnostics', async (event, dir, activity) => {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const picked = await dialog.showSaveDialog(window, {
     title: 'Save diagnostics',
-    defaultPath: path.join(app.getPath('documents'), `dlss5-swapper-diagnostics-${stamp}.txt`),
+    defaultPath: path.join(app.getPath('documents'), `NeuralFrame-diagnostics-${stamp}.txt`),
     filters: [{ name: 'Text', extensions: ['txt'] }]
   });
   if (picked.canceled || !picked.filePath) return { ok: false, cancelled: true };
@@ -1431,7 +1440,7 @@ ipcMain.handle('open', async (_event, dir) => {
 ipcMain.handle('open-component-folder', async (_event, dir, rel, scope) => {
   try {
     if (typeof dir !== 'string' || !lastGames.some(game => pathKey(game.dir) === pathKey(dir))) throw Error('无效的游戏目录');
-    const shared = path.join(app.getPath('userData'), 'reshade-vulkan');
+    const shared = userProfile.vulkanDirectory(app.getPath('userData'));
     let file;
     if (scope === 'game') file = journal.safePath(dir, rel);
     else if (scope === 'shared' && typeof rel === 'string' && path.resolve(path.dirname(rel)) === shared && /^ReShade(32|64)\.dll$/i.test(path.basename(rel))) {
@@ -1926,14 +1935,14 @@ async function checkRelease() {
       answer.updateMessage = error.message;
     }
   }
-  const repository = releaseDistribution?.channel === 'independent' ? releaseDistribution.releaseRepository : 'skyi7943-cmd/DLSS5-Swapper-Enhanced';
+  const repository = releaseDistribution?.channel === 'upstream' ? releaseDistribution.upstreamRepository : releaseDistribution?.releaseRepository;
   if (!repository || !/^[\w.-]+\/[\w.-]+$/.test(repository)) {
     return { ...answer, channel: 'independent', status: 'unconfigured',
       message: '独立分支尚未配置软件发布源；插件可在组件库中单独检查更新。' };
   }
   try {
     const response = await require('electron').net.fetch(`https://api.github.com/repos/${repository}/releases/latest`, {
-      headers: { 'User-Agent': `DLSS5-Swapper-Enhanced/${current}`, Accept: 'application/vnd.github+json' },
+      headers: { 'User-Agent': `NeuralFrame/${current}`, Accept: 'application/vnd.github+json' },
       signal: AbortSignal.timeout(8000)
     });
     if (!response.ok) throw Error(String(response.status));
@@ -2309,7 +2318,7 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi, re
   // Feeder and its helper. Never report a working installation if absent.
   if (route === 'feeder') {
     if (!p.source.feeder || !(target.bitness === 32 ? p.source.feeder.ok32 : p.source.feeder.ok64)) {
-      return { ok: false, message: 'Feeder payload is incomplete or from mixed releases. Reinstall the updated Swapper package.' };
+      return { ok: false, message: 'Feeder payload is incomplete or from mixed releases. Reinstall the updated NeuralFrame package.' };
     }
     const checks = [[target.bitness, path.dirname(target.path)]];
     if (target.bitness === 32) checks.push([64, path.join(path.dirname(target.path), 'host64')]);
@@ -2332,7 +2341,7 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi, re
     // so every DirectDraw install failed with errDgVoodooMissing (#292, #279).
     if (api === 'd3d8' || api === 'd3d9' || api === 'ddraw') {
       try {
-        p.source.feeder.dgVoodooDir = await ensureDgVoodoo(app.getPath('userData'));
+        p.source.feeder.dgVoodooDir = await ensureDgVoodoo(app.getPath('userData'), undefined, {payloadDir:resolvePayloadRoot()});
         send({ code: 'legacyWrapperReady', params: { api, bitness: target.bitness } });
       } catch (error) {
         return { ok: false, code: componentCode(error, 'legacyDownloadHint'), message: error.message };
@@ -2342,7 +2351,7 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi, re
 
   if (route === 'feeder') {
     try {
-      p.source.feeder.lumeniteRoot = await ensureLumenite(app.getPath('userData'), undefined, {optional:true});
+      p.source.feeder.lumeniteRoot = await ensureLumenite(app.getPath('userData'), undefined, {optional:true, payloadDir:resolvePayloadRoot()});
       send({ code: 'motionProviderReady', params: { provider: p.source.feeder.lumeniteRoot ? 'LumeniteFX Kernel 2.0' : 'vort_Motion' } });
     } catch (err) {
       if (err.code === 'errPreviewChanged') throw err;
@@ -2410,7 +2419,7 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi, re
       companions,
       reshadeSetup: p.reshadeSetup,
       setupRunner: proton ? createSetupRunner(proton) : undefined,
-      vulkanLayerTarget: path.join(app.getPath('userData'), 'reshade-vulkan'),
+      vulkanLayerTarget: userProfile.vulkanDirectory(app.getPath('userData')),
       // DirectX 11 (#328) and the wrapped DirectX 8/9 titles that become
       // DirectX 11 inside dgVoodoo (#343). Not DirectX 12, which never loads
       // d3d11.dll, and not OptiScaler, which has no ReShade of its own.
@@ -2467,7 +2476,7 @@ async function restoreGameFiles(event, dir) {
     await guards.assertGameClosed(dir, exe);
     if (!previewFs.active()) history().list([{ dir, name: gameName(dir) }], error => send({ code: 'historySaveWarning', params: { error: error.message } }));
     let clearedSelections = 0;
-    const restoreOptions = { userDataDir:app.getPath('userData'), vulkanLayerTarget: path.join(app.getPath('userData'), 'reshade-vulkan'),
+    const restoreOptions = { userDataDir:app.getPath('userData'), vulkanLayerTarget: userProfile.vulkanDirectory(app.getPath('userData')),
       finishRestore: async () => { clearedSelections = await components().clearSelection(dir); } };
     if (!await backends.restore(dir, send, manifest => { restoredManifest = manifest; }, restoreOptions)) return { ok: false, code: 'errNoBackup' };
     const result = previewFs.active() ? { ok: true, inventoryManifest: restoredManifest, clearedSelections } : { ok: true };
@@ -2921,7 +2930,7 @@ async function prepareComponents(request, dependencies, source) {
         continue;
       }
       send({stage:'prepare', name:dependency});
-      const options = {...downloadSourceOptions(source), onProgress:send, purgeOnAbort:() => request.discardOnAbort === true,
+      const options = {...downloadSourceOptions(source), payloadDir:resolvePayloadRoot(), onProgress:send, purgeOnAbort:() => request.discardOnAbort === true,
         fetcher:(...args) => require('electron').net.fetch(...args)};
       if (dependency === 'dgvoodoo') await ensureDgVoodoo(dir, signal, options);
       else if (dependency === 'lumenite') await ensureLumenite(dir, signal, options);

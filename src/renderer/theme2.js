@@ -51,9 +51,9 @@
     bar.id = 't2Bar';
     const logo = q('.brand img');
     bar.innerHTML = `
-      <div class="t2-wordmark" aria-label="DLSS 5 Swapper">
-        ${logo ? `<img src="${logo.getAttribute('src')}" alt="">` : '<b>DLSS 5</b>'}
-        <span>SWAPPER</span>
+      <div class="t2-wordmark" aria-label="NeuralFrame">
+        ${logo ? `<img src="${logo.getAttribute('src')}" alt="">` : ''}
+        <span>NeuralFrame</span>
       </div>
       <div class="t2-current" id="t2Current" aria-live="polite"></div>
       <button class="t2-search" id="t2Search" type="button">

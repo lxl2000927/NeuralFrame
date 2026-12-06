@@ -16,7 +16,7 @@ function load(t, { gotLock = true, isPackaged = false } = {}) {
   const main = path.resolve(__dirname, '../main.js');
   const realRequire = createRequire(main);
   const events = new Map();
-  const calls = { quit: 0, relaunch: 0 };
+  const calls = { quit: 0, relaunch: 0, release: 0 };
   const window = {
     minimized: true, shown: 0, focused: 0, restored: 0,
     isDestroyed: () => false,
@@ -34,6 +34,7 @@ function load(t, { gotLock = true, isPackaged = false } = {}) {
         setAppUserModelId() {}, whenReady: () => ({ then() {} }), getPath: () => root,
         getVersion: () => '0.0.0',
         requestSingleInstanceLock: () => gotLock,
+        releaseSingleInstanceLock() { calls.release++; },
         quit() { calls.quit++; },
         on: (name, fn) => events.set(name, fn)
       },
@@ -77,6 +78,18 @@ test('only the matching dev launcher restarts an idle main process, once', t => 
   const packaged = load(t, { isPackaged: true });
   packaged.events.get('second-instance')(null, [], root, { debugProject: root });
   assert.equal(packaged.calls.relaunch, 0);
+  const handoff = load(t);
+  const requestHandoff = project => handoff.events.get('second-instance')(null, [], root, {debugProject:project, devHandoff:true});
+  requestHandoff(path.join(root, 'other'));
+  vm.runInContext('mutationBusy = true', handoff.context);
+  requestHandoff(root);
+  assert.deepEqual(handoff.calls, {quit:0,relaunch:0,release:0});
+  vm.runInContext('mutationBusy = false', handoff.context);
+  requestHandoff(root);
+  requestHandoff(root);
+  assert.deepEqual(handoff.calls, {quit:1,relaunch:0,release:1});
+  packaged.events.get('second-instance')(null, [], root, {debugProject:root, devHandoff:true});
+  assert.equal(packaged.calls.quit, 0);
 });
 
 test('opening the app again raises the window that is already running', (t) => {

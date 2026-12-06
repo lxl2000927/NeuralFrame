@@ -25,6 +25,7 @@ function launch(profile) {
       if (name === './package.json') return { version: 'test' };
       if (name === './src/core/preview-fs') return require('../src/core/preview-fs');
       if (name === './src/core/path-key') return require('../src/core/path-key');
+      if (name === './src/core/user-profile') return require('../src/core/user-profile');
       if (name === './src/hardware-ipc') return require('../src/hardware-ipc');
       if (name.startsWith('./src/')) return {};
       return require(name);

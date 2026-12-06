@@ -6,6 +6,7 @@
 const fs = require('./preview-fs').fs;
 const os = require('os');
 const path = require('path');
+const {userDataPath, vulkanDirectory} = require('./user-profile');
 const { execFile } = require('child_process');
 const pe = require('./pe');
 const journal = require('./file-journal');
@@ -653,7 +654,7 @@ async function applyCombinedStages(gameDir, config, onLog) {
     : mfgMode === undefined ? savedStacks?.configuredRuntimeStacks.neural : null;
   const effectiveRuntimeStack = config.runtimeStack || moduleStack || savedStacks?.configuredRuntimeStack ||
     defaultRuntimeStackForGpu(hardware.gpu, !gpuName ? effectiveProfile : null);
-  const effectiveUserDataDir = userDataDir || path.join(os.homedir(), 'AppData', 'Roaming', 'dlss5-swapper-enhanced');
+  const effectiveUserDataDir = userDataDir || userDataPath();
   function selectedSource(models, id) {
     const cached = neuralModels.findLocalModel(models,id,config.neuralModelSha256);
     if (cached) return cached;
@@ -906,7 +907,7 @@ async function applyCombinedStages(gameDir, config, onLog) {
         source: probe,
         reshadeSetup,
         setupRunner: config.setupRunner,
-        vulkanLayerTarget: path.join(effectiveUserDataDir, 'reshade-vulkan'),
+        vulkanLayerTarget: vulkanDirectory(effectiveUserDataDir),
         userDataDir:effectiveUserDataDir,
         reshadeProxy: safeHook.proxy || 'dxgi',
         installReShade: true,

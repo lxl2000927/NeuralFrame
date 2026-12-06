@@ -15,12 +15,7 @@
 // fixed it, which rules out quarantine and points at the self-extraction.
 const path = require('node:path');
 
-// The portable build unpacks itself here on every launch. The name is fixed as
-// of 2.2.4 so an antivirus exclusion survives an upgrade - which also means a
-// half-extracted folder survives one, and deleting it is the first thing to try.
-const PORTABLE_DIR = 'DLSS5-Swapper';
-
-function missingPayload({ packaged, resourcesPath, appRoot, portable = false, temp = null }) {
+function missingPayload({ packaged, resourcesPath, appRoot, portable = false }) {
   const directory = path.join(packaged ? resourcesPath : appRoot, 'payload');
   if (!packaged) {
     return {
@@ -28,9 +23,8 @@ function missingPayload({ packaged, resourcesPath, appRoot, portable = false, te
       message: `The payload is missing or incomplete at ${directory}. Run "npm run payload" from the project directory.`
     };
   }
-  const unpack = temp ? path.join(temp, PORTABLE_DIR) : '%TEMP%' + path.sep + PORTABLE_DIR;
   const cause = portable
-    ? `Close the app, delete ${unpack}, and start it again - the portable build re-extracts itself there each time, and it can be left half-finished. If it comes back, your antivirus is blocking the extraction: exclude that folder, or use the installer instead.`
+    ? 'Close NeuralFrame and run the portable executable again to extract a fresh copy. If extraction keeps failing, use the installer instead.'
     : `Your antivirus has most likely quarantined them - parts of the payload are unsigned native DLLs. Check its quarantine and restore them, exclude the app's folder, then install the app again.`;
   return {
     code: 'errPayloadMissing',
@@ -38,4 +32,4 @@ function missingPayload({ packaged, resourcesPath, appRoot, portable = false, te
   };
 }
 
-module.exports = { missingPayload, PORTABLE_DIR };
+module.exports = { missingPayload };

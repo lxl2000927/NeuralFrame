@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const {vulkanDirectory} = require('./user-profile');
 const crypto = require('crypto');
 const preview = require('./preview-fs');
 const pe = require('./pe');
@@ -156,7 +157,7 @@ class ComponentReview {
         loaded: 'unknown', backup,
         lockState: lock ? (lock.sha256 === info?.sha256 ? 'match' : 'drift') : null });
     }
-    const sharedRoot = path.join(path.dirname(this.root), 'reshade-vulkan');
+    const sharedRoot = vulkanDirectory(path.dirname(this.root));
     const sharedNames = new Set(Object.keys(record.lock?.sharedFiles || {}).map(file=>{
       if (key(path.dirname(file))!==key(sharedRoot) || !/^ReShade(32|64)\.dll$/i.test(path.basename(file))) throw err('errComponentRecord','共享组件锁定路径无效');
       return path.basename(file);
@@ -198,7 +199,7 @@ class ComponentReview {
     const lock = this.read(dir).lock;
     const conflicts = [];
     // A shared Vulkan DLL must also respect locks belonging to other games.
-    const sharedRoot = path.join(path.dirname(this.root), 'reshade-vulkan');
+    const sharedRoot = vulkanDirectory(path.dirname(this.root));
     const sharedChanges = rows.filter(row => row.scope === 'shared' && row.action !== 'keep' &&
       key(path.dirname(row.rel)) === key(sharedRoot) && /^ReShade(32|64)\.dll$/i.test(path.basename(row.rel)));
     if (sharedChanges.length && fs.existsSync(this.root)) for (const name of fs.readdirSync(this.root).filter(n=>/^[a-f0-9]{64}\.json$/.test(n))) {

@@ -15,11 +15,15 @@ npm start
 
 如果 npm 禁用了依赖安装脚本、导致 Electron 可执行文件缺失，可显式执行 node node_modules/electron/install.js 下载锁定的 Electron 运行环境，再启动。
 
+桌面 UI 开发用 `npm run dev`。如果正在运行正式版，先从系统托盘退出。开发窗口沿用本机游戏库和设置，保存 CSS 或 React 组件后会自动刷新。修改 Electron 主进程后，可用 `npm run dev -- --restart-debug` 重启当前项目的开发窗口并继续热刷新。若有部署操作正在进行，请在操作完成后运行重启命令。从托盘退出开发窗口也会停止 Vite。
+
 在仓库根目录运行命令，以 [package.json](../package.json) 的脚本为准。`npm start` 先通过 `prestart` 准备许可、检查类型并构建 [React 主界面](../ui/src/)，再启动 Electron 加载 `src/ui-dist/index.html`。`npm run dev:ui` 只启动 Vite，不启动 Electron 或提供本机接口。[src/renderer/](../src/renderer/) 是旧界面及仍在使用的叠加层、筛选等资源，不是当前主窗口入口，也不能整目录删除。
 
 ## 原生小组件与按需组件
 
 配套源码包 `NeuralFrame-<版本>-Source.zip` 另带 `dist/runtime-bootstrap/` 和 `dist/overlay/`，用于中文适配、预加载器、F8 桥接及许可证。GitHub 自动生成的 Source code 归档只含仓库文件。使用 Git 克隆时，也可以从同版本程序的 `resources/payload/` 和 `resources/overlay/` 复制到上述两个目录。
+
+F8 插件从 `package.json` 的 `distribution.userDataDirectory` 编译用户目录和管道名。更新此字段后，运行 `npm run overlay:build` 重建插件，再用 `node scripts/test-overlay-profile.js` 核对二进制文件。
 
 从源码重建 Home 单遍面板和 F7 监控时，先运行 `npm run overlay:prepare`，再运行 `powershell -ExecutionPolicy Bypass -File scripts/build-zh-cn-addon.ps1 -Stage`。脚本将 32 / 64 位插件写入 bootstrap、更新清单指纹，并同步已有的开发载荷 `payload/`。打包前运行 `node scripts/verify-runtime-bootstrap.js` 校验文件。发行程序内置启动资源，大型运行库和插件按清单在使用时下载并校验 SHA-256。[组件来源与分发方式](COMPONENTS.md)
 
@@ -73,7 +77,7 @@ npm test
 
 `node scripts/qa-neuralframe.cjs` 将本机游戏列表、已有封面和组件发布索引复制到隔离配置，通过真实游戏目录检查桌面界面。脚本在支持调整倍率的游戏上检查草稿与撤销，列表中存在鸣潮、星穹铁道时还会检查其诊断与组件标签。截图默认写入系统临时目录，也可通过 `NEURALFRAME_QA_OUT` 指定输出目录。
 
-可设置 NEURALFRAME_USER_DATA 为独立测试目录。开发模式默认使用与发行版相同的按需组件路径，仅 `DLSS5_LIGHTWEIGHT=0` 显式切回完整本地载荷。普通应用继续沿用原配置目录，保留已有缓存和锁定记录。
+开发模式和发行版默认共用 NeuralFrame 用户数据目录，可设置 `NEURALFRAME_USER_DATA` 指向独立测试目录。开发模式默认按需加载组件，设置 `DLSS5_LIGHTWEIGHT=0` 可切回完整本地载荷。
 
 ### 制作发行包
 

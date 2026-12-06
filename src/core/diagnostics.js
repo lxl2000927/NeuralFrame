@@ -140,7 +140,7 @@ function report({ gameDir, exeDir, userData, facts = {}, now = new Date(), appro
   const found = sources({ gameDir, exeDir, userData })
     .filter(item => !approved || approved.has(path.resolve(item.file).toLowerCase()));
   const head = [
-    `DLSS 5 Swapper diagnostics`,
+    'NeuralFrame diagnostics',
     `generated: ${now.toISOString()}`,
     ...Object.entries(facts)
       .filter(([, value]) => value !== undefined && value !== null && value !== '')

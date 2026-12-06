@@ -21,27 +21,13 @@ const DGVOODOO = {
 };
 
 // 优先从内置离线 payload 查找已验证 SHA-256 的组件压缩包（彻底免除国内用户的 GitHub 网络依赖）
-function findBundledComponent(fileName, expectedSha256) {
-  const os = require('os');
-  const tempDirs = [];
-  try {
-    const tmp = os.tmpdir();
-    for (const name of fs.readdirSync(tmp)) {
-      if (/^DLSS5-Swapper/i.test(name)) {
-        tempDirs.push(path.join(tmp, name, 'resources', 'payload', 'enhanced', 'components', fileName));
-      } else if (/^ns[a-z0-9]+\.tmp$/i.test(name)) {
-        tempDirs.push(path.join(tmp, name, 'app', 'resources', 'payload', 'enhanced', 'components', fileName));
-        tempDirs.push(path.join(tmp, name, '7z-out', 'resources', 'payload', 'enhanced', 'components', fileName));
-      }
-    }
-  } catch {}
+function findBundledComponent(fileName, expectedSha256, payloadDir) {
   const candidates = [
+    payloadDir ? path.join(payloadDir, 'enhanced', 'components', fileName) : null,
     process.resourcesPath ? path.join(process.resourcesPath, 'payload', 'enhanced', 'components', fileName) : null,
     path.resolve(__dirname, '..', '..', 'payload', 'enhanced', 'components', fileName),
     process.env.PORTABLE_EXECUTABLE_DIR ? path.join(process.env.PORTABLE_EXECUTABLE_DIR, 'payload', 'enhanced', 'components', fileName) : null,
     process.env.PORTABLE_EXECUTABLE_DIR ? path.join(process.env.PORTABLE_EXECUTABLE_DIR, 'resources', 'payload', 'enhanced', 'components', fileName) : null,
-    ...tempDirs,
-    path.join('E:\\DLSS5-Swapper-Enhanced\\payload\\enhanced\\components', fileName)
   ].filter(Boolean);
   for (const cand of candidates) {
     if (fs.existsSync(cand) && cached(cand, expectedSha256)) return cand;
@@ -57,7 +43,7 @@ async function ensureDgVoodoo(cacheRoot, signal, options) {
     require('./preview-fs').external('需要先准备 dgVoodoo 缓存（不会修改游戏）', 'dgvoodoo');
   }
   if (!cached(archive, DGVOODOO.sha256)) {
-    const bundled = findBundledComponent(`dgVoodoo2-${DGVOODOO.version}.zip`, DGVOODOO.sha256);
+    const bundled = findBundledComponent(`dgVoodoo2-${DGVOODOO.version}.zip`, DGVOODOO.sha256, options?.payloadDir);
     if (bundled) {
       await fs.promises.mkdir(path.dirname(archive), { recursive: true });
       await fs.promises.copyFile(bundled, archive);
@@ -221,7 +207,7 @@ async function ensureLumenite(cacheRoot, signal, {optional = false, ...options} 
   require('./preview-fs').external('需要先准备 LumeniteFX 缓存（不会修改游戏）', 'lumenite');
   if (!cached(archive, LUMENITE.sha256)) {
     try { await fs.promises.unlink(archive); } catch {}
-    const bundled = findBundledComponent(`LumeniteFX-${LUMENITE.commit.slice(0, 8)}.zip`, LUMENITE.sha256);
+    const bundled = findBundledComponent(`LumeniteFX-${LUMENITE.commit.slice(0, 8)}.zip`, LUMENITE.sha256, options.payloadDir);
     if (bundled) {
       await fs.promises.mkdir(path.dirname(archive), { recursive: true });
       await fs.promises.copyFile(bundled, archive);

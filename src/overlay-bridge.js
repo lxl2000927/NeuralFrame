@@ -7,7 +7,7 @@ const protocol = require('./overlay-protocol');
 const preferences=require('./overlay-preferences');
 const { ipcMain } = require('electron');
 
-module.exports = async function startOverlayBridge({ BrowserWindow, userData, language = () => 'zh', idleTakeoverMs = 5000 }) {
+module.exports = async function startOverlayBridge({ BrowserWindow, userData, legacyProfile, language = () => 'zh', safeGraphics = false, idleTakeoverMs = 5000 }) {
   const token = crypto.randomBytes(16).toString('hex');
   const endpoint = path.join(userData, 'overlay-bridge.endpoint');
   // The add-on composes the same name from LAB_OVERLAY_PROFILE (see
@@ -22,12 +22,35 @@ module.exports = async function startOverlayBridge({ BrowserWindow, userData, la
   // How long an unreachable game may hold the single connection.
   const IDLE_TAKEOVER_MS = idleTakeoverMs;
   let server = null;
+  let legacyServer = null;
+  const legacyEndpoint = legacyProfile && path.join(legacyProfile, 'overlay-bridge.endpoint');
+  function readEndpoint(file) {
+    const stat = fs.lstatSync(file, {throwIfNoEntry:false});
+    if (!stat) return null;
+    if (!stat.isFile() || stat.size !== 32) return undefined;
+    const value = fs.readFileSync(file, 'utf8');
+    return /^[0-9a-f]{32}$/.test(value) ? value : undefined;
+  }
+  function publishEndpoint(file) {
+    const temp = file + '.' + token;
+    fs.writeFileSync(temp, token, {flag:'wx', mode:0o600});
+    try { fs.renameSync(temp, file); } finally { fs.rmSync(temp, {force:true}); }
+  }
   let runtimeStatus = null, session = 0, commandTime = 0, commandCount = 0;
   const win = new BrowserWindow({ show: false, width: protocol.WIDTH, height: 900, transparent: true, frame: false,
     webPreferences: { preload: path.join(__dirname, '../overlay-preload.js'), offscreen: true, contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false, spellcheck: false } });
   const preferenceChanged = (dir, value) => {
-    if (dir === userData && !closed && !win.isDestroyed())
-      win.webContents.send('lab-overlay-preferences', { ...value, language: language() });
+    if (dir === userData && !closed && !win.isDestroyed()) {
+      win.webContents.send('lab-overlay-preferences', { ...value, language: language(), safeGraphics });
+      if (legacyServer?.listening && fs.existsSync(legacyEndpoint)) {
+        try {
+          if (readEndpoint(legacyEndpoint) === token) {
+            const {hotkey} = preferences.read(legacyProfile);
+            if (hotkey.key !== value.hotkey.key || hotkey.mods !== value.hotkey.mods) preferences.save(legacyProfile, {hotkey:value.hotkey});
+          }
+        } catch (error) { console.warn('Legacy overlay hotkey:', error.message); }
+      }
+    }
   };
   const refreshPreferences = () => preferenceChanged(userData, preferences.read(userData));
   const control = (event, command) => {
@@ -91,11 +114,13 @@ module.exports = async function startOverlayBridge({ BrowserWindow, userData, la
   function close() {
     if (closed) return; closed = true;
     preferences.events.removeListener('change',preferenceChanged);
-    client?.destroy(); server?.close();
+    client?.destroy(); server?.close(); legacyServer?.close();
     ipcMain.removeListener('lab-overlay-control', control);
     ipcMain.removeListener('lab-overlay-resize', resize);
     if (!win.isDestroyed()) win.destroy();
-    try { if (fs.readFileSync(endpoint, 'utf8') === token) fs.unlinkSync(endpoint); } catch {}
+    for (const file of [endpoint, legacyEndpoint].filter(Boolean)) {
+      try { if (readEndpoint(file) === token) fs.unlinkSync(file); } catch {}
+    }
   }
   win.webContents.on('render-process-gone', (_event, details) => { console.error('Lab overlay renderer stopped:', details.reason); close(); });
   win.on('closed', close);
@@ -111,7 +136,7 @@ module.exports = async function startOverlayBridge({ BrowserWindow, userData, la
   win.webContents.enableDeviceEmulation({ screenPosition: 'desktop', screenSize: { width: protocol.WIDTH, height }, deviceScaleFactor: 1, viewSize: { width: protocol.WIDTH, height }, viewPosition: { x: 0, y: 0 }, scale: 1 });
   ready = true;
   win.webContents.invalidate();
-  server = net.createServer(socket => {
+  const acceptClient = socket => {
     // One test game at a time: a second process must not alter its controls.
     // But a game that crashed or was killed can leave its end of the pipe open
     // with nobody behind it, and every game after that was refused and left
@@ -177,11 +202,35 @@ module.exports = async function startOverlayBridge({ BrowserWindow, userData, la
     });
     sendLatest();
     win.webContents.invalidate();
-  });
+  };
+    server = net.createServer(acceptClient);
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(pipeName, resolve); });
     server.on('error', error => { console.error('Lab overlay transport:', error.message); close(); });
     fs.mkdirSync(userData, { recursive: true });
-    fs.writeFileSync(endpoint, token, { mode: 0o600 });
+    publishEndpoint(endpoint);
+    // Previously installed native F8 add-ons hardcode both the old directory
+    // and pipe prefix. Both listeners feed the same single-client session.
+    if (legacyEndpoint && legacyProfile !== userData) {
+      try {
+        const prefix = path.basename(legacyProfile) + '-overlay-';
+        const prior = readEndpoint(legacyEndpoint);
+        const available = prior === null || (prior &&
+          !fs.readdirSync('\\\\.\\pipe\\').some(name => name.toLowerCase() === (prefix + prior).toLowerCase()));
+        if (available) {
+          legacyServer = net.createServer(acceptClient);
+          await new Promise((resolve, reject) => {
+            legacyServer.once('error', reject);
+            legacyServer.listen('\\\\.\\pipe\\' + prefix + token, resolve);
+          });
+          legacyServer.on('error', error => console.warn('Legacy overlay transport:', error.message));
+          publishEndpoint(legacyEndpoint);
+          refreshPreferences();
+        }
+      } catch (error) {
+        legacyServer?.close();
+        console.warn('Legacy overlay bridge:', error.message);
+      }
+    }
   } catch (error) { close(); throw error; }
   // What the Overlay page shows instead of leaving someone to guess why the
   // panel in the game says it is still waiting.

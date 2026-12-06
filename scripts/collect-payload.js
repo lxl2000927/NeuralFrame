@@ -22,13 +22,10 @@ const COMPONENTS = {
   reshadeUiHeader: ['ReShadeUI.fxh', 'https://raw.githubusercontent.com/crosire/reshade-shaders/ee30868391d4ad103db60489820102d8fd40e3c1/Shaders/ReShadeUI.fxh', '78adf672df47460297eb9fe6dd238d2aafa24510b52b84feb1a745dff70eb901']
 };
 
-// Where the DLSS 5 files and the ReShade installer normally live on this
-// machine. Override either with an argument: npm run payload -- <dlss5Dir>
+// Collect from the supplied source or the checkout's payload source folder.
 const DEFAULT_SOURCES = [
   process.argv[2],
-  path.resolve(ROOT, '..'),
-  path.join(os.homedir(), 'OneDrive', 'Desktop', 'dlss 5 swapper'),
-  path.join(os.homedir(), 'Desktop', 'dlss 5 swapper')
+  path.join(ROOT, 'vendor', 'payload-source')
 ].filter(Boolean);
 
 // vendor/ comes first: a copy that lives with the project cannot be cleaned
@@ -57,7 +54,7 @@ async function pinned(component) {
   const dest = path.join(CACHE, name);
   if (fs.existsSync(dest) && sha256(dest) === expected) return dest;
   console.log(`  downloading ${name}`);
-  const response = await fetch(url, { headers: { 'User-Agent': 'DLSS5-Swapper-build' } });
+  const response = await fetch(url, { headers: { 'User-Agent': 'NeuralFrame-build' } });
   if (!response.ok) throw new Error(`Download failed (${response.status}): ${url}`);
   fs.writeFileSync(dest, Buffer.from(await response.arrayBuffer()));
   const actual = sha256(dest);
@@ -111,15 +108,15 @@ function findReShadeSetup() {
 }
 
 // The two RenoDX consumers this app can install, each pinned by release URL
-// and digest in src/core/renodx-release.js. A copy sitting beside the source
-// tree is still accepted - a build machine without a network keeps working -
+// and digest in src/core/renodx-release.js. A copy in the selected source
+// directory is still accepted - a build machine without a network keeps working -
 // but it has to be the pinned file, because the digest is the only thing
 // standing between the build and a file that merely has the right name.
 const RENODX = { 'renodx-dlss5.addon64': renodx.CONSUMER, 'renodx-dlss.addon64': renodx.MULTIPASS };
 
 async function findRenoDxAddon(sourceDir, wanted) {
   const release = RENODX[wanted];
-  for (const dir of [sourceDir, path.resolve(ROOT, '..'), ...DEFAULT_SOURCES]) {
+  for (const dir of new Set([sourceDir, ...DEFAULT_SOURCES])) {
     let files = [];
     try { files = fs.readdirSync(dir); } catch { continue; }
     const name = files.find((file) => file.toLowerCase() === wanted);
@@ -239,7 +236,7 @@ async function main() {
 const source = findSource();
 if (!source) {
   console.error('لم يتم العثور على ملفات DLSS 5 / DLSS 5 files not found.');
-  console.error('Pass the folder explicitly:  npm run payload -- "C:\\path\\to\\dlss 5 swapper"');
+  console.error('Pass the source folder explicitly: npm run payload -- "C:\\path\\to\\payload-source"');
   process.exit(1);
 }
 
@@ -300,7 +297,7 @@ fs.mkdirSync(EXTRAS, { recursive: true });
 const base = path.basename(addon).toLowerCase();
 const deprecated = new Set(['76e8a0c90a6b99a7']);
 let extras = 0;
-for (const dir of [path.resolve(ROOT, '..'), ...DEFAULT_SOURCES]) {
+for (const dir of DEFAULT_SOURCES) {
   let entries = [];
   try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
   for (const e of entries) {
@@ -333,7 +330,7 @@ async function pinned(component) {
   const dest = path.join(CACHE, name);
   if (fs.existsSync(dest) && sha256(dest) === expected) return dest;
   console.log(`  downloading ${name}`);
-  const response = await fetch(url, { headers: { 'User-Agent': 'DLSS5-Swapper-build' } });
+  const response = await fetch(url, { headers: { 'User-Agent': 'NeuralFrame-build' } });
   if (!response.ok) throw new Error(`Download failed (${response.status}): ${url}`);
   fs.writeFileSync(dest, Buffer.from(await response.arrayBuffer()));
   const actual = sha256(dest);
@@ -356,12 +353,8 @@ console.log(`  (${extras} optional add-on build${extras === 1 ? '' : 's'} bundle
 // Staged like the payload so electron-builder ships it as resources/overlay.
 const OVERLAY_BIN = path.join(ROOT, 'overlay-bin');
 fs.rmSync(OVERLAY_BIN, { recursive: true, force: true });
-const overlayBuilds = [
-  path.join(ROOT, 'dist', 'overlay', 'dlss5-lab-overlay.addon64'),
-  path.join(ROOT, '..', 'lab', 'dist', 'overlay', 'dlss5-lab-overlay.addon64')
-];
-const overlayBuild = overlayBuilds.find((f) => fs.existsSync(f));
-if (overlayBuild) copyFile(overlayBuild, path.join(OVERLAY_BIN, 'dlss5-lab-overlay.addon64'));
+const overlayBuild = path.join(ROOT, 'dist', 'overlay', 'dlss5-lab-overlay.addon64');
+if (fs.existsSync(overlayBuild)) copyFile(overlayBuild, path.join(OVERLAY_BIN, 'dlss5-lab-overlay.addon64'));
 else console.warn('  ! overlay add-on not built - the Overlay page will offer no built-in entry');
 
 const reshade = findReShadeSetup();

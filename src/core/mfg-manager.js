@@ -5,7 +5,7 @@
 // NVIDIA DLSS-G x2/x3/x4 多帧生成配置、注入器冲突检测、自动备份、一键恢复与真实运行时状态验证。
 
 const fs = require('./preview-fs').fs;
-const os = require('os');
+const {userDataPath} = require('./user-profile');
 const path = require('path');
 const { resolvePayloadDir } = require('./payload-root');
 const crypto = require('crypto');
@@ -837,7 +837,7 @@ async function applyMfgConfiguration(gameDir, options = {}, onLog = () => {}) {
 
       await require('./optional-graphics').prepareReShadeHost({
         gameDir,exe:scan.chosen,manifest,payloadDir:effectivePayloadDir,
-        userDataDir:options.userDataDir || path.join(os.homedir(),'AppData','Roaming','dlss5-swapper-enhanced'),
+        userDataDir:options.userDataDir || userDataPath(),
         reshadeProxy:options.reshadeProxy,registryRunner:options.registryRunner
       },onLog);
       await mfgFiles.install(gameDir, manifest, files, srcAddon, addonDest, {

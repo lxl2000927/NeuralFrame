@@ -1,16 +1,3 @@
-// Which %APPDATA% folder holds the bridge endpoint, the hotkey preferences
-// and the pipe name. scripts/build-overlay.ps1 passes it as a bare token
-// (-DLAB_OVERLAY_PROFILE=dlss5-swapper) because quotes in a -D flag do not
-// survive the shell; the widening happens here instead.
-#ifndef LAB_OVERLAY_PROFILE
-#define LAB_OVERLAY_PROFILE dlss5-lab
-#endif
-#define LAB_PROFILE_STR2(x) #x
-#define LAB_PROFILE_STR(x) LAB_PROFILE_STR2(x)
-#define LAB_PROFILE_WIDE2(x) L##x
-#define LAB_PROFILE_WIDE(x) LAB_PROFILE_WIDE2(x)
-#define LAB_PROFILE_W LAB_PROFILE_WIDE(LAB_PROFILE_STR(LAB_OVERLAY_PROFILE))
-
 // SPDX-License-Identifier: MIT
 // Exact Chromium UI from the app, transported as interactive pixels. This add-on
 // does NOT implement NVIDIA DLSS. The automatic per-build adapter delegates real
@@ -36,8 +23,8 @@
 #include "renodx-ui-probe.hpp"
 #endif
 
-extern "C" __declspec(dllexport) const char *NAME = "DLSS 5 Swapper Overlay";
-extern "C" __declspec(dllexport) const char *DESCRIPTION = "F8: compact panel. Keep DLSS 5 Swapper open. The game's input is held while the panel is open. Automatic experimental RenoDX v4.7 bridge controls original NR settings; exact binary required. Original ReShade/RenoDX windows remain available.";
+extern "C" __declspec(dllexport) const char *NAME = "NeuralFrame Overlay";
+extern "C" __declspec(dllexport) const char *DESCRIPTION = "F8: compact panel. Keep NeuralFrame open. The game's input is held while the panel is open. Automatic experimental RenoDX v4.7 bridge controls original NR settings; exact binary required. Original ReShade/RenoDX windows remain available.";
 extern "C" __declspec(dllexport) const char *AUTHOR = "DLSS 5 Swapper";
 extern "C" void lab_imgui_vec2(void *, float *, float *);
 static_assert(IMGUI_VERSION_NUM == 19250, "Revalidate the ReShade/ImGui ABI before changing SDKs");
@@ -387,7 +374,7 @@ void draw(reshade::api::effect_runtime *runtime) {
     }
     if (!bridge.connected() || bridge.pixels.empty()) {
         release_texture(runtime, s); s.dragging = s.focused = s.hovered = false; s.last_status.clear();
-        ImGui::TextWrapped("DLSS 5 Swapper must remain open. Waiting for the shared panel design (one test game at a time)...");
+        ImGui::TextWrapped("NeuralFrame must remain open. Waiting for the shared panel design (one test game at a time)...");
         return;
     }
     const auto upload = next_frame_upload(s.texture.handle != 0, s.texture_height, s.uploaded, bridge.height, bridge.sequence);
@@ -503,9 +490,9 @@ void draw(reshade::api::effect_runtime *runtime) {
 void reloaded(reshade::api::effect_runtime *runtime) { state_for(runtime).live.dirty = true; }
 void controls(reshade::api::effect_runtime *runtime) {
     auto &s = state_for(runtime);
-    ImGui::TextWrapped("Optional compact overlay. Choose its hotkey on the Overlay page in DLSS 5 Swapper (default F8). Home keeps the original tools available.");
+    ImGui::TextWrapped("Optional compact overlay. Choose its hotkey on the Overlay page in NeuralFrame (default F8). Home keeps the original tools available.");
     if (ImGui::Button("Open compact overlay")) { panel_open = true; runtime->open_overlay(false, reshade::api::input_source::none); }
-    ImGui::TextWrapped("Keep DLSS 5 Swapper open. Drag the panel header to move it. Escape closes only the compact panel. While the panel is open the game receives no mouse or keyboard input.");
+    ImGui::TextWrapped("Keep NeuralFrame open. Drag the panel header to move it. Escape closes only the compact panel. While the panel is open the game receives no mouse or keyboard input.");
     ImGui::TextWrapped("The compact panel automatically connects to a verified RenoDX build using an experimental adapter. It redirects RenoDX's UI dispatch temporarily; unsupported builds are refused. Original settings are saved by RenoDX.");
 }
 void compact_draw(reshade::api::effect_runtime *runtime) {
@@ -571,12 +558,12 @@ void compact_draw(reshade::api::effect_runtime *runtime) {
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon, HMODULE reshade_module) {
     if (registered) return true;
     if (!reshade::register_addon(addon, reshade_module)) return false;
-    reshade::register_overlay("DLSS 5 Swapper", controls);
+    reshade::register_overlay("NeuralFrame", controls);
     reshade::register_event<reshade::addon_event::destroy_effect_runtime>(destroy);
     reshade::register_event<reshade::addon_event::reshade_reloaded_effects>(reloaded);
     reshade::register_event<reshade::addon_event::reshade_overlay>(compact_draw);
     registered = true;
-    reshade::log::message(reshade::log::level::debug, "DLSS 5 Swapper shared surface registered. RenoDX UI adapter connects automatically, is experimental and hash-pinned. Keep DLSS 5 Swapper open.");
+    reshade::log::message(reshade::log::level::debug, "NeuralFrame shared surface registered. RenoDX UI adapter connects automatically, is experimental and hash-pinned. Keep NeuralFrame open.");
     return true;
 }
 extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon, HMODULE reshade_module) {
@@ -584,7 +571,7 @@ extern "C" __declspec(dllexport) void AddonUninit(HMODULE addon, HMODULE reshade
     reshade::unregister_event<reshade::addon_event::reshade_overlay>(compact_draw);
     reshade::unregister_event<reshade::addon_event::destroy_effect_runtime>(destroy);
     reshade::unregister_event<reshade::addon_event::reshade_reloaded_effects>(reloaded);
-    reshade::unregister_overlay("DLSS 5 Swapper", controls);
+    reshade::unregister_overlay("NeuralFrame", controls);
     while (!surfaces.empty()) destroy(surfaces.begin()->first);
     reshade::unregister_addon(addon, reshade_module); registered = false;
 }

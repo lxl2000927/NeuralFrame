@@ -3,7 +3,7 @@
 // No game deployment, package build or release publishing happens here.
 const fs = require('node:fs');
 const path = require('node:path');
-const os = require('node:os');
+const {defaultAppData, existingUserDataPath, legacyName} = require('../src/core/user-profile');
 const { RuntimePayload } = require('../src/core/runtime-payload');
 const { DGVOODOO, LUMENITE, cached, fetchVerified } = require('../src/core/runtime-components');
 const { distribution } = require('../package.json');
@@ -11,8 +11,12 @@ const { distribution } = require('../package.json');
 async function main() {
   if (!process.argv[2]) throw Error('Usage: node --use-env-proxy scripts/prepare-test-payload.js <test-cache-directory> [payload-source ...]');
   const destination = path.resolve(process.argv[2]);
-  const appData = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), distribution.userDataDirectory);
-  if (destination.toLowerCase() === path.resolve(appData).toLowerCase()) throw Error('Choose an isolated test directory, not the application profile.');
+  const base = defaultAppData();
+  const appData = existingUserDataPath(base);
+  for (const profile of [appData, path.join(base, distribution.userDataDirectory), path.join(base, legacyName)]) {
+    const rel = path.relative(profile, destination);
+    if (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep)) throw Error('Choose a test directory outside the application profiles.');
+  }
   const existing = new RuntimePayload(appData);
   let lastProgress = '';
   const runtime = new RuntimePayload(destination, {

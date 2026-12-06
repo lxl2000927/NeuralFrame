@@ -1,4 +1,5 @@
 'use strict';
+const {vulkanDirectory} = require('./user-profile');
 
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -189,7 +190,7 @@ async function prepareReShadeHost({gameDir,exe,manifest,payloadDir,userDataDir,r
   const layer = require('./vulkan-layer');
   const sourceDir = path.join(payloadDir,'reshade-vulkan');
   if (exe.api === 'vulkan') {
-    manifest.vulkanLayer = await layer.register({sourceDir,targetDir:path.join(userDataDir,'reshade-vulkan'),
+    manifest.vulkanLayer = await layer.register({sourceDir,targetDir:vulkanDirectory(userDataDir),
       gameDir,bitness:exe.bitness,runner:registryRunner,requireAddonHost:true});
     await apply.retireVulkanDxgi(manifest,gameDir,bin);
     return;
@@ -361,7 +362,7 @@ async function install(options) {
       if (!manifest.vulkanLayer?.manifest || !fs.existsSync(manifest.vulkanLayer.manifest)) {
         manifest.vulkanLayer = await require('./vulkan-layer').register({
           sourceDir: path.join(payloadDir, 'reshade-vulkan'),
-          targetDir: path.join(userDataDir, 'reshade-vulkan'),
+          targetDir: vulkanDirectory(userDataDir),
           gameDir,
           bitness,
           runner: options.registryRunner,
@@ -443,7 +444,7 @@ async function install(options) {
         if (process.platform !== 'win32') throw fail('Vulkan ReShade 需要 Windows 的层注册。');
         manifest.vulkanLayer = await require('./vulkan-layer').register({
           sourceDir: path.join(payloadDir, 'reshade-vulkan'),
-          targetDir: path.join(userDataDir, 'reshade-vulkan'),
+          targetDir: vulkanDirectory(userDataDir),
           gameDir,
           bitness,
           runner: options.registryRunner,

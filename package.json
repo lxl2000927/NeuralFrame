@@ -2,7 +2,7 @@
   "name": "neuralframe",
   "version": "0.1.5",
   "distribution": {
-    "userDataDirectory": "dlss5-swapper-enhanced",
+    "userDataDirectory": "NeuralFrame",
     "channel": "independent",
     "releaseRepository": "lxl2000927/NeuralFrame",
     "upstreamVersion": "2.3.1",
@@ -29,6 +29,7 @@
     "overlay:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-overlay.ps1",
     "overlay:prepare": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/prepare-overlay.ps1",
     "prebuild:portable": "npm run build:prepare",
+    "dev": "node scripts/dev-desktop.mjs",
     "dev:ui": "vite",
     "check:ui": "tsc --noEmit",
     "build:ui": "tsc --noEmit && vite build",
@@ -119,7 +120,7 @@
         "deb"
       ],
       "category": "Game",
-      "maintainer": "skyi7943-cmd",
+      "maintainer": "lxl2000927",
       "icon": "assets/neuralframe/mark.png",
       "artifactName": "NeuralFrame-${version}-${arch}.${ext}"
     },

@@ -8,7 +8,22 @@ const { version } = JSON.parse(
 export default defineConfig({
   root: "ui",
   base: "./",
-  plugins: [react()],
+  plugins: [react(), {
+    name: "electron-dev-entry-refresh",
+    apply: "serve",
+    configureServer(server) {
+      server.middlewares.use((req, _res, next) => {
+        const entry = req.url?.split("?")[0];
+        if (entry !== "/assets/main.js" && entry !== "/overlay-preview.html") return next();
+        const bundle = server.environments.client.bundledDev;
+        if (!bundle?.hasBuildOutput || !bundle.devEngine?.ensureLatestBuildOutput) return next();
+        // Electron loads its main HTML from file:// for local artwork. On a
+        // refresh or first iframe visit, serve the current Rolldown output
+        // without Vite's interim page and its reload of every open window.
+        bundle.devEngine.ensureLatestBuildOutput().then(() => next(), next);
+      });
+    },
+  }],
   define: { __APP_VERSION__: JSON.stringify(version) },
   server: { host: "127.0.0.1", port: 5173, strictPort: true },
   build: {

@@ -21,19 +21,20 @@ test('an installed copy is told about antivirus, never about npm', () => {
   assert.match(message, /No game files were changed/, 'and is told nothing was broken');
 });
 
-test('a portable copy is told to delete the folder it re-extracts into', () => {
+test('a portable copy reports its actual extraction path without telling the user to delete data', () => {
   const { message } = missingPayload({
     packaged: true, portable: true, appRoot: 'x',
-    resourcesPath: 'C:\\Users\\me\\AppData\\Local\\Temp\\DLSS5-Swapper\\resources',
+    resourcesPath: 'C:\\Users\\me\\AppData\\Local\\Temp\\ns123.tmp\\app\\resources',
     temp: 'C:\\Users\\me\\AppData\\Local\\Temp'
   });
-  assert.ok(message.includes('C:\\Users\\me\\AppData\\Local\\Temp\\DLSS5-Swapper'), message);
-  assert.match(message, /delete/i);
+  assert.ok(message.includes('ns123.tmp\\app\\resources'), message);
+  assert.doesNotMatch(message, /delete|DLSS5-Swapper/i);
   assert.match(message, /installer instead/, 'and offered the way out that does not re-extract');
   assert.doesNotMatch(message, /npm/);
 });
 
-test('without a temp path it still names the folder in a form a person can paste', () => {
+test('portable recovery never guesses a temp or roaming profile name', () => {
   const { message } = missingPayload({ packaged: true, portable: true, appRoot: 'x', resourcesPath: 'y' });
-  assert.ok(message.includes('%TEMP%\\DLSS5-Swapper'), message);
+  assert.ok(message.includes(require('node:path').join('y','payload')), message);
+  assert.doesNotMatch(message, /%TEMP%|Roaming|DLSS5-Swapper/i);
 });

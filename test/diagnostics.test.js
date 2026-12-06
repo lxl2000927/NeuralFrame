@@ -125,6 +125,7 @@ test('a game with no logs yet says so instead of producing an empty file', (t) =
   const { gameDir, exeDir } = game(t);
   const { text, sources } = diagnostics.report({ gameDir, exeDir });
   assert.deepEqual(sources, []);
+  assert.match(text, /NeuralFrame diagnostics/);
   assert.match(text, /No log files were found/);
   assert.match(text, /Run the install once, launch the game/);
 });

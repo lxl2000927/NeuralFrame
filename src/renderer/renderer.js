@@ -1238,8 +1238,8 @@ document.querySelector('.link[data-view]').onclick = () => show('games');
 function paintBrand() {
   const art = state.theme === 'dark' ? (state.logo.logoDark || state.logo.logo) : state.logo.logo;
   $('brand').innerHTML = art
-    ? `<img src="${art}" alt="DLSS 5 Swapper">`
-    : '<b style="font-size:19px">DLSS 5 Swapper</b>';
+    ? `<img src="${art}" alt="NeuralFrame">`
+    : '<b style="font-size:19px">NeuralFrame</b>';
 }
 
 // ---------------- language ----------------
@@ -1623,7 +1623,7 @@ document.addEventListener('drop', (e) => e.preventDefault());
 (async () => {
   const boot = await window.lab.boot();
   window.appRelease = Object.freeze({version:boot.version, ...(boot.distribution || {})});
-  document.title = `DLSS 5 Swapper Enhanced ${boot.version}`;
+  document.title = `NeuralFrame ${boot.version}`;
   state.theme = boot.theme || 'light';
   state.skin = boot.skin === 'two' ? 'two' : 'one';
   state.groupGamesByStore = boot.groupGamesByStore !== false;
