@@ -1,6 +1,6 @@
 # 游戏适配与补帧路线
 
-在 NeuralFrame 0.1.5 的「游戏 → 画质与补帧 → 安装与运行环境」选择游戏 EXE 和图形 API。先确认游戏在这张显卡上能开启的输入，再选引擎。超分（SR）提供重建画面所需的数据。帧生成（FG）插入中间帧。游戏可能只提供其中一项。
+在 NeuralFrame 0.1.6 的「游戏 → 画质与补帧 → 安装与运行环境」选择游戏 EXE 和图形 API。先确认游戏在这张显卡上能开启的输入，再选引擎。超分（SR）提供重建画面所需的数据。帧生成（FG）插入中间帧。游戏可能只提供其中一项。
 
 | 本机情况 | 首先查看 |
 | --- | --- |
@@ -24,11 +24,11 @@ ANR FG B20 提供完整包和供已有 OptiScaler 宿主使用的附加包，增
 
 Steam 版《漫威蜘蛛侠：迈尔斯·莫拉莱斯》以 AppID `1817190`、Steam 安装目录和 `MilesMorales.exe` 三者匹配为准。DX12 且存在 DLSS 帧生成输入时，可选择 R3，并从游戏页同步该游戏的 NVIDIA 倍率。三角洲使用自己的私有 Streamline 目录。《迈尔斯》的 R3 只在明确选择更新原生 Streamline 时，才会同时更新主程序旁已集成的帧生成插件与入口。[RTXManager 游戏设置](https://github.com/pandaligx/RTX-FG-Manager/blob/v4.3.42/rust/src/miles_profile.rs)
 
-游戏页的「画质与补帧」会按所选的 64 位游戏程序显示可用组件。XeMFG 使用 MFG Unlocker 1.7.2 和 Intel XeFG，OptiFG 则使用 OptiScaler 宿主自带的 AMD FSR 帧生成。遇到带反作弊保护的游戏会停止部署。[XeMFG 上游安装说明](https://github.com/dashdogy/MFG-Unlocker/blob/v1.7.2/docs/install.md) · [OptiFG 输入和输出设置](https://github.com/Dagherbou/OptiScaler_DLSSNR/blob/v0.2.0-patch1/OptiScaler.ini#L16-L38)
+游戏页的「画质与补帧」会按所选的 64 位游戏程序显示可用组件。XeMFG 默认使用 MFG Unlocker 1.7.2 和 Intel XeFG，下载 1.7.3 后也可在游戏页选用，OptiFG 则使用 OptiScaler 宿主自带的 AMD FSR 帧生成。遇到带反作弊保护的游戏会停止部署。[XeMFG 上游安装说明](https://github.com/dashdogy/MFG-Unlocker/blob/v1.7.2/docs/install.md) · [OptiFG 输入和输出设置](https://github.com/Dagherbou/OptiScaler_DLSSNR/blob/v0.2.0-patch1/OptiScaler.ini#L16-L38)
 
 | 游戏和已有组件 | 可选路线 | 游戏内操作 |
 | --- | --- | --- |
-| RTX 20–50，DX12 且游戏原生集成 Streamline DLSS 帧生成 | 独立 XeMFG 1.7.2，固定倍率 | 「自动」使用游戏里的帧生成开关，遇到兼容问题可选择交换链模式。 |
+| RTX 20–50，DX12 且游戏原生集成 Streamline DLSS 帧生成 | 独立 XeMFG，固定倍率 | 「自动」使用游戏里的帧生成开关，遇到兼容问题可选择交换链模式。 |
 | DX12，有可启用的 DLSS、XeSS 或 FSR 3.1 及更新版超分，或可用的原生 DLSS-G、DLSS 光线重建接口 | 独立 XeMFG，按需准备 Intel XeSS SDK 3.0.2 的 FG 与 XeLL 运行库 | 启用游戏实际提供的输入。使用超分输入时，关闭游戏自带的 FSR 或 XeSS 补帧。管理器默认 2×，可设至 6×。 |
 | Vulkan，游戏实际开放 DLSS 超分或光线重建输入 | 独立 XeMFG | 启用游戏提供的对应模式。只有 XeSS、FSR 或 DLSS-G 文件时，独立路线缺少可读的 Vulkan 输入。 |
 | DX12，已有已识别的 OptiScaler 10 宿主、配套 Intel 运行库和可用的超分输入 | XeMFG 插件 | 配置使用 Upscaler 输入、XeFG 输出，在 OptiScaler 游戏内菜单设置倍率。Vulkan 的插件路线另需作者适配版宿主。 |

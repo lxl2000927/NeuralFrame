@@ -1,6 +1,6 @@
 # 组件来源与用途
 
-在「组件」点某个版本，可查看作者项目、发布记录、本地文件和 NeuralFrame 的部署条件。下面列的是 **0.1.5** 的组件和配套依赖。作者、发布包提供者和下载镜像有时是三方，例如 sm86 的作者发布代码，RTX-FG-Manager 提供本版使用的完整包。
+在「组件」点某个版本，可查看作者项目、发布记录、本地文件和 NeuralFrame 的部署条件。下面列的是 **0.1.6** 的组件和配套依赖。作者、发布包提供者和下载镜像有时是三方，例如 sm86 的作者发布代码，RTX-FG-Manager 提供本版使用的完整包。
 
 [超分与模型](#超分与模型) · [插件与帧生成](#插件与帧生成) · [加载器与配套工具](#加载器与配套工具) · [版本与入库](#版本与入库) · [参数手册](PARAMETERS.md)
 
@@ -32,7 +32,7 @@
 | MFG 多帧生成插件 · RenoDX | `renodx-mfgunlock.addon64` 通过 ReShade 插件管理社区补帧。配套 1.5.5。RTX 20–40 的支持依后端和游戏而异，RTX 50 使用原生 MFG 控制。详情中的测试机型与驱动对应具体版本。 | [mavismmg / MFGAdaUnlock-RenoDx](https://github.com/mavismmg/MFGAdaUnlock-RenoDx) · [1.5.5 版本说明](https://github.com/mavismmg/MFGAdaUnlock-RenoDx/blob/1.5.5/docs/releases/1.5.5.md) |
 | MFG 多帧生成插件 · Universal | `MFGUnlocker.dll` 提供独立加载、游戏内补帧控制和部分路线的 NR。《鸣潮》推荐 1.7.2，保留原游戏运行库。OptiScaler 的 DLSS MFG 插件有单独的 1.7.0 配套包；XeMFG 默认使用 1.7.2。下载 1.7.3 后，可在《鸣潮》独立加载器、独立 XeMFG 和 XeMFG 的 OptiScaler 插件路线中选择。 | [1.7.3](https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.3) · [dashdogy / MFG-Unlocker 1.7.2](https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.2) · [1.7.0](https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.0) |
 | Intel XeSS 帧生成与 XeLL | SDK 3.0.2 的 `libxess_fg.dll` 提供 XeFG 帧生成，`libxell.dll` 提供低延迟运行库。独立 XeMFG 搭配 MFG Unlocker 工作；插件模式还须识别可用的 OptiScaler 10 宿主与配套 Intel 文件。Radeon 能否使用取决于游戏开放的输入。 | [Intel XeSS SDK 3.0.2](https://github.com/intel/xess/releases/tag/v3.0.2) · [XeMFG 接入说明](https://github.com/dashdogy/MFG-Unlocker/blob/v1.7.2/docs/xemfg.md) |
-| ANR FG · 完整包 | 带宿主、ANR 提供程序、模型与配置。0.1.5 配套 B20，目标是有原生 DLSS-G 输入的 64 位 DX12 / Vulkan 游戏。支持的 Radeon 等 FP16 显卡可使用 ANR 补帧；联用 DLSS 神经渲染还须原生 DLSS 超分和兼容 NVIDIA GPU。 | [apex-compute / ANR](https://github.com/apex-compute/ANR) · [B20 完整包与插件包](https://github.com/apex-compute/ANR/releases/tag/FG-V.B20) |
+| ANR FG · 完整包 | 带宿主、ANR 提供程序、模型与配置。0.1.6 配套 B20，目标是有原生 DLSS-G 输入的 64 位 DX12 / Vulkan 游戏。支持的 Radeon 等 FP16 显卡可使用 ANR 补帧；联用 DLSS 神经渲染还须原生 DLSS 超分和兼容 NVIDIA GPU。 | [apex-compute / ANR](https://github.com/apex-compute/ANR) · [B20 完整包与插件包](https://github.com/apex-compute/ANR/releases/tag/FG-V.B20) |
 | ANR FG · OptiScaler Add-on | 同作者的轻量插件包，只补齐 ANR 提供程序与模型。管理器先检查目标 EXE 能加载的现有宿主是否支持自定义提供程序。完整包和 Add-on 分别记录 B01–B20 历史。 | [apex-compute / ANR 发布历史](https://github.com/apex-compute/ANR/releases) |
 | Dlssg_for_sm86 · 标准版 | 在有 DLSS-G 输入的 64 位 DX12 游戏中，为 GeForce RTX 提供 DLSS / XeSS 补帧引擎选择。默认配套 0.4.2。下载 0.4.3 后可选择原作者版或 RTXManager 完整包，两者入口指纹独立。新版支持补帧质量、光线重建和新增超分模式。 | sdli1995 发布原项目，pandaligx 提供本版使用的完整包。[原作者 0.4.2](https://github.com/sdli1995/dlssg_for_sm86/releases/tag/0.4.2) · [RTX-FG-Manager 配套包](https://github.com/pandaligx/RTX-FG-Manager/releases/tag/payloads) |
 | Dlssg_for_sm86 R3 · 三角洲 / 迈尔斯 | 默认配套 `0.4.2+rtxfg.3`，也可下载并选择 `0.4.3+rtxfg.1`。三角洲渲染程序可走 DX12 或 Vulkan，使用私有运行库。Steam 版《迈尔斯》走 DX12，并可同步该游戏的 NVIDIA 倍率。Pipo sm86-10 另有独立的版本资料。 | [pandaligx / RTX-FG-Manager](https://github.com/pandaligx/RTX-FG-Manager/releases/tag/payloads) · [Pipo 独立发布](https://github.com/pipotoufikxyz-lgtm/dlssg_for_sm86-MFG-version/releases/tag/sm86-10) |
