@@ -192,7 +192,6 @@ The install will go through. If the neural pass never appears in game, 616.56 is
     setRoots: 'Found on your drives',
     setPosters: 'Posters', setSaved: (n) => `${n} saved`, setLang: 'Language',
     aboutTitle: 'DLSS 5 Swapper Enhanced', aboutBody: 'Independent MIT open-source enhanced edition: DLSS 5 Neural Rendering + RTX 40 MFG x3/x4 + 8GB VRAM Optimization + Full Chinese In-Game Menu.', aboutBy: 'Enhanced Fork by skyi7943-cmd · Based on MIT Open-Source Codebase (Rakan Alkhaldi)',
-    supportBody: 'DLSS 5 Swapper is free and MIT licensed. If it saved you an evening of fiddling, you can buy me a coffee - or scan the code with your phone.',
     agoNow: 'just now', agoMin: (n) => `${n} min ago`, agoHour: (n) => `${n} h ago`, agoDay: (n) => `${n} d ago`,
     artFound: (a, b) => `Artwork: ${a} of ${b} found`, libReady: (n, d) => `Library ready — ${n} games, ${d} on DirectX 12`
   },
@@ -367,7 +366,6 @@ The install will go through. If the neural pass never appears in game, 616.56 is
     setRoots: 'مكتشفة في أقراصك',
     setPosters: 'البوسترات', setSaved: (n) => `${n} محفوظ`, setLang: 'اللغة',
     aboutTitle: 'DLSS 5 Swapper', aboutBody: 'يضع DLSS 5 في ألعابك، ويرجّعها كما كانت متى شئت.', aboutBy: 'من تطوير راكان الخالدي',
-    supportBody: 'البرنامج مجاني ومفتوح المصدر برخصة MIT. إن وفّر عليك عناءً فبإمكانك دعمي بفنجان قهوة - أو امسح الرمز بجوالك.',
     agoNow: 'الآن', agoMin: (n) => `قبل ${n} دقيقة`, agoHour: (n) => `قبل ${n} ساعة`, agoDay: (n) => `قبل ${n} يوم`,
     artFound: (a, b) => `الصور: ${a} من ${b}`, libReady: (n, d) => `المكتبة جاهزة — ${n} لعبة، ${d} على DirectX 12`
   },

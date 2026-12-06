@@ -82,11 +82,12 @@
       "THIRD_PARTY_NOTICES.md",
       "src/*.js",
       "src/core/**/*",
-      "src/native/**/*",
       "src/shared/**/*",
       "src/ui-dist/**/*",
-      "src/renderer/{style.css,game-filters.js,overlay-panel.html,overlay-panel.js,overlay-live.js,overlay-*.css}",
+      "!src/{core,shared}/**/*.d.ts",
+      "src/renderer/{style.css,overlay-panel.html,overlay-panel.js,overlay-live.js,overlay-*.css}",
       "assets/**/*",
+      "!assets/neuralframe/{app.ico,mark.png}",
       "package.json"
     ],
     "extraResources": [

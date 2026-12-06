@@ -395,7 +395,7 @@ npm start
 
 桌面 UI 开发用 `npm run dev`。如果正在运行正式版，先从系统托盘退出。开发窗口沿用本机游戏库和设置；需要隔离时可设置 `NEURALFRAME_USER_DATA`。保存 CSS 或 React 组件后会自动刷新。修改 Electron 主进程后，可用 `npm run dev -- --restart-debug` 重启当前项目的开发窗口并继续热刷新。若有部署操作正在进行，请在操作完成后运行重启命令。从托盘退出开发窗口也会停止 Vite。
 
-在仓库根目录运行命令，以 [package.json](../package.json) 的脚本为准。`npm start` 先通过 `prestart` 准备许可、检查类型并构建 [React 主界面](../ui/src/)，再启动 Electron 加载 `src/ui-dist/index.html`。`npm run dev:ui` 只启动 Vite，不启动 Electron 或提供本机接口。[src/renderer/](../src/renderer/) 是旧界面及仍在使用的叠加层、筛选等资源，不是当前主窗口入口，也不能整目录删除。
+在仓库根目录运行命令，以 [package.json](../package.json) 的脚本为准。`npm start` 先通过 `prestart` 准备许可、检查类型并构建 [React 主界面](../ui/src/)，再启动 Electron 加载 `src/ui-dist/index.html`。`npm run dev:ui` 只启动 Vite，不启动 Electron 或提供本机接口。游戏列表从 [game-filters.js](../src/renderer/game-filters.js) 构建筛选逻辑。F8 另行加载[游戏内面板](../src/renderer/overlay-panel.html)，桌面预览与它共用脚本和样式。
 
 ### 应用图标
 
@@ -434,7 +434,7 @@ node --test test/preloader-native.test.js
 | --- | --- |
 | 类型检查 | `npm run check:ui` |
 | Windows CI 使用的核心回归 | `npm run test:ci` |
-| 界面、草稿、预览、确认与诊断 | `npm run test:ui`。脚本会构建 React 界面并运行 Electron 工作流。 |
+| 界面、草稿、预览、确认与诊断 | `npm run test:ui`。先用[旧界面](../src/renderer/index.html)回归筛选、菜单和多语言，再构建 React 界面并运行 Electron 工作流。 |
 | 完整核心回归与真实文件部署 | 准备完整测试载荷后运行 `npm test`；Feeder 和 OptiScaler 的专项分别用 `npm run test:payload` 和 `npm run test:optiscaler`。 |
 | 原生插件 | `powershell -ExecutionPolicy Bypass -File scripts/test-zh-native.ps1` 检查 32/64 位中文插件接口。 |
 | 大型游戏库的封面加载 | `npm run build:ui` 后运行 `node scripts/qa-artwork.cjs`，使用隔离的 160 游戏样本。 |

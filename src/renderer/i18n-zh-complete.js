@@ -96,5 +96,4 @@ Object.assign(window.i18n.S.zh, {
   driverFaultGo: '仍然安装', driverFaultStopped: '已停止：未接受驱动兼容性提示',
   setTray: '关闭窗口后保留在系统托盘', setTrayHint: '关闭窗口时隐藏到系统托盘；使用托盘菜单中的“退出”可完全退出软件。',
   trayShow: '打开 DLSS 5 Swapper', trayQuit: '退出',
-  supportBody: 'DLSS 5 Swapper 免费提供并采用 MIT 许可。如果它帮你节省了时间，可以请作者喝杯咖啡，或用手机扫码支持。'
 });
