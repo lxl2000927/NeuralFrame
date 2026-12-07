@@ -32,4 +32,13 @@ async function launchFixture({ main = 'neuralframe-flow-main.cjs', env = {} } = 
   };
 }
 
-module.exports = { launchFixture };
+async function openGamePresets(page) {
+  const footer = page.locator('.game-detail .apply-bar');
+  const presets = footer.getByRole('button', {name:'配置预设', exact:true});
+  if (await footer.getAttribute('data-compact') === 'true' && !await presets.isVisible()) {
+    await footer.getByRole('button', {name:'更多操作', exact:true}).click();
+  }
+  await presets.click();
+}
+
+module.exports = { launchFixture, openGamePresets };

@@ -1,4 +1,4 @@
-const { launchFixture } = require('../test/fixtures/launch-electron.cjs');
+const { launchFixture, openGamePresets } = require('../test/fixtures/launch-electron.cjs');
 const { expect } = require('@playwright/test');
 const path=require('node:path'),assert=require('node:assert/strict'),fs=require('node:fs');
 (async()=>{
@@ -69,7 +69,7 @@ const path=require('node:path'),assert=require('node:assert/strict'),fs=require(
   await logging.check();
   await p.evaluate(()=>window.qa.setPresetImport({schema:'neuralframe-game-preset',version:1,route:'wuwa-proxy',
     name:'1.7.0 测试预设',gameName:'Wuthering Waves',createdAt:'2026-01-01T00:00:00.000Z',settings:{mfgPackageId:'qa-engine-mfg-170',draft:{hdrCompatibility:true,mfgMode:'x5'}}}));
-  await p.getByRole('button',{name:'配置预设',exact:true}).click();
+  await openGamePresets(p);
   const presets=p.getByRole('dialog',{name:'本地配置预设'});
   await presets.getByRole('button',{name:'导入预设',exact:true}).click();
   await presets.locator('.preset-row').filter({hasText:'1.7.0 测试预设'}).getByRole('button',{name:'应用',exact:true}).click();
@@ -120,7 +120,7 @@ const path=require('node:path'),assert=require('node:assert/strict'),fs=require(
   await choose('神经渲染模型',/DLSS 5 NR 310\.9\.16/);
   await expect(encoreImage.locator('.pending-setting')).toHaveText('已保存 310.8.SF-v2 · SmarterGamers → 待应用 310.9.16');
   await expect(encoreImage.getByText('应用后将清除此游戏原先指定的神经渲染组件版本。')).toBeVisible();
-  await p.getByRole('button',{name:'配置预设',exact:true}).click();
+  await openGamePresets(p);
   await presets.getByRole('textbox',{name:'预设名称'}).fill('QA NR preinstall');
   await presets.getByRole('button',{name:'保存当前配置'}).click();
   await presets.getByRole('button',{name:'导出预设 QA NR preinstall'}).click();
@@ -148,7 +148,7 @@ const path=require('node:path'),assert=require('node:assert/strict'),fs=require(
   const srRuntime=runtimePanel.getByRole('checkbox',{name:'超分辨率 · DLSS SR'});
   await srRuntime.check();
   const runtimePresets=p.getByRole('dialog',{name:'本地配置预设'});
-  await p.getByRole('button',{name:'配置预设',exact:true}).click();
+  await openGamePresets(p);
   await runtimePresets.getByRole('textbox',{name:'预设名称'}).fill('QA SR only');
   await runtimePresets.getByRole('button',{name:'保存当前配置'}).click();
   await expect(runtimePresets.getByText('QA SR only',{exact:true})).toBeVisible();
@@ -156,7 +156,7 @@ const path=require('node:path'),assert=require('node:assert/strict'),fs=require(
   assert.equal((await p.evaluate(()=>window.qa.audit().presetExported.settings.components))['dlss-nr'],'qa-model');
   await runtimePresets.getByRole('button',{name:'关闭',exact:true}).click();
   await runtimePanel.getByRole('button',{name:'仅安装补丁'}).click();
-  await p.getByRole('button',{name:'配置预设',exact:true}).click();
+  await openGamePresets(p);
   await runtimePresets.locator('article').filter({hasText:'QA SR only'}).getByRole('button',{name:'应用',exact:true}).click();
   await expect(srRuntime).toBeChecked();
   patch=await preview();assert.deepEqual(patch.encore.runtimeFiles,['sr']);
@@ -277,6 +277,11 @@ const path=require('node:path'),assert=require('node:assert/strict'),fs=require(
   await expect(p.locator('.apply-bar').getByRole('button',{name:'重新检测文件',exact:true})).toBeEnabled();
   const moreActions=p.locator('.apply-bar').getByRole('button',{name:'更多操作',exact:true});
   await moreActions.press('ArrowDown');
+  if (await p.locator('.apply-bar').getAttribute('data-compact') === 'true') {
+    const presetsAction=p.locator('.action-menu-items').getByRole('button',{name:'配置预设',exact:true});
+    await expect(presetsAction).toBeFocused();
+    await presetsAction.press('ArrowDown');
+  }
   await expect(p.getByRole('button',{name:'重新应用当前配置',exact:true})).toBeFocused();
   await expect(p.locator('.apply-bar .action-menu-items')).toHaveAttribute('data-side','above');
   await p.keyboard.press('Escape');

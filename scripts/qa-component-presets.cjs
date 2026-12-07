@@ -1,5 +1,5 @@
 const {expect} = require('@playwright/test');
-const {launchFixture} = require('../test/fixtures/launch-electron.cjs');
+const {launchFixture, openGamePresets} = require('../test/fixtures/launch-electron.cjs');
 const {searchAliases} = require('../src/core/game-search-aliases');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -45,17 +45,16 @@ async function verifyComponentPresets() {
     await expect(select).toBeFocused();
     await select.click();
     await page.getByRole('option',{name:/3\.8\.0/}).click();
-    const presetButton=page.getByRole('button',{name:'配置预设',exact:true});
     const presets=page.getByRole('dialog',{name:'本地配置预设'});
     await graphics.click();
-    await presetButton.click();
+    await openGamePresets(page);
     await presets.getByRole('textbox',{name:'预设名称'}).fill('桌面验证');
     await presets.getByRole('button',{name:'保存当前配置'}).click();
     await presets.getByRole('button',{name:'关闭',exact:true}).last().click();
     await components.click();
     await page.locator('.apply-bar').getByRole('button',{name:'撤销草稿',exact:true}).click();
     await graphics.click();
-    await presetButton.click();
+    await openGamePresets(page);
     await presets.getByRole('button',{name:'应用',exact:true}).click();
     await components.click();
     await page.locator('.apply-bar').getByRole('button',{name:'预览版本变更'}).click();
@@ -63,7 +62,7 @@ async function verifyComponentPresets() {
     await preview.getByRole('button',{name:'确认应用'}).click();
     await expect.poll(()=>page.evaluate(()=>window.qa.audit().componentRequests.at(-1).presetName)).toBe('桌面验证');
     await graphics.click();
-    await presetButton.click();
+    await openGamePresets(page);
     const undo=presets.getByRole('button',{name:'预览撤销组件变更'});
     await expect(undo).toBeVisible();
     if (process.env.NEURALFRAME_QA_OUT) {
@@ -72,7 +71,7 @@ async function verifyComponentPresets() {
     }
     await undo.click();
     await preview.getByRole('button',{name:'取消',exact:true}).click();
-    await presetButton.click();
+    await openGamePresets(page);
     await undo.click();
     await preview.getByRole('button',{name:'确认应用'}).click();
     await expect.poll(()=>page.evaluate(()=>window.qa.audit().presetUndone)).toBe('qa-preset-revision');

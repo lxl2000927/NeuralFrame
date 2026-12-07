@@ -1,4 +1,4 @@
-const { launchFixture } = require('../test/fixtures/launch-electron.cjs');
+const { launchFixture, openGamePresets } = require('../test/fixtures/launch-electron.cjs');
 const { expect } = require('@playwright/test');
 const path=require('node:path'),assert=require('node:assert/strict');
 const catalog=require('../src/core/neural-models');
@@ -91,10 +91,9 @@ async function checkModelOverrides(page) {
   if(process.env.NEURALFRAME_QA_OUT) await page.screenshot({path:path.join(process.env.NEURALFRAME_QA_OUT,'fixed-model-focus.png'),animations:'disabled'});
   await tab('画质与补帧');
  };
- const openPresets=page.getByRole('button',{name:'配置预设',exact:true});
  const presets=page.getByRole('dialog',{name:'本地配置预设'});
  const saveAndInspect=async name=>{
-  await openPresets.click();
+  await openGamePresets(page);
   await presets.getByRole('textbox',{name:'预设名称'}).fill(name);
   await presets.getByRole('button',{name:'保存当前配置'}).click();
   await presets.getByRole('button',{name:'导出预设 '+name}).click();
@@ -165,7 +164,7 @@ async function checkModelOverrides(page) {
  await presets.getByRole('button',{name:'关闭',exact:true}).last().click();
  await page.locator('.apply-bar').getByRole('button',{name:'撤销',exact:true}).click();
  await expect(picker).toHaveAttribute('data-value',catalog.MODEL_DATABASE[1].id);
- await openPresets.click();
+ await openGamePresets(page);
  await presets.locator('.preset-row').filter({hasText:'更换指定的模型'}).getByRole('button',{name:'应用',exact:true}).click();
  await expect(picker).toHaveAttribute('data-value','310.9.16');
  await expect(note).not.toContainText('待应用的组件模型');
@@ -373,6 +372,8 @@ async function checkModelOverrides(page) {
     await checkInactiveRouteDraft(p);console.log('PASS:',scenario);continue;
    }
    if(scenario==='component model drafts'){
+    await p.setViewportSize({width:1024,height:768});
+    await expect(p.locator('.apply-bar')).toHaveAttribute('data-compact','true');
     await checkModelOverrides(p);console.log('PASS:',scenario);continue;
    }
    if(scenario==='Radeon legacy'){

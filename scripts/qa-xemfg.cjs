@@ -1,4 +1,4 @@
-const { launchFixture } = require('../test/fixtures/launch-electron.cjs');
+const { launchFixture, openGamePresets } = require('../test/fixtures/launch-electron.cjs');
 const { expect } = require('@playwright/test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
@@ -367,9 +367,7 @@ async function runCase(label, input, eligible, pluginEligible, machine = {}) {
     await expect(panel.getByText('已保存的 XeMFG 开关').locator('+ dd')).toHaveText('关闭');
     assert.equal((await preview()).graphics, undefined, 'Reapplying must preserve settings changed in the game');
     await cancel();
-    const presetsButton=page.getByRole('button',{name:'配置预设',exact:true});
-    if (!await presetsButton.isVisible()) await more.click();
-    await presetsButton.click();
+    await openGamePresets(page);
     const gamePreset=page.getByRole('dialog',{name:'本地配置预设'});
     await expect(gamePreset.getByText(/当前补帧模式由游戏菜单管理/)).toBeVisible();
     await gamePreset.getByRole('textbox',{name:'预设名称'}).fill('Game-controlled mode');
