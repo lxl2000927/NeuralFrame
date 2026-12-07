@@ -446,10 +446,10 @@ async function inspectCombinedStatus(gameDir, { payloadDir, userDataDir, hardwar
   const protectedRoot = wuwa.gameRoot(gameDir, scan.chosen?.path);
   const [neuralStatus, mfgStatus, nativeRuntimeStack] = await Promise.all([
     neuralModels.inspectGameNeuralStatus(gameDir, { payloadDir, userDataDir, gpuName, hardwareProfile: effectiveProfile, scanResult: scan }),
-    mfgManager.inspectGameMfgStatus(gameDir, { payloadDir, gpuName, nvidiaPresent:hardware.gpu.nvidiaPresent, driverVersion, hardwareProfile: effectiveProfile, scanResult: scan }),
+    mfgManager.inspectGameMfgStatus(gameDir, { payloadDir, userDataDir, gpuName, nvidiaPresent:hardware.gpu.nvidiaPresent, driverVersion, hardwareProfile: effectiveProfile, scanResult: scan }),
     protectedRoot ? wuwa.inspectNativeStack(protectedRoot) : null
   ]);
-  const encore = require('./encore').inspect(gameDir, scan, manifest);
+  const encore = require('./encore').inspect(gameDir, scan, manifest, userDataDir);
   if (encore.installed) {
     const neuralEnabled = encore.settings.neuralMode !== 'off';
     neuralStatus.mode = encore.settings.neuralMode;
@@ -476,7 +476,7 @@ async function inspectCombinedStatus(gameDir, { payloadDir, userDataDir, hardwar
     mfgStatus.statusBadge = encore.error ? '配置读取失败' : 'Encore 新增帧生成 · 待运行验证';
   }
 
-  const routeRecord = require('./optional-graphics').inspect(gameDir,manifest);
+  const routeRecord = require('./optional-graphics').inspect(gameDir,manifest,userDataDir);
   const graphicsRoute = routeRecord && routeRecord.route !== 'hud' && scan.chosen && path.relative(routeRecord.exePath,scan.chosen.path) === '' ? routeRecord : null;
   if (graphicsRoute) {
     let mode = graphicsRoute.multiplier ? 'x'+graphicsRoute.multiplier : 'unknown';
@@ -721,7 +721,7 @@ async function applyCombinedStages(gameDir, config, onLog) {
       hardwareProfile:effectiveProfile, runtimeStack:effectiveRuntimeStack, neuralModelId, neuralModelSha256:config.neuralModelSha256,
       antiCheatAcknowledged:config.antiCheatAcknowledged};
     optionalGraphics.validateTarget(options);
-    if (config.requirePayload) await config.requirePayload({kind:'enhanced',route:config.route,config:{graphics,runtimeStack:effectiveRuntimeStack},
+    if (config.requirePayload) await config.requirePayload({kind:'enhanced',route:config.route,config:{graphics,runtimeStack:effectiveRuntimeStack,userDataDir:effectiveUserDataDir},
       ...modelRequirements(config.route === 'anr' && config.graphics?.neural)});
     await backends.install(options, onLog);
     return {ok:true, restartRequired:true};
@@ -747,7 +747,7 @@ async function applyCombinedStages(gameDir, config, onLog) {
   if (config.route === 'encore' || (!config.route && existingManifest?.route === 'encore')) {
     const encore = require('./encore');
     encore.assertTarget(gameDir,scan,scan.chosen,gpuName);
-    const current = encore.inspect(gameDir,scan,existingManifest);
+    const current = encore.inspect(gameDir,scan,existingManifest,userDataDir);
     if (current.error) throw Object.assign(new Error(current.error),{code:'errEncoreConfig'});
     // Validate against the selected engine's fingerprint-backed capabilities in
     // install(), not the default adapter version before the engine is resolved.

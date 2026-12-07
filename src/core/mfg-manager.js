@@ -551,6 +551,7 @@ function readCurrentMfgConfiguration(exeDir) {
 // 全面扫描游戏的 MFG 状态、DLSS-G 版本、Streamline 组件、GPU 兼容性与实际生效倍率
 async function inspectGameMfgStatus(gameDir, {
   payloadDir,
+  userDataDir,
   gpuName = '',
   nvidiaPresent = null,
   driverVersion = '',
@@ -586,7 +587,7 @@ async function inspectGameMfgStatus(gameDir, {
   const wuwa = require('./wuthering-waves');
   const protectedRoot = exePath && wuwa.gameRoot(gameDir, exePath);
   const proxy = protectedRoot &&
-    wuwa.inspectProxy(exeDir, require('./backend-manager').readManifest(gameDir));
+    wuwa.inspectProxy(exeDir, require('./backend-manager').readManifest(gameDir), userDataDir);
   let gpuSupport = evaluateMfgGpuSupport(gpuName, driverVersion, hardwareProfile,
     proxy?.mfg?.engine && { ...proxy.mfg.engine, component: 'mfg-universal' }, nvidiaPresent);
   // Absence of an identified standalone engine is missing route evidence,

@@ -71,16 +71,16 @@ function assertTarget(gameDir, scan, selected, gpuName) {
   if (gpuIssue) throw fail(gpuIssue);
   return chosen;
 }
-function installedEngine(gameDir, manifest) {
+function installedEngine(gameDir, manifest, userDataDir) {
   const proxy = manifest?.encore?.proxy;
   if (manifest?.route !== 'encore' || !PROXIES.includes(proxy)) return null;
   const filePath = journal.safePath(gameDir,path.join(path.dirname(manifest.game.exe),proxy));
   const rel = path.relative(gameDir,filePath), sha256 = manifest.encore.files?.[rel];
-  const identified = engines.identify('encore',sha256);
+  const identified = engines.identify('encore',sha256,userDataDir);
   return {...identified,filePath,sha256,packageId:manifest.encore.packageId ?? null,
     version:identified.version || manifest.encore.version || null};
 }
-function inspect(gameDir, scan, manifest) {
+function inspect(gameDir, scan, manifest, userDataDir) {
   const chosen = target(scan), reason = targetIssue(gameDir,{...chosen,
     launcherProtected:!!require('./wuthering-waves').gameRoot(gameDir,chosen?.path)});
   const recommended = engines.recommended('encore');
@@ -92,7 +92,7 @@ function inspect(gameDir, scan, manifest) {
       key(journal.safePath(gameDir,manifest.game?.exe)) !== key(chosen.path)) return out;
   out.installed = true;
   out.proxy = manifest.encore?.proxy;
-  const installed = installedEngine(gameDir,manifest);
+  const installed = installedEngine(gameDir,manifest,userDataDir);
   out.engine = installed ? {...installed} : {verified:false,compatible:false,version:manifest.encore?.version || null};
   // Resolve capabilities from known deployed bytes, never a version label in
   // a manifest or an imported filename. Status is not a claim of in-game use.
@@ -152,7 +152,7 @@ async function install(options, log = () => {}) {
   let engine;
   if (options.encorePackageId === undefined && previous?.route === 'encore') {
     assertOwnedFiles(gameDir,previous);
-    engine = installedEngine(gameDir,previous);
+    engine = installedEngine(gameDir,previous,options.userDataDir);
     if (!engine?.verified || !engine.compatible || !fs.existsSync(engine.filePath))
       throw fail('无法保留当前 Encore 加载器，请在游戏页明确选择推荐版本或已入库版本后重新预览。');
     engine.retained = true;
@@ -202,7 +202,7 @@ async function install(options, log = () => {}) {
   if (engine.noticePath) items.push({source:engine.noticePath,sha256:digest(engine.noticePath),name:'RTX-Encore-NOTICES.md'});
   else if (!engine.retained || !ownedFile(notice) || !fs.existsSync(notice)) {
     try {
-      const historical = engines.identify('encore',engine.sha256);
+      const historical = engines.identify('encore',engine.sha256,options.userDataDir);
       if (historical.verified && !historical.notice) {
         const source = await engines.legacyEncoreNotice();
         items.push({source,sha256:digest(source),name:'RTX-Encore-NOTICES.md'});
@@ -227,7 +227,7 @@ async function install(options, log = () => {}) {
   const profileText = options.profile?.[path.relative(gameDir,file)];
   const text = fs.existsSync(file) ? readConfig(file) : profileText || '{\n  // RTX Encore settings managed by NeuralFrame. Other fields are preserved.\n}\n';
   const hasNativeDlss = chosen.hasNativeDlss ?? routes.nativeDlssPresent(scan);
-  const priorEngine = installedEngine(gameDir,previous);
+  const priorEngine = installedEngine(gameDir,previous,options.userDataDir);
   if (!engine.retained && priorEngine?.verified) {
     if (settings.neuralMode !== 'off' && priorEngine.capabilities.nrPassPlacement && !engine.capabilities.nrPassPlacement &&
         configFile.PASS_KEYS.some(key => settings[key] !== undefined && settings[key] !== 'inherit'))

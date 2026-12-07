@@ -2,6 +2,7 @@
 .cache-table table { width:100%; border-collapse:collapse; font-size: var(--text-sm); }
 .cache-table th, .cache-table td { padding:8px; text-align:left; border-bottom:1px solid var(--border); vertical-align:top; }
 .cache-table td:last-child { min-width:150px; color:var(--muted); }
+.version-removal-source { display:block; color:var(--muted); margin-inline-start:22px; }
 .cache-filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:12px}@media(max-width:640px){.cache-filters{grid-template-columns:1fr}}
 .library-intro {
   display: flex;

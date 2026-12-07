@@ -301,8 +301,24 @@ async function runCase(label, input, eligible, pluginEligible, machine = {}) {
     assert.equal(await page.evaluate(()=>window.qa.audit().requests.length),requestCount);
     assert.deepEqual((await preview()).graphics,{multiplier:2,intelPackageId:'a'.repeat(64)});
     await cancel();
+    const provider=panel.getByRole('combobox',{name:'XeMFG 引擎版本',exact:true});
+    await provider.click();
+    await page.getByRole('option',{name:/1\.7\.3/}).click();
+    assert.deepEqual((await preview()).graphics,{multiplier:2,mfgPackageId:'qa-engine-mfg-173',intelPackageId:'a'.repeat(64)});
+    await cancel();
+    await page.evaluate(async()=>{
+      const library=await window.lab.libraryComponents();
+      window.qa.setComponentStatusFixture({...library,packages:library.packages.filter(p=>p.id!=='a'.repeat(64) && p.id!=='qa-engine-mfg-173')});
+    });
+    await page.getByRole('tab',{name:'运行诊断',exact:true}).click();
+    await page.getByRole('tab',{name:'画质与补帧',exact:true}).click();
+    await expect(panel.getByRole('button',{name:'预览帧生成设置'})).toBeDisabled();
+    await expect(sdk).toContainText('所选组件已不可用');
     await sdk.click();
     await page.getByRole('option',{name:'跟随推荐组合',exact:true}).click();
+    await expect(panel.getByRole('button',{name:'预览帧生成设置'})).toBeDisabled();
+    await provider.click();
+    await page.getByRole('option',{name:'首次安装使用推荐版本',exact:true}).click();
     const initial = await preview();
     assert.deepEqual(initial, {route: 'xemfg', exePath: dir + '\\game.exe', apiOverride: 'auto', graphics: {multiplier: 2}});
     await cancel();

@@ -131,11 +131,14 @@ Encore 用于 Windows 上的 64 位离线 RTX 游戏，支持 DX11、DX12 和 Vu
 | 下载源设置 | 无镜像时直连 GitHub。填写自定义镜像前缀后选择「GitHub 优先」或「镜像优先」，首选源失败时回退。文件身份仍依官方元数据和本版固定清单核对。 |
 | 组件 → 版本行 | 查看当前下载进度。点击「排队中 · 取消」可移出等待项。下载阶段暂停会保留可续传的数据，「取消并清理」会删除该任务的临时分段。 |
 | 组件 → 缓存管理 | 查看占用并清理未引用、可重新下载的版本和临时文件。手动导入的文件、内置组件、游戏选中版本和恢复备份受到保护。 |
+| 组件 → 删除版本 | 勾选一个或多个本地版本，再点击「删除所选版本」。列表会标出受保护的版本；游戏选择、部署或回滚记录正在引用的版本无法删除。 |
 | 附加组件 | 添加自己的 `.addon` 或 `.addon64`，填写名称、标签与说明。同名文件一次可启用一个；下次通过 64 位「原生 DLSS + ReShade」安装时附带。移除条目会保留原文件。 |
 
 #### 版本核验
 
 检查更新时，已知版本会标明「下载后可在游戏页选择」，需要检查实际文件的版本标为「下载后自动核验」。核验通过后可到游戏页选版，待适配的版本可在详情中查看原因。确认游戏的部署预览后才写入游戏目录。
+
+组合按游戏路线选择。例如在「XeMFG 独立帧生成」中，可同时选择支持 XeMFG 的 MFG 引擎和已核验的 Intel XeSS 帧生成与 XeLL 版本。「XeMFG · OptiScaler 插件」使用宿主的配套文件。若草稿里选的引擎或 SDK 已从组件库删除，重新选择本地版本或推荐组合后即可预览。
 
 - DLSS SR、FG、RR 的 310.9 系列补丁会核对来源、实际文件版本和加载接口。原生 FG、RR 还要匹配游戏上的原生 DLL。固定配套的多帧生成路线继续检查自己的支持范围。
 - 独立 XeMFG 支持选择同一 Intel XeSS SDK 3.0 系列中经核验的 XeSS 帧生成与 XeLL 组合。检查覆盖两份 DLL、公共接口头文件和随包许可。XeMFG 的 OptiScaler 插件路线使用游戏宿主的运行库。
@@ -191,7 +194,7 @@ Encore 用于 Windows 上的 64 位离线 RTX 游戏，支持 DX11、DX12 和 Vu
 | dgVoodoo2 | 为特定老 DirectX / DirectDraw 游戏转换图形接口，让 Feeder 和 ReShade 能接入。程序按需从作者处获取 2.87.5。 | [dege-diosg / dgVoodoo2](https://github.com/dege-diosg/dgVoodoo2/releases/tag/v2.87.5) |
 | vort Shaders / LumeniteFX | 在适配的 Feeder 路线上估算画面运动，供缺少原生运动数据的游戏使用。vort 随配套着色器提供，LumeniteFX 从作者固定修订下载。 | [vortigern11 / vort Shaders](https://github.com/vortigern11/vort_Shaders) · [umar-afzaal / LumeniteFX](https://github.com/umar-afzaal/LumeniteFX/tree/f8cbbb4eccfcb7adf0d74bb358ba349272e3c1e9) |
 | 32 位 WinMM 预加载器 | 在适配的旧游戏中提前加载兼容组件，部分游戏有专用兼容设置。本版由 NeuralFrame 从 Enhanced 来源适配并编译。 | [Enhanced 上游](https://github.com/skyi7943-cmd/DLSS5-Swapper-Enhanced) · [本版 WinMM 源码](../src/native/dgv_preload32/) |
-| 中文面板适配层 / F7 性能监控 | 内置 `dlss5-zh-cn.addon32/64` 提供中文控件、单遍调校和 F7 浮窗。F7 随 Enhanced 2.3.5 引入，NeuralFrame 维护适配实现。 | [Enhanced F7 来源](https://github.com/skyi7943-cmd/DLSS5-Swapper-Enhanced/releases/tag/v2.3.5) · [Yukikaze20170315 翻译](https://github.com/Yukikaze20170315/RenoDX-DLSS5-Generic) · [本版源码](../overlay/zh-cn-overlay.cpp) |
+| 中文面板适配层 / F7 性能监控 | 内置 `dlss5-zh-cn.addon32/64` 提供中文控件、单遍调校和 F7 浮窗。F7 源自 skyi7943-cmd 的 DLSS5-Swapper-Enhanced 2.3.5，NeuralFrame 维护适配实现。 | [Enhanced F7 原始源码（分叉存档）](https://github.com/JellyFish747/DLSS5-Swapper-Enhanced/blob/ea23fd10f1c66aa8224fbeefbba89ae7026e6db1/overlay/zh-cn-overlay.cpp#L1111) · [Yukikaze20170315 翻译](https://github.com/Yukikaze20170315/RenoDX-DLSS5-Generic) · [本版 F7 源码](../overlay/performance-panel.hpp) |
 | F8 紧凑叠加层 | 内置 64 位 ReShade 桥接 `dlss5-lab-overlay.addon64`，把游戏当前可用的参数连接到管理器绘制的面板。需要管理器运行。 | [本项目 F8 源码](../overlay/overlay.cpp) · [ReShade](https://github.com/crosire/reshade) · [Dear ImGui](https://github.com/ocornut/imgui) |
 | 模拟器与 Vulkan 部署档案 | 部分模拟器识别和 Feeder 安装逻辑源于 DLSS5-Autopilot，已整合进管理器。 | [Kizzuwatnaa / DLSS5-Autopilot](https://github.com/Kizzuwatnaa/DLSS5-Autopilot) |
 | 桌面界面与配置编辑 | Electron 运行桌面应用，React 绘制主界面，Lucide 提供图标，jsonc-parser 让 Encore 配置可在保留注释的情况下更新。 | [Electron](https://github.com/electron/electron) · [React](https://github.com/facebook/react) · [Lucide](https://github.com/lucide-icons/lucide) · [Microsoft / jsonc-parser](https://github.com/microsoft/node-jsonc-parser) |

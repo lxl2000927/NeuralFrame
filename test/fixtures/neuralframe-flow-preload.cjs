@@ -325,6 +325,12 @@ contextBridge.exposeInMainWorld('lab',{
  },
  libraryImport:async component=>{audit.importComponent=component;return {ok:false,cancelled:true}},
  libraryCleanCache:async options=>{audit.cacheCleaned=true;audit.cacheCleanOptions=options;return{ok:true,removedPackages:0,removedBytes:0}},
+ libraryCacheInfo:async()=>({ok:true,cache:componentStatusFixture?.cache || {packages:[],totalBytes:0,partialBytes:0,removableBytes:0}}),
+ libraryRemovalVersions:async()=>({ok:true,versions:[
+   {id:'older',name:'OptiScaler',version:'0.9',reason:''},{id:'newer',name:'OptiScaler',version:'0.10',reason:'游戏选择或历史记录正在引用'},
+   {id:'other',name:'XeMFG',version:'1.7.2',reason:''},
+ ].filter(v=>!audit.removedVersions?.includes(v.id))}),
+ libraryRemoveVersions:async ids=>{audit.removedVersions=ids;return{ok:true,removedVersions:ids.length};},
  presetExport:async preset=>{audit.presetExported=preset;return{ok:true,file:'D:\\QA\\preset.json'};},
  presetImport:async()=>presetImportResult,
  gamesBatchScan:async dirs=>{

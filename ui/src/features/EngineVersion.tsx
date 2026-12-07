@@ -18,7 +18,9 @@ export function useEngineLibrary(enabled:boolean, revision:number) {
       if (!live) return;
       if (!result.ok) throw Error(result.message || t("读取组件失败"));
       setData(result); setError("");
-    }).catch(e=>{if(live) setError(errorText(e));});
+    }).catch(e=>{
+      if (live) { setData(undefined); setError(errorText(e)); }
+    });
     return ()=>{live=false;};
   },[enabled,revision,retry]);
   return {data,error,retry:()=>setRetry(v=>v+1)};
@@ -32,6 +34,11 @@ export function selectedEngine(library:Library|undefined, component:string, sele
   return library?.runtimePacks.find(p=>p.component===component && p.engine?.recommended)?.engine;
 }
 
+export function selectableEngines(library:Library|undefined, component:string, xeMfg=false) {
+  return (library?.packages || []).filter(p=>p.component===component && p.present && p.engine?.compatible && p.engine.verified &&
+    (!xeMfg || p.engine.capabilities?.xeMfgStreamline));
+}
+
 export function EngineVersion({component,library,current,value,onChange,onBrowse,error,onRetry,xeMfg=false}: {
   component:string; library?:Library; current?:EngineInfo; value?:string;
   onChange:(value:string|undefined)=>void; onBrowse:()=>void; error?:string; onRetry:()=>void; xeMfg?:boolean;
@@ -42,8 +49,7 @@ export function EngineVersion({component,library,current,value,onChange,onBrowse
   const options = [
     ["__keep__",current?.version ? t("保留已安装版本 {0}",[current.version]) : t("首次安装使用推荐版本")],
     ["",t("使用推荐版本 {0}",[recommendation?.version || "—"])],
-    ...(library?.packages || []).filter(p=>p.component===component && p.present && p.engine?.compatible && p.engine.verified &&
-      (!xeMfg || p.engine.capabilities?.xeMfgStreamline))
+    ...selectableEngines(library,component,xeMfg)
       .map(p=>[p.id,`${p.engine?.version || p.version} · ${p.engine?.recommended ? t("推荐") : t("已适配")} · ${p.source}`]),
   ];
   if (value && !options.some(([id])=>id===value)) options.push([value,t("所选组件已不可用，请重新选择")]);

@@ -382,7 +382,7 @@ class ComponentReview {
     const inventory = await this.inventory(dir, inspectFile, recoveredManifest, false, [...new Set([...kitDirs, ...dllFolders])]);
     const wuwa = require('./wuthering-waves');
     const gameRoot = wuwa.gameRoot(dir, inventory.exePath);
-    if (gameRoot) wuwa.checkPreview(gameRoot, dir, rows, state, request.kind);
+    if (gameRoot) wuwa.checkPreview(gameRoot, dir, rows, state, request.kind, path.dirname(this.root));
     require('./encore').checkPreview(dir, rows, request.kind);
     if (['component-update','component-rollback'].includes(request.kind)) {
       const record = readManifest(dir);

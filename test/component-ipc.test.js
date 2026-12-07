@@ -415,6 +415,34 @@ test('component browsers share reads during update checks and wait for committed
   assert.equal((await current).selected.example,'new');
   assert.equal(reads,3,'reading preset selections must never list the catalog or inventory');
 });
+test('game OptiScaler preference accepts only versions still in the picker when saving',t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'opti-preference-')), game=path.join(root,'Game');
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const main=path.resolve(__dirname,'../main.js'),realRequire=createRequire(main),handlers=new Map();
+ const electron={app:{setAppUserModelId(){},whenReady:()=>({then(){}}),on(){},getPath:()=>root},ipcMain:{handle:(n,f)=>handlers.set(n,f)}};
+ const context=vm.createContext({require:id=>id==='electron'?electron:realRequire(id),__dirname:path.dirname(main),process,Buffer,console});
+ vm.runInContext(fs.readFileSync(main,'utf8'),context,{filename:main});
+ const list=()=>handlers.get('optiscaler-builds')(null,game);
+ const save=version=>handlers.get('set-optiscaler-build')(null,game,version);
+ const optional=require('../src/core/optiscaler').RELEASES.find(r=>r.optionalUpdate);
+ const base=path.join(root,'components','OptiScaler-'+optional.version);
+ fs.mkdirSync(base,{recursive:true});
+ fs.writeFileSync(path.join(base,'.preview-proof.json'),'{}');
+ fs.closeSync(fs.openSync(base+'.zip','w'));
+ fs.truncateSync(base+'.zip',optional.size);
+ assert.ok(list().builds.some(row=>row.version===optional.version));
+ fs.unlinkSync(base+'.zip');
+ assert.ok(!list().builds.some(row=>row.version===optional.version));
+ assert.throws(()=>save(optional.version),/不可选|unavailable/);
+ assert.throws(()=>save('unrecognised'),/不可选|unavailable/);
+ const chosen=list().builds.find(row=>row.version!==list().current).version;
+ vm.runInContext('mutationBusy=true',context);
+ assert.throws(()=>save(chosen),/操作正在进行|in progress/);
+ vm.runInContext('mutationBusy=false',context);
+ assert.equal(save(chosen),chosen);
+ assert.equal(list().current,chosen);
+});
+
 test('the F7 file picker exports the selected bundled architecture only after checksum verification',async t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'export-f7-'));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));

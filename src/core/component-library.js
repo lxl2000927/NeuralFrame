@@ -100,13 +100,13 @@ function installedPackageReferences(manifest) {
   return refs;
 }
 class ComponentLibrary {
-  constructor(userData,{payloadDir,overlayDir,gameDirectories=()=>[]}={}){this.userData=userData;this.root=path.join(userData,'component-library-v1');this.payloadDir=payloadDir;this.overlayDir=overlayDir;this.gameDirectories=gameDirectories;this.manifestRefs=new Map();this.initialized=false;this.ready=null;}
+  constructor(userData,{payloadDir,bundledRoot,overlayDir,gameDirectories=()=>[]}={}){this.userData=userData;this.root=path.join(userData,'component-library-v1');this.payloadDir=payloadDir;this.bundledRoot=bundledRoot;this.overlayDir=overlayDir;this.gameDirectories=gameDirectories;this.manifestRefs=new Map();this.initialized=false;this.ready=null;}
   catalog(){const data=read(path.join(this.root,'catalog.json'),{schema:1,packages:[]});if(data.schema!==1||!Array.isArray(data.packages))throw fail('不支持的组件目录格式');return data;}
   async init(){if(this.initialized)return;if(this.ready)return this.ready;this.ready=(async()=>{
     const marker=path.join(this.root,'seed.json'),previous=readSeed(marker);
     const previousContents=JSON.stringify(previous),seed=previous || {};
     this.warnings=[];
-    const candidates=this.payloadDir?builtins(this.payloadDir,this.overlayDir):[];
+    const candidates=this.payloadDir?builtins(this.payloadDir,this.overlayDir,this.bundledRoot):[];
     const adapted = new Map(this.catalog().packages.filter(p => p.trustedAdapter).map(p => [p.id, p]));
     // Only seed on explicit library use. An app update appends new snapshots;
     // it never overwrites existing packages or game selections.
@@ -360,7 +360,7 @@ class ComponentLibrary {
     else await journal.atomicJson(this.profileFile(dir),{...this.profile(dir),selected:clean});
     return {ok:true};
   }
-  referencedPackages(packages, extraGameDirectories = []) {
+  referencedPackages(packages, extraGameDirectories = [], inspectManifest) {
     const known = new Set(packages.map(p => p.id)), referenced = new Set(), uncertain = new Set();
     const dirs = new Set(extraGameDirectories);
     const directory = path.join(this.root, 'games');
@@ -409,6 +409,7 @@ class ComponentLibrary {
         const stat=fs.lstatSync(file,{throwIfNoEntry:false});
         let stored=this.manifestRefs.get(file);
         if (!stat) {
+          if (inspectManifest && extraGameDirectories.includes(dir) && !fs.statSync(dir,{throwIfNoEntry:false})) unreadableGames = true;
           if (!stored) {
             // On first startup a missing receipt on a disconnected drive says
             // nothing about its packages. Probe each volume once per cleanup.
@@ -417,14 +418,18 @@ class ComponentLibrary {
             if (!volumes.get(volume)) unreadableGames=true;
             continue;
           }
-          if (!fs.statSync(dir,{throwIfNoEntry:false})) mark(stored.refs,uncertain);
+          if (!fs.statSync(dir,{throwIfNoEntry:false})) {
+            mark(stored.refs,uncertain);
+            if (inspectManifest) unreadableGames=true;
+          }
           else this.manifestRefs.delete(file);
           continue;
         }
         const stamp=[stat.dev,stat.ino,stat.size,stat.mtimeMs,stat.ctimeMs].join(':');
-        if (!stored || stored.stamp!==stamp) {
+        if (!stored || stored.stamp!==stamp || inspectManifest) {
           const manifest=require('./backend-manager').readManifest(dir);
           if (!manifest) { this.manifestRefs.delete(file); continue; }
+          inspectManifest?.(dir,manifest);
           stored={stamp,refs:installedPackageReferences(manifest)};
           if (this.manifestRefs.size>=512) this.manifestRefs.delete(this.manifestRefs.keys().next().value);
           this.manifestRefs.set(file,stored);
@@ -437,7 +442,7 @@ class ComponentLibrary {
     }
     return {referenced,uncertain:unreadableGames ? known : uncertain};
   }
-  cacheInfo(extraGameDirectories, packages = this.catalog().packages) {
+  cacheInfo(extraGameDirectories, packages = this.catalog().packages, protectedReasons) {
     const {referenced,uncertain} = this.referencedPackages(packages, extraGameDirectories);
     const rows = packages.map(p => {
       const size = p.files.reduce((sum, file) => sum + (file.size || 0), 0);
@@ -449,34 +454,43 @@ class ComponentLibrary {
         protectedReason:selected ? '游戏选择或历史记录正在引用' : bundled ? '随软件维护的内置适配组件' : uncertain.has(p.id) ? '部分游戏安装或版本选择记录无法读取' : redownloadable ? '' : '手动导入组件需要原文件才能恢复'};
     });
     rows.push(...runtimeCaches(this.userData));
+    for (const row of rows) {
+      const reason = protectedReasons?.get(row.id);
+      if (reason) { row.removable = false; row.protectedReason = reason; }
+    }
     const partialBytes = directoryBytes(path.join(this.root, 'partial-downloads')) +
       directoryBytes(path.join(this.root, 'downloads')) + directoryBytes(path.join(this.root, 'staging'));
     return {packages:rows, totalBytes:rows.reduce((sum, row) => sum + row.size, partialBytes),
       removableBytes:rows.filter(row => row.removable).reduce((sum, row) => sum + row.size, 0) + partialBytes,
       partialBytes};
   }
-  async cleanCache({component='',olderThanDays=0,extraGameDirectories=[]}={}) {
+  async cleanCache({component='',olderThanDays=0,extraGameDirectories=[],protectedReasons}={}) {
     const cutoff=Number(olderThanDays)>0?Date.now()-Number(olderThanDays)*86400000:0;
-    const before = this.cacheInfo(extraGameDirectories), removed = before.packages.filter(row => row.removable &&
+    const before = this.cacheInfo(extraGameDirectories, undefined, protectedReasons), removed = before.packages.filter(row => row.removable &&
       (!component || row.component===component) && (!cutoff || Date.parse(row.lastUsedAt || row.at || '') < cutoff));
     const includeTemporary=!component&&!cutoff;
-    const trash = path.join(this.root, 'cleanup-' + crypto.randomUUID());
+    const sources = removed.flatMap(row => row.runtimeFiles
+      ? row.runtimeFiles.map(name => safe(this.userData, 'components/' + name))
+      : [this.directory(this.package(row.id))]);
+    const warning = await this.removeCacheFiles(sources, new Set(removed.map(row=>row.id)), includeTemporary);
+    return {ok:true, removedPackages:removed.length, removedBytes:removed.reduce((sum,row)=>sum+row.size,0)+(includeTemporary?before.partialBytes:0),
+      warning, cache:this.cacheInfo(extraGameDirectories, undefined, protectedReasons)};
+  }
+  async removeCacheFiles(sources, packageIds, includeTemporary = false) {
+    const trash = safe(this.userData, path.relative(this.userData, path.join(this.root, 'cleanup-' + crypto.randomUUID())));
     await fs.promises.mkdir(trash, {recursive:true});
     const moved = [];
     let committed = false;
     try {
-      for (const row of removed) {
-        const sources = row.runtimeFiles ? row.runtimeFiles.map(name => safe(this.userData, 'components/' + name))
-          : [this.directory(this.package(row.id))];
-        for (const source of sources) {
-          if (!fs.existsSync(source)) continue;
-          const staged = path.join(trash, String(moved.length));
-          await fs.promises.rename(source, staged);
-          moved.push({source, staged});
-        }
+      for (const source of new Set(sources)) {
+        safe(this.userData, path.relative(this.userData,source));
+        if (!fs.existsSync(source)) continue;
+        const staged = path.join(trash, String(moved.length));
+        await fs.promises.rename(source, staged);
+        moved.push({source, staged});
       }
       const catalog = this.catalog();
-      catalog.packages = catalog.packages.filter(p => !removed.some(row => row.id === p.id));
+      catalog.packages = catalog.packages.filter(p => !packageIds.has(p.id));
       await journal.atomicJson(path.join(this.root, 'catalog.json'), catalog);
       committed = true;
     } catch (error) {
@@ -490,8 +504,7 @@ class ComponentLibrary {
       const directories=[trash];if(includeTemporary)directories.push(path.join(this.root,'partial-downloads'),path.join(this.root,'downloads'),path.join(this.root,'staging'));
       await Promise.all(directories.map(directory => fs.promises.rm(directory, {recursive:true,force:true})));
     } catch { warning = '组件记录已更新，部分临时文件稍后重试清理。'; }
-    return {ok:true, removedPackages:removed.length, removedBytes:removed.reduce((sum,row)=>sum+row.size,0)+(includeTemporary?before.partialBytes:0),
-      warning, cache:this.cacheInfo(extraGameDirectories)};
+    return warning;
   }
   async list(dir){await this.init();const checks=require('./component-patches').index(this.userData);
     const packages=this.catalog().packages.map(p=>({...p,compatibility:this.compatibility(p,checks),engine:['encore','mfg-universal'].includes(p.component)?require('./engine-packages').describe(p.component,p,this.userData,checks):undefined,modelRequirements:modelRequirements(p),present:p.files.every(f=>{
@@ -505,4 +518,4 @@ class ComponentLibrary {
   async apply(dir,selection,options){return require('./component-deploy').applySelection(this,dir,selection,options);}
   async rollback(dir,snapshotId){return require('./component-deploy').rollback(this,dir,snapshotId);}
 }
-module.exports={ComponentLibrary,digest,read,safe,hash,fail};
+module.exports={ComponentLibrary,digest,read,safe,hash,fail,runtimeCaches,installedPackageReferences};

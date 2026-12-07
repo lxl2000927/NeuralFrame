@@ -689,10 +689,10 @@ async function restoreSharedConfig(gameDir, manifest, rel) {
   return true;
 }
 
-function inspect(gameDir, manifest) {
+function inspect(gameDir, manifest, userDataDir) {
   if (!isRoute(manifest?.route) && manifest?.route !== 'hud') return null;
-  if (manifest.route === 'xemfg') return require('./xemfg').inspect(gameDir, manifest);
-  if (manifest.route === 'xemfg-optiscaler') return require('./xemfg-optiscaler').inspect(gameDir, manifest);
+  if (manifest.route === 'xemfg') return require('./xemfg').inspect(gameDir, manifest, userDataDir);
+  if (manifest.route === 'xemfg-optiscaler') return require('./xemfg-optiscaler').inspect(gameDir, manifest, userDataDir);
   if (manifest.route === 'optifg') return require('./optifg').inspect(gameDir, manifest);
   const anr = manifest.route.startsWith('anr');
   const config = manifest.graphicsRoute?.settings?.find(
@@ -727,7 +727,7 @@ function inspect(gameDir, manifest) {
   const sm86 = manifest.route.startsWith('sm86');
   let pack;
   try {
-    pack = sm86 ? require('./sm86-builds').sm86Pack(manifest.route,records?.buildId) : catalog.packs.find(item => item.id === manifest.route);
+    pack = sm86 ? require('./sm86-builds').sm86Pack(manifest.route,records?.buildId,userDataDir) : catalog.packs.find(item => item.id === manifest.route);
   } catch (error) { return {...status,filesPresent:false,buildId:records?.buildId,error:error.message}; }
   if (sm86) status.buildId = pack.id;
   const delta = manifest.route==='sm86-delta';

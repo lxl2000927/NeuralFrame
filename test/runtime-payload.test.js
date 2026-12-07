@@ -18,6 +18,30 @@ test('runtime status rechecks missing files and redirected parents on the next l
   assert.equal(runtime.list()[0].downloaded, false);
 });
 
+test('deleting one downloaded version removes its stored and published copies while preserving shared runtime files', async t => {
+  const f = fixture(t);
+  const specs = ['older','newer'].map(id => {
+    const bytes = Buffer.from(id);
+    const file = {path:'runtime/'+id+'.dll',size:bytes.length,sha256:sha(bytes)};
+    fs.writeFileSync(path.join(f.src,file.path),bytes);
+    return {...f.p,id,version:id,bundled:false,files:[...f.p.files,file],size:4,
+      sha256:sha(id),contentId:sha(id),url:'https://github.com/owner/repo/releases/download/1/'+id+'.zip'};
+  });
+  const runtime = new RuntimePayload(path.join(f.root,'profile'),{bundledRoot:f.src,manifest:{...f.manifest,packs:specs}});
+  const library = new (require('../src/core/component-library').ComponentLibrary)(runtime.userData);
+  const manage = ids => require('../src/core/component-version-removal').manageVersions(library,runtime,{},ids);
+  await runtime.prepare(['older','newer']);
+  assert.equal((await manage()).versions.length,2);
+  await manage(['runtime:older']);
+  assert.equal(fs.existsSync(runtime.directory(specs[0])),false);
+  assert.equal(fs.existsSync(path.join(runtime.payloadDir,'runtime/older.dll')),false);
+  assert.deepEqual(runtime.list().map(row=>row.downloaded),[false,true]);
+  await runtime.require(['newer']);
+  assert.deepEqual((await manage()).versions.map(v=>v.id),['runtime:newer']);
+  await runtime.prepare(['older']);
+  await runtime.require(['older','newer']);
+});
+
 test('MFG-only does not request neural model, SR or Streamline; off and restore need no packs',()=>{
  const ids=requiredPacks({kind:'enhanced',config:{mfgMode:'x4'},target:{api:'dxgi',apiLabel:'DirectX 12',bitness:64}});
  assert.deepEqual(ids,['localization','mfg-renodx','fg-baseline','reshade']);

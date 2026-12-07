@@ -113,6 +113,7 @@ async function nativeNeuralInventory(p) {
   for (const row of pair) await expect(summary.locator('..')).toContainText(row.rel);
   await tab(p,'运行诊断');
   await expect(p.locator('.runtime-offline-card')).toBeVisible();
+  await expect(p.locator('.runtime-offline-card').getByRole('button')).toHaveCount(0);
   await p.getByText('管线组件',{exact:true}).click();
   const group = p.locator('.pipeline-row').filter({hasText:'游戏原生神经渲染组件'});
   await expect(group).toContainText('已检测 2 个文件');

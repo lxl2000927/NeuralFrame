@@ -142,18 +142,20 @@ test('combined reset keeps the game index until protected-cache cleanup succeeds
   const state = path.join(root, 'library.json'), game = path.join(root, 'Game');
   fs.writeFileSync(state, JSON.stringify({theme:'dark', manual:[game]}));
   let finish, count = 0;
-  const call = load(root, {'./src/core/component-library':{ComponentLibrary:class {
-    constructor(_root, options) { this.options = options; }
+  const inCleaner = Promise.withResolvers();
+  const {ComponentLibrary} = require('../src/core/component-library');
+  const call = load(root, {'./src/core/component-library':{ComponentLibrary:class extends ComponentLibrary {
     async init() {}
-    async cleanCache() {
+    async cleanCache({protectedReasons}) {
       count++;
-      assert.ok(this.options.gameDirectories().includes(game));
-      if (count === 1) return new Promise(resolve => { finish = resolve; });
+      assert.ok(this.gameDirectories().includes(game));
+      assert.ok(protectedReasons instanceof Map);
+      if (count === 1) return new Promise(resolve => { finish = resolve; inCleaner.resolve(); });
       return {ok:true, removedPackages:2, removedBytes:32};
     }
   }}});
   const first = call('reset-with-cache');
-  await new Promise(resolve => setImmediate(resolve));
+  await Promise.race([inCleaner.promise,first.then(result=>assert.fail(JSON.stringify(result)))]);
   assert.equal((await call('reset-with-cache')).code, 'errJobBusy');
   finish({ok:true, warning:'temporary file is busy'});
   assert.equal((await first).ok, false);

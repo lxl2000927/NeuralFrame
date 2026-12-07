@@ -80,10 +80,10 @@ function addonPaths(root) {
     .map(name => key(path.join(bin, name))));
 }
 
-function identifyEngine(hash, manifest) {
+function identifyEngine(hash, manifest, userDataDir) {
   if (!hash) return null;
   const engines = require('./engine-packages');
-  let identity = engines.identify('mfg-universal', hash);
+  let identity = engines.identify('mfg-universal', hash, userDataDir);
   if (hash === RTX_PROXY_172_HASH) {
     const {version, capabilities} = engines.byVersion('mfg-universal','1.7.2');
     identity = {verified:true, compatible:true, recommended:false, version, capabilities:{...capabilities}};
@@ -410,7 +410,7 @@ function protectedComponentFiles(root) {
 }
 // Covers classic installs and component updates as well as the graphics page.
 // Restoring an older deployment may legitimately write the exact official bytes.
-function checkPreview(root, dir, rows, state, kind) {
+function checkPreview(root, dir, rows, state, kind, userDataDir) {
   const index = resources(root);
   const bin = path.dirname(path.join(root, CLIENT)),
     owned = rtxFiles(bin);
@@ -440,7 +440,7 @@ function checkPreview(root, dir, rows, state, kind) {
       throw fail('此文件由 RTXManager 管理：' + row.rel + '。请先在 RTXManager 中还原对应组件。');
     if (!index) {
       const adjacentOnly = ['enhanced', 'restore'].includes(kind) && allowedAddons.has(file);
-      const knownControl = file === key(path.join(bin, CONTROL)) && inspectProxy(bin);
+      const knownControl = file === key(path.join(bin, CONTROL)) && inspectProxy(bin,manifest,userDataDir);
       if (!adjacentOnly || (row.action === 'replace' &&
           !trackedAddon(manifest, dir, file) && !allowed && !knownControl))
         throw fail('当前渠道没有鸣潮官方资源清单，仅支持独立加载补丁文件；禁止修改游戏原有文件：' + row.rel);
@@ -537,9 +537,9 @@ async function releaseDisabledDlls(dir, bin, manifest, userDataDir, keepLoader) 
   }
 }
 
-function inspectProxy(bin, manifest) {
+function inspectProxy(bin, manifest, userDataDir) {
   const hash = proxyHash(bin);
-  const engine = identifyEngine(hash, manifest);
+  const engine = identifyEngine(hash, manifest, userDataDir);
   if (!engine) return null;
   let settings;
   let logging = false;
@@ -606,7 +606,7 @@ async function configure(dir, root, scan, config, onLog) {
     if (index?.has(key(file))) throw fail('加载位置属于鸣潮官方资源：' + path.basename(file));
   }
   const hash = proxyHash(bin);
-  const installedEngine = identifyEngine(hash, manifest);
+  const installedEngine = identifyEngine(hash, manifest, userDataDir);
   if (hash && !installedEngine)
     throw fail('version.dll 已被其他插件占用，请先在原管理器中还原。');
   if (!index && !hash && fs.existsSync(control) && !trackedAddon(manifest, dir, control))

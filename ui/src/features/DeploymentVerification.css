@@ -28,7 +28,7 @@
 .verification-next strong { color: var(--text); }
 .verification-next .launch-button { min-height: 25px; padding: 2px 8px; }
 /* When the next step offers Launch, leave a single launch target in the tab order. */
-.game-detail-body:has(.verification-next .launch-button) :is(.game-detail-top, .runtime-offline-card) .launch-button {
+.game-detail-body:has(.verification-next .launch-button) .game-detail-top .launch-button {
   display: none;
 }
 @media (hover: hover) {

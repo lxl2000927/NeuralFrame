@@ -65,9 +65,9 @@ function identify(component, sha256, root, snapshot) {
 function recommended(component) {
   return info(component, ENGINES[component]?.versions.find(v=>v.recommended));
 }
-function byVersion(component, version, sha256) {
+function byVersion(component, version, sha256, root) {
   if (sha256) {
-    const exact=identify(component,sha256);
+    const exact=identify(component,sha256,root);
     return exact.version===version ? exact : undefined;
   }
   return ENGINES[component]?.versions.find(v=>v.version===version);

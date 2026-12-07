@@ -171,7 +171,7 @@ async function install(options) {
       if (matches(dest, item)) continue;
       const rel = path.relative(gameDir,dest);
       const owned=old?.files?.[rel];
-      if (fs.existsSync(dest) && !(owned && (name===PROXY && require('./engine-packages').identify('mfg-universal',owned).verified ||
+      if (fs.existsSync(dest) && !(owned && (name===PROXY && require('./engine-packages').identify('mfg-universal',owned,options.userDataDir).verified ||
           pack===intel && owned===(old.intelPackageId ? old.intelFiles?.[member]?.sha256 : release.item.sha256)))) throw conflict(name);
       const src = name === PROXY && selected ? selected.filePath : pack===intel && sdk ? sdk.source(member) : journal.safePath(options.payloadDir, item.path);
       if (!matches(src, item)) {
@@ -198,7 +198,7 @@ async function install(options) {
   });
 }
 
-function inspect(gameDir, manifest) {
+function inspect(gameDir, manifest, userDataDir) {
   if (manifest?.route !== 'xemfg') return null;
   const exePath = journal.safePath(gameDir, manifest.game.exe);
   const local = name => localPath(gameDir, exePath, name);
@@ -207,7 +207,7 @@ function inspect(gameDir, manifest) {
     engine: 'XeSS', neural: false, multiplier: null, dynamic: null, enabled: null, filesPresent: false };
   try {
     const receipt=manifest.graphicsRoute;
-    const old = require('./engine-packages').byVersion('mfg-universal',state.version,receipt?.providerSha256 || receipt?.files?.[path.relative(gameDir,local(PROXY))]);
+    const old = require('./engine-packages').byVersion('mfg-universal',state.version,receipt?.providerSha256 || receipt?.files?.[path.relative(gameDir,local(PROXY))],userDataDir);
     const intact = (!state.mfgPackageId || !!old) && releases.every(({ pack,item,name }) => {
       const expected=name===PROXY && old ? old : pack===intel && state.intelPackageId ? receipt.intelFiles?.[path.basename(name)] : item;
       return !!expected && matches(local(name),expected,true);

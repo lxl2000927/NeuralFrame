@@ -95,7 +95,7 @@ export function PerformanceMonitor({games,dir,onGame,target,onTarget,active,refr
       <Select label={t("插件位数")} value={bits} options={[["64","64-bit"],["32","32-bit"]]} onChange={value=>{setExportBits(value);setFileMessage(null);}} disabled={saving}/>
       <button disabled={saving} onClick={()=>void saveFile()}><Download size={15}/>{t("保存 F7 插件文件")}</button>
       <button onClick={()=>void getBridge().openProject("f7Source").then(ok=>{if (!ok) setFileMessage({text:t("无法打开项目链接"),tone:"error"});}).catch(error=>setFileMessage({text:errorText(error),tone:"error"}))}>
-        <ExternalLink size={14}/>{t("上游源码")}</button>
+        <ExternalLink size={14}/>{t("F7 面板源码")}</button>
       {fileMessage && <small role={fileMessage.tone === "error" ? "alert" : "status"} data-tone={fileMessage.tone}>{fileMessage.text}</small>}
     </div></details>
   </section>;

@@ -243,14 +243,14 @@ async function deploy({gameDir,exePath,api,apiLabel,bitness,target,graphics = {}
     ...(packageId && {mfgPackageId:packageId,providerSha256:selected.sha256}),hostUpgrade};
 }
 
-function inspect(gameDir,manifest) {
+function inspect(gameDir,manifest,userDataDir) {
   const exePath = safePath(gameDir,manifest.game.exe), bin = path.dirname(exePath);
   const host = detectHost(exePath);
   const state = {route:'xemfg-optiscaler',exePath,filesPresent:false,providerVersion:undefined,enabled:null,mfgPackageId:manifest.graphicsRoute?.mfgPackageId};
   try {
     const rel=path.relative(gameDir,safePath(bin,plugin));
     const receipt=manifest.graphicsRoute;
-    const saved=require('./engine-packages').byVersion('mfg-universal',receipt?.providerVersion,receipt?.providerSha256 || receipt?.files?.[rel]);
+    const saved=require('./engine-packages').byVersion('mfg-universal',receipt?.providerVersion,receipt?.providerSha256 || receipt?.files?.[rel],userDataDir);
     const present = (!state.mfgPackageId || !!saved) && matches(safePath(bin,plugin),saved || engine.files[0],true);
     if (present) state.providerVersion = saved?.version || engine.version;
     state.upgradeHost = !!manifest.graphicsRoute?.hostUpgrade;

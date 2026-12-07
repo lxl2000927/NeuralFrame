@@ -31,7 +31,8 @@ async function requireRuntime(options) {
 }
 function components() {
   return unifiedComponents ||= new (require('./src/core/component-library').ComponentLibrary)(app.getPath('userData'), {
-    payloadDir: resolvePayloadRoot(), overlayDir: app.isPackaged ? path.join(process.resourcesPath, 'overlay') : path.join(__dirname, 'dist/overlay'),
+    payloadDir: resolvePayloadRoot(), bundledRoot: onDemandPayload() ? runtimes().bundledRoot : undefined,
+    overlayDir: app.isPackaged ? path.join(process.resourcesPath, 'overlay') : path.join(__dirname, 'dist/overlay'),
     gameDirectories: () => {
       const state = loadState();
       return [...knownFolders(state, lastGames).map(game => game.dir), ...(state.hidden || [])];
@@ -1573,16 +1574,20 @@ ipcMain.handle('acknowledge-driver', (_event, names) => {
 // Which OptiScaler build a game uses, and the ones it may choose between. Only
 // names from the pinned list are accepted - the folder is still hash-verified
 // and still puts back anything swapped into it by hand (#191).
-ipcMain.handle('optiscaler-builds', (_event, dir) => {
+function gameOptiBuilds(dir) {
   const current = dir && readGamePreference(loadState().optiscalerVersion,dir) || optiscaler.RELEASE.version;
   const installed = dir && backends.readManifest(dir)?.optiscaler?.version;
   return {current,builds:optiscaler.availableBuilds(app.getPath('userData'),current,installed)};
-});
+}
+ipcMain.handle('optiscaler-builds', (_event, dir) => gameOptiBuilds(dir));
 
 ipcMain.handle('set-optiscaler-build', (_event, dir, version) => {
   if (typeof dir !== 'string' || !dir) return null;
+  if (mutationBusy) throw Error(uiText('另一项操作正在进行，请稍后重试。','Another operation is in progress. Try again shortly.'));
+  if (!gameOptiBuilds(dir).builds.some(build => build.version === version))
+    throw Error(uiText('此版本当前不可选，请刷新组件库。','This version is unavailable. Refresh the component library.'));
   const state = loadState();
-  const chosen = optiscaler.releaseFor(version).version;
+  const chosen = version;
   const map = { ...(state.optiscalerVersion || {}) };
   writeGamePreference(map, dir, null, chosen, optiscaler.RELEASE.version);
   state.optiscalerVersion = map;
@@ -2722,17 +2727,27 @@ ipcMain.handle('library-rollback', (_event,dir,id,token) => exclusiveMutation(as
   recordComponentChange(dir, result, 'component-rollback');
   return result;
 }, token ? dir : undefined));
-async function cleanComponentCache(options) {
-  const library = components();
-  await library.init();
+function componentRemovalContext() {
+  const gameDirs = [...trackedDeploymentLocations([]).values()].filter(row => row.deployed).map(row => row.dir);
+  return {gameDirs, optiVersions:Object.values(loadState().optiscalerVersion || {})};
+}
+function manageLibraryVersions(ids) {
+  return require('./src/core/component-version-removal').manageVersions(components(), runtimes(), componentRemovalContext(), ids);
+}
+async function componentCacheOperation(options, clean) {
+  const library = components(), context = componentRemovalContext();
+  const reasons = await require('./src/core/component-version-removal').cacheProtections(library, runtimes(), context);
+  if (!clean) return {ok:true, cache:library.cacheInfo(context.gameDirs, undefined, reasons)};
   return library.cleanCache({
     component: typeof options?.component === 'string' ? options.component : '',
     olderThanDays: Number(options?.olderThanDays) || 0,
-    extraGameDirectories: [...trackedDeploymentLocations([]).values()].filter(row => row.deployed).map(row => row.dir)
+    extraGameDirectories:context.gameDirs, protectedReasons:reasons,
   });
 }
-
-ipcMain.handle('library-clean-cache', (_event, options) => exclusiveMutation(() => cleanComponentCache(options)));
+ipcMain.handle('library-cache-info', () => exclusiveMutation(() => componentCacheOperation(null,false)));
+ipcMain.handle('library-clean-cache', (_event, options) => exclusiveMutation(() => componentCacheOperation(options,true)));
+ipcMain.handle('library-removal-versions', () => exclusiveMutation(() => manageLibraryVersions()));
+ipcMain.handle('library-remove-versions', (_event, ids) => exclusiveMutation(() => manageLibraryVersions(ids ?? null)));
 const { DeploymentReset, deploymentLocations, deploymentCandidates } = require('./src/core/reset-deployments');
 function trackedDeploymentLocations(folders) {
   const records = history().read(error => { throw error; }).rows;
@@ -2819,7 +2834,7 @@ ipcMain.handle('reset-with-cache', (event, token) => exclusiveMutation(async () 
   }
   // The cleaner needs the current game index to protect installed and rollback versions.
   let result;
-  try { result = await cleanComponentCache(); }
+  try { result = await componentCacheOperation(null,true); }
   catch (error) { return {ok:false, games, message:error.message}; }
   if (!result.ok) return {...result, games};
   if (result.warning) return {ok:false, games, message:uiText(

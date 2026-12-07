@@ -370,22 +370,13 @@
   color: var(--muted);
 }
 .runtime-offline-card {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px 16px;
-  flex-wrap: wrap;
+  display: grid;
+  gap: 5px;
   margin-top: 12px;
   padding: 14px 16px;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--surface);
-}
-.runtime-offline-main {
-  display: grid;
-  gap: 5px;
-  min-width: 0;
-  flex: 1 1 260px;
 }
 .runtime-offline-head {
   display: flex;
@@ -397,7 +388,7 @@
   font-size: var(--text-sm);
   color: var(--muted);
 }
-.runtime-offline-main > p {
+.runtime-offline-card > p {
   margin: 0;
   font-size: var(--text-md);
   color: var(--muted);

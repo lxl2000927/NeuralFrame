@@ -150,6 +150,18 @@ const snapshot={root:'QA',warnings:[],definitions:{'mfg-renodx':{name:'MFG 解�
   await expect(cacheDialog).toHaveCount(0);
   assert.equal((await p.evaluate(()=>window.qa.audit())).cacheCleaned,true);
   assert.deepEqual((await p.evaluate(()=>window.qa.audit())).cacheCleanOptions,{component:'mfg-renodx',olderThanDays:90});
+  const removeButton=p.getByRole('button',{name:'删除版本',exact:true});
+  await removeButton.click();
+  const removeDialog=p.getByRole('dialog',{name:'删除版本'});
+  await expect(removeDialog.getByRole('checkbox',{name:'OptiScaler · 0.10'})).toBeDisabled();
+  await removeDialog.getByRole('checkbox',{name:'OptiScaler · 0.9'}).check();
+  await removeDialog.getByRole('checkbox',{name:'XeMFG · 1.7.2'}).check();
+  await removeDialog.getByRole('button',{name:'删除所选版本（2）'}).click();
+  await expect(removeDialog).toHaveCount(0);
+  assert.deepEqual((await p.evaluate(()=>window.qa.audit())).removedVersions,['older','other']);
+  await removeButton.click();
+  await expect(removeDialog.getByRole('checkbox')).toHaveCount(1);
+  await removeDialog.getByRole('button',{name:'取消'}).click();
   const history=Array.from({length:350},(_,i)=>release('fixed-'+i,{
     version:'1.'+i,tag:'payloads',name:'test-'+i+'.zip',sha256:String(i+10).padStart(64,'0'),
     ...(i===346 && {compatibility:{kind:'route',assessment:'route',ready:false,gameSelectable:true}})

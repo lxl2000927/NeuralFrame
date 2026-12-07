@@ -692,6 +692,7 @@ export default function App() {
                   {id === "library" && (
                     <Library
                       key={settingsRevision}
+                      onVersionsRemoved={() => setRefreshToken(++revisionClock.current)}
                       downloadVersion={operation.downloadVersion}
                       navigate={navigate}
                       active={page === "library"}

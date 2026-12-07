@@ -7,7 +7,7 @@ import { Loading, Modal, Select } from "../components";
 import { errorText, size } from "../domain";
 import { LibraryComponents } from "./LibraryComponents";
 import { catalogAdditionResolver, groupLibrary, latestSourceAdditions, updateReadiness } from "./libraryCatalog";
-import type { ComponentAddition, ComponentAdditions, Library as LibraryData, MessageFn, NoticeAction, Updates } from "../types";
+import type { ComponentAddition, ComponentAdditions, Library as LibraryData, MessageFn, NoticeAction, RemovableVersion, Updates } from "../types";
 import type { Run } from "./Games";
 
 function additionReadiness(resolve:ReturnType<typeof catalogAdditionResolver>, item:ComponentAddition, gpu:{sm?:string|null;nvidiaPresent?:boolean|null}) {
@@ -65,6 +65,7 @@ export function Library({
   active,
   navigate,
   downloadVersion,
+  onVersionsRemoved,
   run,
   busy,
   message,
@@ -73,6 +74,7 @@ export function Library({
   active: boolean;
   navigate: (page:string) => void;
   downloadVersion: (id: string, cached: boolean) => Promise<boolean>;
+  onVersionsRemoved: () => void;
   run: Run;
   busy: boolean;
   message: MessageFn;
@@ -100,7 +102,9 @@ export function Library({
       setLocation(null);
     }
   }, [active]);
-  const [cacheOpen, setCacheOpen] = useState(false);
+  const [cache, setCache] = useState<LibraryData["cache"]>();
+  const [loadingCache, setLoadingCache] = useState(false);
+  const [removalOpen, setRemovalOpen] = useState(false);
   const [cleaning, setCleaning] = useState(false);
   const [cacheComponent,setCacheComponent] = useState("");
   const [cacheAge,setCacheAge] = useState("0");
@@ -174,22 +178,30 @@ export function Library({
     };
   }, [active, rev, refreshToken, returnRevision]);
   const refresh = () => setRev((v) => v + 1);
+  const openCache = async () => {
+    setLoadingCache(true);
+    try {
+      const result = await getBridge().libraryCacheInfo();
+      if (!result.ok || !result.cache) throw Error(libraryError(result,t("组件读取失败")));
+      setCache(result.cache);
+    } catch (cause) { message(errorText(cause),"error"); }
+    finally { setLoadingCache(false); }
+  };
   const cleanCache = async () => {
     setCleaning(true);
     try {
       await run(async () => {
         const result = await getBridge().libraryCleanCache({component:cacheComponent,olderThanDays:Number(cacheAge)});
         if (!result.ok) throw Error(result.message || t("缓存清理失败"));
-        setCacheOpen(false);
-        refresh();
+        setCache(undefined);
         message(t("已清理 {0} 个版本，释放约 {1}。", [result.removedPackages || 0, size(result.removedBytes || 0)]) + (result.warning ? ` ${result.warning}` : ""), result.warning ? "info" : "ok");
         return result;
       });
     } finally { setCleaning(false); }
   };
-  const cacheRows = data?.cache?.packages.filter(row=>(!cacheComponent||row.component===cacheComponent) &&
+  const cacheRows = cache?.packages.filter(row=>(!cacheComponent||row.component===cacheComponent) &&
     (cacheAge==="0"||Date.parse(row.lastUsedAt||row.at||"")<Date.now()-Number(cacheAge)*86400000)) || [];
-  const cacheComponents = [...new Set(data?.cache?.packages.map(row=>row.component)||[])];
+  const cacheComponents = [...new Set(cache?.packages.map(row=>row.component)||[])];
   const visibleErrors = updates ? updates.errors : [];
   const rateNotice =
     updates && rateLimitNotice({ ...updates, errors: visibleErrors });
@@ -269,9 +281,12 @@ export function Library({
       <button onClick={() => setViewingAdditions(recent || {checkedAt: "", items: []})} data-recent-additions="">
         <History size={15} />{t("最近新增")}{!!recent?.items.length && <small>{recent.items.length}</small>}
       </button>
-      <button disabled={busy || checking || !data} onClick={() => setCacheOpen(true)}>
+      <button disabled={busy || checking || loadingCache || !data} onClick={() => void openCache()}>
         <Trash2 size={15} />
         {t("缓存管理")}
+      </button>
+      <button disabled={busy || checking || !data} onClick={() => setRemovalOpen(true)}>
+        <Trash2 size={15} />{t("删除版本")}
       </button>
       <button
         disabled={busy || checking || !data}
@@ -362,18 +377,23 @@ export function Library({
           />
         </Modal>
       )}
-      {cacheOpen && data?.cache && (
+      {active && removalOpen && <VersionRemoval onClose={() => setRemovalOpen(false)} onRemoved={(count, warning) => {
+        setRemovalOpen(false);
+        onVersionsRemoved();
+        message(t("已删除 {0} 个本地版本。", [count]) + (warning ? ' ' + warning : ''), warning ? 'info' : 'ok');
+      }}/>}
+      {cache && data && (
         <Modal
           title="组件缓存管理"
-          onClose={() => !cleaning && setCacheOpen(false)}
+          onClose={() => !cleaning && setCache(undefined)}
           footer={<>
-            <button disabled={cleaning} onClick={() => setCacheOpen(false)}>{t("关闭")}</button>
-            <button className="primary" disabled={cleaning || (!cacheRows.some(row=>row.removable) && (!!cacheComponent||cacheAge!=="0"||!data.cache.partialBytes))} onClick={() => void cleanCache()}>
+            <button disabled={cleaning} onClick={() => setCache(undefined)}>{t("关闭")}</button>
+            <button className="primary" disabled={cleaning || (!cacheRows.some(row=>row.removable) && (!!cacheComponent||cacheAge!=="0"||!cache.partialBytes))} onClick={() => void cleanCache()}>
               {t(cleaning ? "正在清理…" : "清理可释放缓存")}
             </button>
           </>}
         >
-          <p>{t("组件缓存共 {0}，可安全释放约 {1}（含 {2} 临时下载）。", [size(data.cache.totalBytes), size(data.cache.removableBytes), size(data.cache.partialBytes)])}</p>
+          <p>{t("组件缓存共 {0}，可安全释放约 {1}（含 {2} 临时下载）。", [size(cache.totalBytes), size(cache.removableBytes), size(cache.partialBytes)])}</p>
           <p className="muted">{t("只清理未引用且可重新下载的版本与临时文件；手动导入、内置组件、游戏选择和恢复备份会保留。")}</p>
           <div className="cache-filters"><Select label={t("缓存组件筛选")} value={cacheComponent} onChange={setCacheComponent}
             options={[["",t("全部组件")],...cacheComponents.map(id=>[id,t(data.definitions[id]?.name||id)])]}/>
@@ -438,6 +458,58 @@ export function Library({
       )}
     </div>
   );
+}
+
+function VersionRemoval({onClose, onRemoved}: {onClose:()=>void; onRemoved:(count:number, warning?:string)=>void}) {
+  const [versions, setVersions] = useState<RemovableVersion[]>([]);
+  const [selected, setSelected] = useState<string[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState("");
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    getBridge().libraryRemovalVersions().then(result => {
+      if (!active) return;
+      if (!result.ok) throw Error(libraryError(result, t("无法读取本地版本")));
+      setVersions(result.versions || []);
+    }).catch(cause => { if (active) setError(errorText(cause)); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  }, [revision]);
+  const remove = async () => {
+    setDeleting(true);
+    try {
+      const result = await getBridge().libraryRemoveVersions(selected);
+      if (!result.ok) throw Error(libraryError(result, t("删除版本失败")));
+      onRemoved(result.removedVersions || 0, result.warning);
+    } catch (cause) {
+      setSelected([]);
+      setError(errorText(cause));
+      setVersions([]);
+      setRevision(old => old + 1);
+    } finally { setDeleting(false); }
+  };
+  return <Modal title="删除版本" onClose={() => !deleting && onClose()} footer={<>
+    <button disabled={deleting} onClick={onClose}>{t("取消")}</button>
+    <button className="danger" disabled={loading || deleting || !selected.length} onClick={() => void remove()}>
+      {t("删除所选版本（{0}）", [selected.length])}
+    </button>
+  </>}>
+    <p>{t("勾选要从本机删除的组件版本。游戏或回滚记录引用的版本会受到保护。")}</p>
+    {error && <p role="alert">{error}</p>}
+    {loading ? <Loading/> : versions.length ? <div className="cache-table"><table>
+      <thead><tr><th>{t("组件 / 版本")}</th><th>{t("处理方式")}</th></tr></thead>
+      <tbody>{versions.map(v => <tr key={v.id}>
+        <td><label><input type="checkbox" disabled={deleting || !!v.reason}
+          checked={selected.includes(v.id)} onChange={e => setSelected(e.target.checked ? [...selected,v.id] : selected.filter(id => id !== v.id))}/>
+          {' '}{t(v.name)} · {v.version}</label>
+          {v.source && <small className="version-removal-source">{t(v.source)}</small>}</td>
+        <td>{t(v.reason || "可删除")}</td>
+      </tr>)}</tbody>
+    </table></div> : !error && <p>{t("暂无本地版本。")}</p>}
+  </Modal>;
 }
 
 function DownloadSources({ message }: { message: MessageFn }) {

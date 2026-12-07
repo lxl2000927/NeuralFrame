@@ -493,6 +493,24 @@ test('content-addressed versions persist, deduplicate, isolate per-game selectio
 });
 test('future plugin can enter library but cannot displace Chinese adapter',async t=>{const f=fixture(t),p=await f.library.importPackage({component:'mfg-renodx',version:'1.8.2',files:{'renodx-mfgunlock.addon64':f.b}});assert.equal(f.library.compatibility(p).ready,false);await assert.rejects(f.library.select(f.game,{'mfg-renodx':p.id}),/尚未适配/);});
 
+test('a fresh lightweight library lists all three bundled components before any runtime download', async t => {
+  const f = fixture(t);
+  const bundledRoot = path.join(f.root, 'bootstrap');
+  const localized = path.join(bundledRoot, 'enhanced/zh-cn');
+  fs.mkdirSync(localized, {recursive:true});
+  writePe(path.join(localized, 'winmm.dll'), {bitness:32});
+  for (const bits of [32, 64]) {
+    writePe(path.join(localized, 'dlss5-zh-cn.addon' + bits), {bitness:bits});
+  }
+  writePe(path.join(f.source, 'dlss5-lab-overlay.addon64'), {bitness:64});
+  const library = new ComponentLibrary(f.userData, {
+    payloadDir:path.join(f.root, 'empty-runtime'), bundledRoot, overlayDir:f.source,
+  });
+  const {packages} = await library.list();
+  assert.deepEqual(packages.map(p => p.component).sort(), ['localization', 'overlay', 'preloader']);
+  assert.ok(packages.every(p => p.present && p.compatibility.kind === 'internal'));
+});
+
 test('putting an unrelated DLL at a paired adapter path cannot grant deployment support',async t=>{
   const f=fixture(t),name='renodx-mfgunlock.addon64',payloadDir=path.join(f.root,'payload');
   const file=path.join(payloadDir,'enhanced/mfg',name);
@@ -1236,6 +1254,62 @@ test('cancel during verification leaves the optional download out of the catalog
   assert.equal(cancelled.cancelled, true);
   assert.equal(f.library.catalog().packages.length, 0);
   assert.deepEqual(fs.readdirSync(path.join(f.library.root, 'downloads')), []);
+});
+
+test('explicit multi-version removal rechecks selections and legacy deployments and preserves other downloads', async t => {
+  const f = fixture(t);
+  const runtime = new (require('../src/core/runtime-payload').RuntimePayload)(f.userData);
+  const manage = ids => require('../src/core/component-version-removal').manageVersions(f.library,runtime,{gameDirs:[f.game]},ids);
+  const first = await f.add(f.a), second = await f.add(f.b);
+  const extra = await f.library.importPackage({component:'mfg-renodx',files:{'renodx-mfgunlock.addon64':f.b}});
+  const partial = path.join(f.library.root,'partial-downloads','keep');
+  fs.mkdirSync(partial,{recursive:true});
+  assert.ok((await manage()).versions.every(v => !v.reason));
+  await f.library.select(f.game,{'dlss-sr':second.id});
+  await assert.rejects(manage([first.id,second.id]), /引用/);
+  assert.ok(fs.existsSync(f.library.directory(first)));
+  await f.library.select(f.game,{});
+  const receipt = apply.beginManifest(f.game, f.exe, 'dxgi');
+  receipt.added.push('nvngx_dlss.dll');
+  await apply.saveActiveManifest(f.game, receipt);
+  assert.ok((await manage()).versions.find(v=>v.id===first.id).reason);
+  await assert.rejects(manage([extra.id,first.id]), /引用/);
+  await assert.rejects(manage([]), /选择/);
+  await assert.rejects(manage([extra.id,'stale']), /变化/);
+  const result = await manage([second.id,extra.id]);
+  assert.equal(result.removedVersions,2);
+  assert.deepEqual(f.library.catalog().packages.map(p=>p.id),[first.id]);
+  assert.ok(fs.existsSync(partial));
+  assert.ok(fs.existsSync(path.join(f.game,'nvngx_dlss.dll')));
+});
+
+test('batch cleanup protects legacy deployments by file contents and OptiScaler by saved game version', async t => {
+  const f = fixture(t);
+  const runtime = new (require('../src/core/runtime-payload').RuntimePayload)(f.userData);
+  const {cacheProtections} = require('../src/core/component-version-removal');
+  const downloaded = (file,hashChar) => f.library.importPackage({component:'dlss-sr',files:{'nvngx_dlss.dll':file},archiveSha256:hashChar.repeat(64)});
+  const used = await downloaded(f.a,'a'), unused = await downloaded(f.b,'b');
+  const receipt = apply.beginManifest(f.game, f.exe, 'dxgi');
+  receipt.added.push('nvngx_dlss.dll');
+  await apply.saveActiveManifest(f.game,receipt);
+  const archive = path.join(f.userData,'components','OptiScaler-0.10.0.zip');
+  fs.mkdirSync(path.dirname(archive),{recursive:true});
+  fs.writeFileSync(archive,'legacy');
+  const context = {gameDirs:[f.game],optiVersions:['0.10.0']};
+  const protectedReasons = await cacheProtections(f.library,runtime,context);
+  const cache = f.library.cacheInfo(context.gameDirs,undefined,protectedReasons);
+  for (const row of cache.packages.filter(row=>row.id===used.id || row.component==='optiscaler')) {
+    assert.equal(row.removable,false);
+    assert.match(row.protectedReason,/引用/);
+  }
+  assert.equal(cache.removableBytes,fs.statSync(f.b).size);
+  const cleaned = await f.library.cleanCache({extraGameDirectories:context.gameDirs,protectedReasons});
+  assert.equal(cleaned.removedPackages,1);
+  assert.throws(()=>f.library.package(unused.id),/不存在/);
+  assert.ok(f.library.package(used.id) && fs.existsSync(archive));
+  const released = await cacheProtections(f.library,runtime,{gameDirs:context.gameDirs});
+  assert.equal((await f.library.cleanCache({component:'optiscaler',extraGameDirectories:context.gameDirs,protectedReasons:released})).removedPackages,1);
+  assert.ok(!fs.existsSync(archive));
 });
 
 test('cache cleanup removes only unreferenced redownloadable packages and temporary transfers', async t => {

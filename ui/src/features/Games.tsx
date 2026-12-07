@@ -42,7 +42,7 @@ import { EncorePanel, defaultEncore, encoreSettingsIssue } from "./EncorePanel";
 import {selected as encoreRuntimeFiles} from "../../../src/shared/encore-runtimes.js";
 import { FrameGenerationPanel, FrameSettingsReadout } from "./FrameGenerationPanel";
 import { frameModeLabel, PendingSetting } from "./PendingSetting";
-import { EngineVersion, selectedEngine, useEngineLibrary } from "./EngineVersion";
+import { EngineVersion, selectableEngines, selectedEngine, useEngineLibrary } from "./EngineVersion";
 import { StandaloneTuning } from "./StandaloneTuning";
 import {PresetManager} from "./PresetManager";
 import "./GameGraphics.css";
@@ -405,7 +405,18 @@ function GameEditor({
   const milesR3 = graphicsRoute === "sm86-delta" && selectedSetup?.exe?.steamMiles;
   const gameSwitch = graphicsRoute === "xemfg" && selectedSetup?.exe?.hasGameStreamlineFg &&
     selectedSetup.target?.apiLabel === "DirectX 12" && /\bRTX\s*(?:20|30|40|50)\d\d/i.test(gpu?.name || "");
-  const graphicsIssue = selectedSetup?.graphicsIssue;
+  const sm86Builds = (engineLibrary.data?.runtimePacks || []).filter(p=>p.component===graphicsRoute &&
+    (p.id===graphicsRoute || p.id===currentGraphics?.buildId || p.downloaded || engineLibrary.data?.packages.some(local=>local.present &&
+      local.component===p.component && local.files?.some(file=>file.sha256===p.sha256))));
+  const missingBuild = graphicsRoute?.startsWith("sm86") && graphicsDraft?.buildId && graphicsDraft.buildId!==graphicsRoute &&
+    !sm86Builds.some(p=>p.id===graphicsDraft.buildId);
+  const missingIntel = frameRoute==="xemfg" && graphicsDraft?.intelPackageId && !intelOptions.some(([id])=>id===graphicsDraft.intelPackageId);
+  const missingProvider = (frameRoute==="xemfg" || frameRoute==="xemfg-optiscaler") && graphicsDraft?.mfgPackageId &&
+    !selectableEngines(engineLibrary.data,"mfg-universal",true).some(p=>p.id===graphicsDraft.mfgPackageId);
+  const unavailableChoice = "所选组件已不可用，请重新选择";
+  const graphicsIssue = selectedSetup?.graphicsIssue || ((missingBuild || missingIntel || missingProvider) &&
+    (engineLibrary.data ? unavailableChoice : engineLibrary.error || "读取游戏配置…")) || undefined;
+  if (missingIntel) intelOptions.push([graphicsDraft!.intelPackageId!,t(unavailableChoice)]);
   const anrNeuralIssue = graphicsRoute === 'anr' && status?.ok
     ? anrNeuralReason(selectedSetup?.exe, status.hardware?.gpu?.architecture?.sm) : null;
   const fixedXeMfg = currentGraphics?.enabled === true && currentGraphics.dynamic === false;
@@ -852,10 +863,7 @@ function GameEditor({
       <div className="setup-fields">
         {graphicsRoute.startsWith('sm86') && <label className="setup-field"><span>{t("sm86 组件版本")}</span>
           <Select label={t("sm86 组件版本")} value={graphicsValues.buildId || graphicsRoute}
-            options={(engineLibrary.data?.runtimePacks || []).filter(p=>p.component===graphicsRoute &&
-              (p.id===graphicsRoute || p.id===graphicsValues.buildId || p.downloaded || engineLibrary.data?.packages.some(local=>local.present &&
-                local.component===p.component && local.files?.some(file=>file.sha256===p.sha256))))
-              .map(p=>[p.id,t(p.name)])} onChange={buildId=>patchGraphics({buildId,
+            options={[...sm86Builds.map(p=>[p.id,t(p.name)]),...(missingBuild ? [[graphicsValues.buildId!,t(unavailableChoice)]] : [])]} onChange={buildId=>patchGraphics({buildId,
                 ...(graphicsValues.srMode && !sm86Modes.srModes(graphicsRoute,buildId).includes(graphicsValues.srMode) && {srMode:"Off"})})}/></label>}
         {graphicsRoute.startsWith('sm86') && <label className="setup-field"><span>{t("超分模式")}</span>
           <Select label={t("超分模式")} value={graphicsValues.srMode || "Off"}
@@ -1352,9 +1360,6 @@ function GameEditor({
               status={status}
               routeLabel={deployedRoute ? t(gameRouteLabels[deployedRoute] || deployedRoute) : details?.ok && status?.ok ? t("尚未部署") : undefined}
               pendingRouteLabel={setupPending && setupSelection?.explicitRoute && route && route !== selectedSetup?.installed ? t(gameRouteLabels[route] || route) : undefined}
-              canLaunch={Boolean(details?.exePath && !busy)}
-              launching={launching}
-              onLaunch={() => void launchSelectedGame()}
               launchRevision={launchRevision}
               auto={runtimeAutoRefresh}
               onAutoChange={onRuntimeAutoRefreshChange}
@@ -1796,9 +1801,6 @@ function RuntimePanel({
   status,
   routeLabel,
   pendingRouteLabel,
-  canLaunch = false,
-  launching = false,
-  onLaunch,
   launchRevision,
   auto,
   onAutoChange,
@@ -1811,9 +1813,6 @@ function RuntimePanel({
   status?: Status;
   routeLabel?: string;
   pendingRouteLabel?: string;
-  canLaunch?: boolean;
-  launching?: boolean;
-  onLaunch?: () => void;
   launchRevision: number;
   auto: boolean;
   onAutoChange: (auto: boolean) => void;
@@ -2156,21 +2155,13 @@ function RuntimePanel({
           ) : null}
           {result.processState === "stopped" ? (
             <section data-verification-target="output" className="runtime-offline-card" aria-label={t("运行时检测")}>
-              <div className="runtime-offline-main">
-                <div className="runtime-offline-head">
-                  <strong className="runtime-state-pill" data-tone="muted">{t("游戏未运行")}</strong>
-                  <span className="runtime-offline-targets">{t("DLSS 神经渲染")} · {mfgHeading}</span>
-                  {routeLabel && <span className="diag-context-chip">{t("当前路线")} · <strong>{routeLabel}</strong></span>}
-                  {pendingRouteLabel && <span className="diag-context-chip">{t("待应用方案")} · <strong>{pendingRouteLabel}</strong></span>}
-                </div>
-                <p>{t("启动游戏并进入实际渲染场景后，此处将实时采集 DLSS 神经渲染与多帧生成遥测。")}</p>
+              <div className="runtime-offline-head">
+                <strong className="runtime-state-pill" data-tone="muted">{t("游戏未运行")}</strong>
+                <span className="runtime-offline-targets">{t("DLSS 神经渲染")} · {mfgHeading}</span>
+                {routeLabel && <span className="diag-context-chip">{t("当前路线")} · <strong>{routeLabel}</strong></span>}
+                {pendingRouteLabel && <span className="diag-context-chip">{t("待应用方案")} · <strong>{pendingRouteLabel}</strong></span>}
               </div>
-              {canLaunch && onLaunch && (
-                <button type="button" className="launch-button" disabled={launching} onClick={onLaunch}>
-                  <Play size={13} className="launch-play-icon" fill="currentColor" strokeWidth={0} aria-hidden="true" />
-                  {t("立即启动游戏")}
-                </button>
-              )}
+              <p>{t("启动游戏并进入实际渲染场景后，此处将实时采集 DLSS 神经渲染与多帧生成遥测。")}</p>
             </section>
           ) : (
             <div data-verification-target="output" className="runtime-telemetry-grid">

@@ -471,6 +471,7 @@ export type ComponentCompatibility = {
 };
 export type ModelRequirements = {architectures: string[]; source: "fingerprint" | "catalog" | "binary"};
 export type ComponentSource = {name: string; url?: string; kind?: "project" | "release"};
+export type RemovableVersion = {id:string; name:string; version:string; reason:string; source?:string};
 export type Library = {
   ok: boolean;
   code?: string;
@@ -653,6 +654,9 @@ export interface Lab {
   libraryCheckRuntime(id: string): Promise<Result>;
   libraryRollback(dir: string, id: string, token?: string): Promise<Result>;
   libraryImport(component: string): Promise<Result>;
+  libraryRemovalVersions(): Promise<Result & {versions?:RemovableVersion[]}>;
+  libraryCacheInfo(): Promise<Result & {cache?:Library["cache"]}>;
+  libraryRemoveVersions(ids:string[]): Promise<Result & {removedVersions?:number;warning?:string}>;
   libraryCleanCache(options?:{component?:string;olderThanDays?:number}): Promise<Result & {removedPackages?:number;removedBytes?:number;warning?:string;cache?:Library["cache"]}>;
   addGame(): Promise<{ dir?: string; ok?: boolean } | string | null>;
   addFolder(): Promise<unknown>;

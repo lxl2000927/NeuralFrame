@@ -21,7 +21,7 @@ function executableStamp(file) {
     throw error;
   }
 }
-function encoreUsesModel(dir, config) {
+function encoreUsesModel(dir, config, userDataDir) {
   let settings = config.encore || {};
   if (dir && settings.runtimeFiles === undefined) {
     const manifest = require('./backend-manager').readManifest(dir);
@@ -30,7 +30,7 @@ function encoreUsesModel(dir, config) {
       if (!config.exePath || same(config.exePath, exe)) {
         if (manifest.encore?.runtimeFiles !== undefined) settings = {...settings, runtimeFiles:manifest.encore.runtimeFiles};
         else if (config.neuralMode === undefined && settings.neuralMode === undefined) {
-          const current = require('./encore').inspect(dir, {chosen:{path:exe}}, manifest);
+          const current = require('./encore').inspect(dir, {chosen:{path:exe}}, manifest, userDataDir);
           if (current.error) throw fail(current.error);
           settings = {...current.settings, ...settings};
         }
@@ -60,14 +60,14 @@ function resolveManagedSelection(lib, selected, request, dir) {
   if (route === 'encore' && Object.keys(selected).some(id => id !== 'dlss-nr'))
     throw fail('Encore 使用固定配套运行库，请先在组件与版本中清除其他组件的版本覆盖；原选择不会自动删除。');
   if (request.kind !== 'enhanced') {
-    if (route === 'encore' && !encoreUsesModel(dir,{...config,exePath:request.exePath || config.exePath})) selected = {};
+    if (route === 'encore' && !encoreUsesModel(dir,{...config,exePath:request.exePath || config.exePath},lib.userData)) selected = {};
     return {selection:selected, request:cleanRequest};
   }
   // The graphics installer owns its model, including every deep copy and the
   // manifest identity. Never let the generic component pass overwrite it later.
   const { 'dlss-nr': packageId, ...selection } = selected;
   if (!packageId && expectedComponentModel === undefined) return {selection, request:cleanRequest};
-  const usesModel = route === 'encore' ? encoreUsesModel(dir, config) : anrNeural || (config.neuralMode && config.neuralMode !== 'off');
+  const usesModel = route === 'encore' ? encoreUsesModel(dir, config, lib.userData) : anrNeural || (config.neuralMode && config.neuralMode !== 'off');
   const rememberChoice = route !== 'encore' && !anrNeural && cleanConfig.neuralMode === 'off' &&
     replaceComponentModel === true && typeof cleanConfig.neuralModelId === 'string' && !!cleanConfig.neuralModelId;
   if (!usesModel && !rememberChoice) {

@@ -784,7 +784,7 @@ async function inspectGameNeuralStatus(gameDir, {
     pe.findMarkers(bridge,['dlss5-feed-host.log','pipe\\dlss5-feed.']).size === 2);
   const hasRenderer = renderAddons.length > 0 && (!needsFeeder || (hasFeeder && hasBridge));
   const wuwa = require('./wuthering-waves');
-  const proxy = exePath && wuwa.gameRoot(gameDir, exePath) && wuwa.inspectProxy(exeDir);
+  const proxy = exePath && wuwa.gameRoot(gameDir, exePath) && wuwa.inspectProxy(exeDir,undefined,userDataDir);
   if (proxy) consumerAddons.push('version.dll');
 
   const dependencies = {

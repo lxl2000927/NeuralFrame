@@ -78,7 +78,7 @@ const RANKFTW_NR_310916 = rankFtwModel('310.9.16', {
   modelSha256:'cdfa6c1ec784867182164c7836f324f087b5c9f374d0c9fe46f54999feabf3ed'
 });
 const engineVersionCache = new Map();
-function builtins(payload, overlayDir) {
+function builtins(payload, overlayDir, bundledRoot = payload) {
   const path=require('path'),fs=require('fs'),result=[];
   const add=(component,version,files)=>{if(Object.values(files).every(f=>fs.existsSync(f)))result.push({component,version,files,source:'已适配组件缓存',trustedAdapter:true});};
   const engineVersion = (component,file) => {
@@ -117,7 +117,8 @@ function builtins(payload, overlayDir) {
       'DLSS5_Feed.fx':path.join(root,'reshade-shaders/Shaders/DLSS5_Feed.fx')});
   }
   add('reshade','6.8.0',Object.fromEntries(DEFINITIONS.reshade.files.map(n=>[n,path.join(payload,'reshade-vulkan',n)])));
-  const preloaderPath = path.join(payload,'enhanced/zh-cn/winmm.dll');
+  const localizationDir = path.join(bundledRoot,'enhanced/zh-cn');
+  const preloaderPath = path.join(localizationDir,'winmm.dll');
   if (fs.existsSync(preloaderPath)) {
     const digest = require('crypto').createHash('sha256').update(fs.readFileSync(preloaderPath)).digest('hex');
     const current = require('./runtime-catalog.json').packs.find(p=>p.id==='localization').files.find(f=>f.path.endsWith('/winmm.dll'));
@@ -125,7 +126,7 @@ function builtins(payload, overlayDir) {
     add('preloader',version,{'winmm.dll':preloaderPath});
   }
   const localization = require('./runtime-catalog.json').packs.find(p=>p.id==='localization');
-  const localizedFiles = Object.fromEntries(DEFINITIONS.localization.files.map(n=>[n,path.join(payload,'enhanced/zh-cn',n)]));
+  const localizedFiles = Object.fromEntries(DEFINITIONS.localization.files.map(n=>[n,path.join(localizationDir,n)]));
   if (Object.values(localizedFiles).every(f=>fs.existsSync(f))) {
     const current = Object.entries(localizedFiles).every(([name,file])=>{
       const sha = require('crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex');
