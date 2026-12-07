@@ -3153,6 +3153,12 @@ details > summary:active {
       display 180ms allow-discrete,
       overlay 180ms allow-discrete;
   }
+  /* A transformed dialog would make its fixed menu use dialog coordinates.
+     Finish the dialog's movement before Select measures the trigger. */
+  :root:not([data-safe-graphics="true"]) .modal[open]:has(> .select-popup:not([inert])) {
+    transform: none;
+    transition-property: opacity, display, overlay;
+  }
   :root:not([data-safe-graphics="true"]) .modal[open]::backdrop {
     opacity: 1;
     @starting-style {
