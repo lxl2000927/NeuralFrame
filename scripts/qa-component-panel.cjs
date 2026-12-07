@@ -206,20 +206,28 @@ const snapshot = {
     await p.emulateMedia({ reducedMotion: "no-preference" });
     const slowMotion = await p.addStyleTag({content: ".component-drawer { transition-duration: 2s !important; }"});
     await release.locator(".component-status").click();
-    await p.waitForFunction(() => {
-      const el = document.querySelector(".component-drawer");
-      if (!el) return false;
-      const fraction = new DOMMatrix(getComputedStyle(el).transform).m41 / el.clientWidth;
-      return fraction > 0.2 && fraction < 0.85;
-    });
     const interrupted = await drawer.evaluate(async el => {
+      const transition = () => el.getAnimations().find(a => a.transitionProperty === "transform");
       const offset = () => new DOMMatrix(getComputedStyle(el).transform).m41;
+      const entry = transition();
+      if (!entry) throw Error("Drawer entry transition is missing");
+      entry.pause();
+      await entry.ready;
+      entry.currentTime = Number(entry.effect.getTiming().duration) / 4;
       const before = offset();
-      el.querySelector("header button").click();
-      await new Promise(requestAnimationFrame);
-      return {before, after:offset()};
+      el.querySelector(".component-drawer-close").click();
+      await Promise.resolve();
+      const exit = transition();
+      if (!exit || exit === entry) throw Error("Closing did not reverse the drawer transition");
+      // Compare the two transitions at the interruption, independent of runner frame rate.
+      exit.pause();
+      exit.currentTime = 0;
+      const after = offset();
+      exit.play();
+      return {before, after, width:el.clientWidth};
     });
-    assert.ok(interrupted.after >= interrupted.before - 20, "Closing during entry preserves the drawer's position");
+    assert.ok(interrupted.before > 0 && interrupted.before < interrupted.width, "Interrupted a partially open drawer");
+    assert.ok(Math.abs(interrupted.after - interrupted.before) < 2, "Closing during entry preserves the drawer's position: " + JSON.stringify(interrupted));
     await expect(drawer).toHaveCount(0);
     await slowMotion.evaluate(el => el.remove());
     await p.emulateMedia({ reducedMotion: "reduce" });
