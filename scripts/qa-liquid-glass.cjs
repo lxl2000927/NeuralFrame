@@ -277,7 +277,10 @@ async function run(mode, output) {
     const initial = await toggle.getAttribute('aria-checked');
     const compact = await toggle.evaluate(button => {
       const hit = button.getBoundingClientRect(), rail = button.querySelector('.switch-rail').getBoundingClientRect();
-      return {width:rail.width, height:rail.height, above:rail.top - hit.top, below:hit.bottom - rail.bottom};
+      // Remove transform rounding noise while retaining Chromium's 1/64 CSS-pixel layout precision.
+      const layoutPx = n => Math.round(n * 64) / 64;
+      return {width:layoutPx(rail.width), height:layoutPx(rail.height),
+        above:layoutPx(rail.top - hit.top), below:layoutPx(hit.bottom - rail.bottom)};
     });
     assert.deepEqual(compact, {width:40, height:18, above:3, below:3});
     await toggle.click({position:{x:compact.width / 2, y:1}});
