@@ -1,4 +1,8 @@
 const {contextBridge,ipcRenderer}=require('electron');
+const softwareRenderer = process.env.NEURALFRAME_QA_SAFE_GRAPHICS === '1';
+let safeGraphicsPreference = softwareRenderer;
+let closeToTray = false;
+let rememberWindow = true;
 async function validateOverlay(value){
  const result=await ipcRenderer.invoke('qa-validate-overlay',value);
  if(!result.ok)throw Error(result.error);
@@ -17,14 +21,18 @@ let reviewedPlan;
 let diagnosticBudget;
 let diagnosticConflicts;
 let inventoryLock=null, runtimeOverride=null, launchResult={ok:true}, backupAvailable;
-const gameReadGates = new Map();
-function holdGameRead(kind) {
+const fixtureGates = new Map();
+function holdFixtureCall(kind) {
   let finish;
   const pending = new Promise(resolve => { finish = resolve; });
-  gameReadGates.set(kind, {pending, finish});
+  fixtureGates.set(kind, {pending, finish});
 }
-async function waitForGameRead(kind) {
-  const gate = gameReadGates.get(kind);
+function finishFixtureCall(kind, error) {
+  fixtureGates.get(kind)?.finish(error);
+  fixtureGates.delete(kind);
+}
+async function waitForFixtureCall(kind) {
+  const gate = fixtureGates.get(kind);
   if (!gate) return;
   const error = await gate.pending;
   if (error) throw Error(error);
@@ -60,7 +68,8 @@ function emitLibraryProgress(event, deliver=true) {
   libraryDiscardToken=event.stage==='download' && !receivedAllBytes ? libraryDiscardToken || crypto.randomUUID() : undefined;
   if(deliver) notifyLibraryProgress({...event,discardToken:libraryDiscardToken});
 }
-let overlayPrefs={theme:'green',enabled:true,custom:null,hotkey:{key:119,mods:0}};
+let overlayPrefs={theme:'blue',enabled:true,custom:null,hotkey:{key:119,mods:0}};
+let overlayPrefsDamaged=false;
 let overlayBridgeState={listening:true,connected:false,addon:true,game:false};
 let releaseOverlayList;
 const firstOverlayList=new Promise(resolve=>{releaseOverlayList=resolve});
@@ -143,12 +152,13 @@ const proxyTarget = id => ({dlss5DefaultsVersion:3,dlss5HookStage:2,dlss5Resolut
   dlss5ResolutionScaleAuto:false,dlss5PassCount:1,dlss5UpsampleFilter:3,dlss5CharacterMask:false,dlss5UiCorrection:1,dlss5OverallIntensity:1});
 const artFixture = (width,height) => 'data:image/svg+xml,' + encodeURIComponent(
   `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="#657b73"/></svg>`);
-const updateFixture = process.env.NEURALFRAME_QA_SOFTWARE_UPDATE === '1';
+const linuxUpdate = process.env.NEURALFRAME_QA_SOFTWARE_UPDATE === 'linux';
+const updateFixture = linuxUpdate || process.env.NEURALFRAME_QA_SOFTWARE_UPDATE === '1';
 const runningVersion = updateFixture ? '0.1.3' : '0.1.0';
 let updateProgress, finishSoftwareDownload, updateApplyError;
 const softwareRelease = updateFixture
-  ? {current:runningVersion, latest:'0.1.4', newer:true, notes:'QA release notes', platform:'windows-setup',
-    canInstall:true, staged:false, assetName:'NeuralFrame-0.1.4-Setup-x64.exe', size:4194304}
+  ? {current:runningVersion, latest:'0.1.4', newer:true, notes:'QA release notes', platform:linuxUpdate?'linux-appimage':'windows-setup',
+    canInstall:true, staged:false, assetName:linuxUpdate?'NeuralFrame-0.1.4.AppImage':'NeuralFrame-0.1.4-Setup-x64.exe', size:4194304}
   : {current:runningVersion, latest:null, newer:false};
 contextBridge.exposeInMainWorld('qa',{
  setDiagnosticBudget:value=>{diagnosticBudget=value;},
@@ -181,6 +191,7 @@ contextBridge.exposeInMainWorld('qa',{
  setGraphicsOnDisk:(dir,patch)=>Object.assign(graphicsConfigs[dir] || {},patch),
  setOverlayPreferences:async patch=>{overlayPrefs=await validateOverlay({...overlayPrefs,...patch});},
  readOverlayPreferences:()=>overlayPrefs,
+ damageOverlayPreferences:()=>{overlayPrefsDamaged=true;},
  setOverlayBridge:patch=>Object.assign(overlayBridgeState,patch),
  setOverlayInstallations:records=>{overlayInstallations=records;},
  setEncoreScenario:value=>Object.assign(encoreScenario,value),
@@ -193,13 +204,25 @@ contextBridge.exposeInMainWorld('qa',{
  setRuntimeOverride:value=>{runtimeOverride=value;},
  setLaunchResult:value=>{launchResult=value;},
  setBackupAvailable:value=>{backupAvailable=value;},
- holdGameRead,
- finishGameRead:(kind,error)=>{gameReadGates.get(kind)?.finish(error);gameReadGates.delete(kind);},
+ holdGameRead:holdFixtureCall,finishGameRead:finishFixtureCall,
+ holdSettingsSave:()=>holdFixtureCall('closeToTray'),finishSettingsSave:error=>finishFixtureCall('closeToTray',error),
  bumpExternalFiles:()=>++externalRevision,
  setProxyState: state=>{proxyState=state},audit:()=>JSON.parse(JSON.stringify(audit)),releaseOverlayList:()=>releaseOverlayList(),emitJob:event=>{for(const fn of jobListeners)fn(event)},reset:()=>{downloaded=false;audit.prepared=0;audit.applied=0;audit.previewed=0;audit.requests=[]}});
 contextBridge.exposeInMainWorld('lab',{
+ setSafeGraphics:async on=>{safeGraphicsPreference=on;return {ok:true,on,effective:softwareRenderer || on};},
+ setCloseToTray:async on=>{
+   (audit.trayWrites||=[]).push(on);
+   await waitForFixtureCall('closeToTray');
+   closeToTray=on;
+   return closeToTray;
+ },
+ setRememberWindow:async on=>{
+   rememberWindow=!!on;
+   return rememberWindow;
+ },
+ onWindowVisibility:fn=>{const listener=(_event,visible)=>fn(visible);ipcRenderer.on('window-visibility',listener);return()=>ipcRenderer.removeListener('window-visibility',listener);},
  previewManagedUpdates:async()=>{
-   await waitForGameRead('managed');
+   await waitForFixtureCall('managed');
    return {ok:true,token:'qa-managed',games:[
      {name:'Workflow test',dir:'D:/QA/Game',status:'ready',files:1},
      {name:'Archived',dir:'E:/Excluded/Archived',status:'ready',files:1}
@@ -213,16 +236,20 @@ contextBridge.exposeInMainWorld('lab',{
  open:async dir=>{audit.openedDir=dir;return '';},
  addons:async()=>{audit.addonReads=(audit.addonReads||0)+1;return[{path:'D:\\QA\\fixture.addon64',file:'fixture.addon64',label:'Local add-on '+externalRevision,version:'1.0',active:false}]},
  history:async()=>{audit.historyReads=(audit.historyReads||0)+1;return{rows:[],warning:false}},
- settings:async()=>({folders:[],stateFile:'D:\\QA\\library.json',posterDir:'D:\\QA\\covers',closeToTray:false,autoScanDrives:false,safeGraphics:false,groupGamesByStore:false}),
+ settings:async()=>({folders:[],stateFile:'D:\\QA\\library.json',posterDir:'D:\\QA\\covers',closeToTray,rememberWindow,autoScanDrives:false,safeGraphics:safeGraphicsPreference,groupGamesByStore:false}),
  previewResetDeployments:async()=>({ok:true,token:'reviewed-games',games:[{dir:'D:\\QA\\Game',name:'Fixture game',files:2}]}),
  resetWithCache:async token=>{(audit.storageResets||=[]).push(token||null);return {ok:true,removedPackages:1,removedBytes:1024,games:token?[{dir:'D:\\QA\\Game',name:'Fixture game',restored:true}]:[]};},
  onResetProgress:()=>()=>{},
  setTheme:async value=>value,
  setLang:async value=>{uiLanguage=value==='en'?'en':'zh';audit.language=uiLanguage;return uiLanguage},
- overlayPreferences:async()=>({ok:true,value:overlayPrefs}),
+ overlayPreferences:async()=>overlayPrefsDamaged ? {ok:false,code:'INVALID_OVERLAY_PREFS',error:'Overlay preferences are damaged.'} : {ok:true,value:overlayPrefs},
  saveOverlayPreferences:async patch=>{
    (audit.overlaySaves||=[]).push(patch);
-   try{return{ok:true,value:overlayPrefs=await validateOverlay({...overlayPrefs,...patch})};}
+   try{
+     const value=await validateOverlay({...overlayPrefs,...patch});
+     overlayPrefsDamaged=false;
+     return {ok:true,value:overlayPrefs=value};
+   }
    catch(error){return{ok:false,error:error.message};}
  },
  overlays:async()=>{
@@ -233,10 +260,10 @@ contextBridge.exposeInMainWorld('lab',{
  saveMonitorAddon:async bits=>({ok:[32,64].includes(bits)}),
  overlayBridge:async()=>({ok:true,value:overlayBridgeState}),
  openComponentFolder:async (dir,rel,scope)=>{audit.openedComponentFolder={dir,rel,scope};return {ok:true};},
- librarySelection:async (dir,includePresetRollback)=>{audit.selectionReads=(audit.selectionReads||0)+1;return {ok:true,selected:componentSelections[dir]||{},
+ librarySelection:async (dir,includePresetRollback)=>{audit.selectionReads=(audit.selectionReads||0)+1;await waitForFixtureCall('selection');return {ok:true,selected:componentSelections[dir]||{},
    ...(includePresetRollback && presetRevisions[dir] && {presetRollback:presetRevisions[dir]})};},
  libraryComponents:async dir=>{
-   if(dir){audit.gameLibraryReads=(audit.gameLibraryReads||0)+1;await waitForGameRead('components');return{ok:true,inventory:{ok:true,rows:inventoryRows,lock:inventoryLock,...inventoryContext},profile:{selected:componentSelections[dir]||{}},
+   if(dir){audit.gameLibraryReads=(audit.gameLibraryReads||0)+1;await waitForFixtureCall('components');return{ok:true,inventory:{ok:true,rows:inventoryRows,lock:inventoryLock,...inventoryContext},profile:{selected:componentSelections[dir]||{}},
      updates:componentStatusFixture?.updates,definitions:componentStatusFixture?.definitions || {'dlss-sr':{name:'DLSS 超分辨率'}},packages:componentStatusFixture?.packages || [{id:'qa-sr',component:'dlss-sr',version:'3.7.10',source:'example/sr-only',present:true,compatibility:selectable,
        files:[{rel:'nvngx_dlss.dll',version:'3.7.10.0',bitness:64,sha256:'a'.repeat(64)}]}],runtimePacks:[]};}
    audit.libraryReads=(audit.libraryReads||0)+1;
@@ -354,9 +381,12 @@ contextBridge.exposeInMainWorld('lab',{
  downloadUpdate:async()=>{
    if(!updateFixture)return {ok:false,message:'not available'};
    updateProgress?.({phase:'download',received:1048576,total:softwareRelease.size});
-   await new Promise(resolve=>{finishSoftwareDownload=resolve;});
+   const cancelled = await new Promise(resolve=>{finishSoftwareDownload=resolve;});
+   finishSoftwareDownload=undefined;
+   if(cancelled)return {...softwareRelease,ok:false,message:'已取消下载。'};
    softwareRelease.staged=true;return {...softwareRelease,ok:true};
  },
+ cancelUpdateDownload:async()=>{finishSoftwareDownload?.(true);},
  applyUpdate:async()=>{if(updateApplyError)return {ok:false,message:updateApplyError};audit.openedSoftware=softwareRelease.assetName;return {ok:!!softwareRelease.staged};},
  rollbackUpdate:async()=>({ok:false}),
  enhancedImportModel:async (_file,meta)=>{
@@ -368,7 +398,7 @@ contextBridge.exposeInMainWorld('lab',{
  checkUpdate:async()=>({...softwareRelease}),
  scanCards:async dirs=>{audit.scans=(audit.scans||0)+dirs.length;await discoveryGate;return dirs.map(()=>({ok:true,api:'DirectX 12'}));},
  recents:async()=>{audit.recentsReads=(audit.recentsReads||0)+1;return recentRows},onJob:fn=>{jobListeners.add(fn);return()=>jobListeners.delete(fn)},scan:async()=>{audit.scans=(audit.scans||0)+1;await discoveryGate;return{ok:true,api:'DirectX 12'}},
- boot:async()=>({version:runningVersion,theme:'dark',lang:uiLanguage}),library:async()=>{audit.gameLists=(audit.gameLists||0)+1;if(libraryGate){await libraryGate;}if(libraryGamesOverride)return libraryGamesOverride;return[{key:'qa',name:'Workflow test',dir:'D:\\QA\\Game',launcher:'Test fixture',
+ boot:async()=>({version:runningVersion,theme:'dark',lang:uiLanguage,safeGraphics:softwareRenderer || safeGraphicsPreference}),library:async()=>{audit.gameLists=(audit.gameLists||0)+1;if(libraryGate){await libraryGate;}if(libraryGamesOverride)return libraryGamesOverride;return[{key:'qa',name:'Workflow test',dir:'D:\\QA\\Game',launcher:'Test fixture',
    poster:{url:artFixture(60,90),tall:true},tile:artFixture(160,90)},
    {key:'qa-wuwa',name:'Wuthering Waves',dir:wuwaDir,launcher:'Test fixture',poster:{url:artFixture(60,90),tall:true},tile:artFixture(160,90)},
    {key:'qa-new',name:'Unconfigured game',dir:'D:\\QA\\New',launcher:'Test fixture',poster:{url:artFixture(60,90),tall:true},tile:artFixture(160,90)}]},
@@ -431,13 +461,15 @@ contextBridge.exposeInMainWorld('lab',{
    const nativeRuntimeStack=dir===wuwaDir ? {indexAvailable:true,sr:{rel:'nvngx_dlss.dll',version:'310.5.0.0'},fg:{rel:'nvngx_dlssg.dll',version:'310.6.0.0'},streamline:{rel:'sl.interposer.dll',version:'2.8.0.0'}} : undefined;
    return {ok:true,exePath:encoreTargets[dir]||dir+'\\game.exe',launcherProtected:dir===wuwaDir,nativeRuntimeStack,graphicsRoute:graphicsConfigs[dir],
      encore:encoreConfigs[dir]?{exePath:encoreTargets[dir],installed:true,filesPresent:true,hasNativeDlss:true,version:engineCatalog?engineEncore.version:engineEncoreOld.version,engine:engineCatalog?engineEncore:engineEncoreOld,settings:encoreConfigs[dir]}:undefined,
-     standaloneProfile:dir===wuwaDir?{target:proxyTarget(override||'rtx40_laptop'),saved:{...proxyTarget('rtx40_laptop'),dlss5:true},adapterVersion:1}:null,
+     standaloneProfile:dir===wuwaDir?{defaults:proxyTarget('rtx40_laptop'),
+       target:{...proxyTarget(override||'rtx40_laptop'),...(proxyState==='custom' && {dlss5ResolutionScale:65,dlss5CharacterMask:true})},
+       saved:{...proxyTarget('rtx40_laptop'),...(proxyState==='custom' && {dlss5ResolutionScale:65,dlss5CharacterMask:true}),dlss5:true},adapterVersion:1}:null,
      hardware:{os:graphicsCatalog?.os,gpu:graphicsCatalog?.gpu || {name:'RTX 4070 Laptop GPU',architecture:{sm:'89'}}},neural:{mode:'off',availableModels:catalogModels(),dependencies:{hasConsumer:audit.installedRoute==='optiscaler'}},mfg:{currentConfig:{mode:'off'},
        ...(graphicsConfigs[dir] ? {version:'other-provider'} : {}),
        ...(engineCatalog && dir===wuwaDir ? {engine:engineMfgOld,advanced:{model:1,structure:0.7,tone:0.8,character:1,characterMask:false}} : {})},
      diagnostics:{gameName:'Workflow test',hardwareProfileLabel:'RTX 40 笔记本',resourcePreset:'auto',resourceTier:'saving',resourceLabel:'75% 省显存',graphicsApi:'DirectX 12',neuralStatus:'尚未测试',mfgStatus:'实验性支持',combinedBadge:'尚未测试',
        coExecution:{vramBudget:diagnosticBudget,dllConflicts:diagnosticConflicts,dlssCompat:{summary:'游戏保留启动器校验的 DLSS 文件。神经渲染与补帧使用主程序旁的 version.dll。'}}},
-     resourcePreset:'auto',resourceTier:'saving',autoResourceTier:'saving',
+     resourcePreset:graphicsCatalog?.resourcePreset || 'auto',resourceTier:'saving',autoResourceTier:'saving',
      hardwareProfile:override||'rtx40_laptop',hardwareProfileSource:override?'selected':dir==='D:\\QA\\New'?'detected':'manifest',hardwareProfiles:profiles,
      ...(graphicsCatalog?{hardwareProfileInfo:graphicsCatalog.profiles[override||'rtx40_laptop'],hardwareProfiles:graphicsCatalog.profiles,
        configuredRuntimeStack:graphicsCatalog.configuredRuntimeStack,configuredRuntimeStacks:graphicsCatalog.configuredRuntimeStacks,
@@ -451,7 +483,8 @@ contextBridge.exposeInMainWorld('lab',{
    if(dir===wuwaDir){
      if(proxyState==='error')throw Error('Fixture runtime query failed');
      if(proxyState==='stopped')return{ok:true,checkedAt:Date.now(),processState:'stopped',nr:{state:'stopped',label:'游戏未运行',detail:''},mfg:{state:'stopped',label:'游戏未运行',detail:''}};
-     const settings={...proxyTarget('rtx40_laptop'),dlss5ResolutionScale:proxyState==='changed'?100:75};const ts=runtimeCheckedAt??Date.now();
+     const settings={...proxyTarget('rtx40_laptop'),dlss5ResolutionScale:proxyState==='changed'?100:75,
+       ...(proxyState==='custom' && {dlss5ResolutionScale:65,dlss5CharacterMask:true})};const ts=runtimeCheckedAt??Date.now();
      return{ok:true,checkedAt:ts,processState:'running',process:{exe:runtimeExe || dir+'\\game.exe'},nr:{state:proxyState==='pending'?'pending':'active',label:proxyState==='pending'?'参数等待应用':'正在执行神经渲染',detail:'当前执行计数持续增长',at:ts},
        mfg:{state:'active',label:'帧生成生效 · 提供程序 3 帧',detail:'已应用动态补帧；提供程序呈现 3 帧。',at:ts,requestedMode:'dynamic',appliedMode:'dynamic',dynamicSupported:true},
        standalone:{at:ts,enabled:true,pending:proxyState==='pending',settings,evaluations:500,failures:0,actual:proxyState==='pending'?null:{stage:2,scale:settings.dlss5ResolutionScale,passes:1,width:2560,height:1600,extentWidth:1920,extentHeight:1200,gpuMs:12.5},
@@ -464,7 +497,7 @@ contextBridge.exposeInMainWorld('lab',{
    return {ok:!!inventoryRows,rows:inventoryRows || [],lock:inventoryLock,...inventoryContext};
  },
  launchGameExe:async(dir,exe)=>{audit.launchTarget={dir,exe};return launchResult;},
- restoreStatus:async dir=>{await waitForGameRead('backup');return {canRestore:backupAvailable ?? !!graphicsConfigs[dir]};},
+ restoreStatus:async dir=>{await waitForFixtureCall('backup');return {canRestore:backupAvailable ?? !!graphicsConfigs[dir]};},
  restoreGame:async(dir,token)=>{
    if(!token)return{ok:true,preview:{token:'restore-plan',dir,kind:'restore',lock:inventoryLock,clearedSelections:Object.keys(componentSelections[dir]||{}).length,rows:[],conflicts:[]}};
    if(token!=='restore-plan')throw Error('wrong restore token');

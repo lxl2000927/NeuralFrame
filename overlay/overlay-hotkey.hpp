@@ -12,6 +12,8 @@
 #define LAB_PROFILE_WIDE(x) LAB_PROFILE_WIDE2(x)
 #define LAB_PROFILE_W LAB_PROFILE_WIDE(LAB_PROFILE_STR(LAB_OVERLAY_PROFILE))
 
+#include "overlay-profile.hpp"
+
 // Reads the same atomically saved preference file as Lab. No game files or
 // registry settings are involved; poll remains bounded and never waits for IPC.
 namespace lab_hotkey {
@@ -21,22 +23,13 @@ struct binding {
     bool parse(const char *json){
         const char *k=strstr(json,"\"key\":"),*m=strstr(json,"\"mods\":");int nk,nm;
         if(!k||!m||sscanf(k+6,"%d",&nk)!=1||sscanf(m+7,"%d",&nm)!=1||!valid(nk)||nm<0||nm>7)return false;
-        key=nk;mods=nm;return true;
+        key=nk==VK_F7?VK_F8:nk;mods=nk==VK_F7?0:nm;return true;
     }
     void poll(){
         if(GetTickCount64()<next)return;next=GetTickCount64()+500;
-        wchar_t directory[32768]={};
-#ifdef LAB_OVERLAY_SMOKE
-        DWORD n=GetEnvironmentVariableW(L"DLSS_LAB_SMOKE_PROFILE",directory,32768);
-#else
-        DWORD n=GetEnvironmentVariableW(L"APPDATA",directory,32768);
-#endif
-        if(!n||n>=32768)return;
-        std::wstring file=directory;
-#ifndef LAB_OVERLAY_SMOKE
-        file+=L"\\" LAB_PROFILE_W;
-#endif
-        file+=L"\\overlay-preferences.json";
+        const auto &directory=lab_profile::directory();
+        if(directory.empty())return;
+        auto file=directory+L"\\overlay-preferences.json";
         HANDLE h=CreateFileW(file.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
         if(h==INVALID_HANDLE_VALUE)return;
         char text[1025]={};DWORD size=GetFileSize(h,nullptr),read=0;

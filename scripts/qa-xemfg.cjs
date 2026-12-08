@@ -276,10 +276,24 @@ async function runCase(label, input, eligible, pluginEligible, machine = {}) {
       await page.getByRole('button', {name:'确认应用', exact:true}).click();
       await expect(panel.getByText('已保存的固定倍率').locator('+ dd')).toHaveText('2×');
       await gameSwitch.click();
-      await page.getByRole('option', {name:/^自动/}).click();
+      await page.getByRole('listbox').getByRole('option', {name:/^自动/}).click();
       await chooseMultiplier(3);
       await chooseMultiplier(2);
       assert.deepEqual((await preview()).graphics, {xeMode:'auto'}, 'Reverting only the multiplier keeps the integration mode change');
+      await page.getByRole('button',{name:'取消',exact:true}).click();
+      await page.evaluate(dir => window.qa.setGraphicsOnDisk(dir,{dynamic:true,enabled:false}),dir);
+      const scanButton=page.locator('.apply-bar').getByRole('button',{name:'重新检测文件',exact:true});
+      if (!await scanButton.isVisible()) await page.locator('.apply-bar').getByRole('button',{name:'更多操作',exact:true}).click();
+      await scanButton.click();
+      await openGamePresets(page);
+      const presets=page.getByRole('dialog',{name:'本地配置预设'});
+      await expect(presets.getByText(/当前补帧模式由游戏菜单管理/)).toBeVisible();
+      await presets.getByRole('textbox',{name:'预设名称'}).fill('Integration only');
+      await presets.getByRole('button',{name:'保存当前配置'}).click();
+      await expect(presets.locator('.preset-row').filter({hasText:'Integration only'})).toBeVisible();
+      const saved=await page.evaluate(()=>Object.keys(localStorage).filter(k=>k.startsWith('neuralframe.gamePresets.'))
+        .flatMap(k=>JSON.parse(localStorage.getItem(k))).find(p=>p.name==='Integration only'));
+      assert.deepEqual(saved.settings.graphics,{xeMode:'auto'});
       return;
     }
     await expect(gameSwitch).toHaveCount(0);
@@ -323,7 +337,7 @@ async function runCase(label, input, eligible, pluginEligible, machine = {}) {
     assert.deepEqual(initial, {route: 'xemfg', exePath: dir + '\\game.exe', apiOverride: 'auto', graphics: {multiplier: 2}});
     await cancel();
     await multiplier.click();
-    await expect(page.getByRole('option')).toHaveCount(5);
+    await expect(page.getByRole('listbox').getByRole('option')).toHaveCount(5);
     await page.getByRole('option', {name: '5×', exact: true}).click();
     await expect(panel.locator('.pending-setting')).toHaveText('尚未配置 → 待应用 5×');
     assert.deepEqual((await preview()).graphics, {multiplier: 5});

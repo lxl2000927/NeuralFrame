@@ -21,7 +21,7 @@ module.exports = function registerOverlayIpc({ app, ipcMain, dialog, shell, wind
     builtin(), forbidden());
   const handle = (name, fn) => ipcMain.handle(`overlay-${name}`, async (_event, ...args) => {
     try { return { ok: true, value: await fn(...args) }; }
-    catch (error) { return { ok: false, error: error.message }; }
+    catch (error) { return { ok: false, error: error.message, ...(error.code === 'INVALID_OVERLAY_PREFS' && {code:error.code}) }; }
   });
   // Native confirmations stay outside the shared writer lock. Once accepted,
   // overlay changes must not interleave with game deployment or restoration.

@@ -6,12 +6,19 @@ import type { LibraryVersion } from "./libraryCatalog";
 // The pinned or first matching version is already rendered by the group header.
 const batchSize = 12;
 
-export function LibraryHistoryRows({ versions, renderRow, reveal }: {
+export function LibraryHistoryRows({ versions, initialRows = batchSize, renderRow, reveal }: {
   versions: LibraryVersion[];
+  initialRows?: number;
   renderRow: (row: LibraryVersion) => ReactNode;
   reveal?: LibraryVersion;
 }) {
-  const [end, setEnd] = useState(1 + batchSize);
+  // Typing another letter often leaves the same matches. Keep their mounted
+  // rows and paging budget, and reset the budget when the result set changes.
+  const [page, setPage] = useState<{matches: LibraryVersion[]; end: number} | null>(null);
+  const sameMatches = page && (page.matches === versions || (page.matches.length === versions.length &&
+    page.matches.every((row, index) => row === versions[index])));
+  const end = sameMatches ? page.end : 1 + initialRows;
+  if (page && !sameMatches) setPage(null);
   const revealOutsideBatch = reveal && versions.indexOf(reveal) >= end;
   const remaining = versions.length - end - (revealOutsideBatch ? 1 : 0);
   const more = useRef<HTMLButtonElement>(null);
@@ -21,8 +28,8 @@ export function LibraryHistoryRows({ versions, renderRow, reveal }: {
     if (group && more.current === document.activeElement) {
       focusNext.current = { group, index: end };
     }
-    setEnd(Math.min(end + batchSize, versions.length));
-  }, [end, versions.length]);
+    setPage({matches: versions, end: Math.min(end + batchSize, versions.length)});
+  }, [end, versions]);
 
   useEffect(() => {
     const button = more.current;

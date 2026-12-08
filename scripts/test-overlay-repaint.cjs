@@ -11,7 +11,7 @@ const {WIDTH, frame} = require('../src/overlay-protocol');
 const profile = require('../package.json').distribution.userDataDirectory;
 const root = path.join(__dirname,'..');
 
-async function verify(api, withoutFence = false) {
+async function verify(api, withoutFence = false, tcp = false) {
   const dir = fs.mkdtempSync(path.join(root,'build-output/nf-repaint-'));
   const token = crypto.randomBytes(16).toString('hex');
   const server = net.createServer();
@@ -25,9 +25,9 @@ async function verify(api, withoutFence = false) {
     fs.copyFileSync(path.join(root,'payload/reshade-vulkan/ReShade64.dll'),path.join(dir,'ReShade64.dll'));
     fs.copyFileSync(path.join(root,'dist/overlay-smoke/dlss5-lab-overlay.addon64'),path.join(dir,'panel.addon64'));
     fs.writeFileSync(path.join(dir,'ReShade.ini'),'[GENERAL]\n');
-    fs.writeFileSync(path.join(dir,'overlay-bridge.endpoint'),token);
     server.on('connection', socket => {
       let input = Buffer.alloc(0);
+      let authenticated = !tcp;
       function send(index) {
         const height = index === 0 ? 140 : 240;
         socket.write(frame(Buffer.alloc(WIDTH*height*4,Buffer.from(colors[index])),WIDTH,height,index+1));
@@ -35,6 +35,13 @@ async function verify(api, withoutFence = false) {
       socket.on('error',()=>{});
       socket.on('data', bytes => {
         input = Buffer.concat([input,bytes]);
+        if (!authenticated) {
+          if (input.length < 32) return;
+          if (input.subarray(0,32).toString() !== token) return socket.destroy();
+          authenticated = true;
+          input = input.subarray(32);
+          send(0);
+        }
         while (input.length >= 20) {
           const action = input.readUInt32LE(4), sequence = input.readUInt32LE(16);
           input = input.subarray(20);
@@ -46,9 +53,11 @@ async function verify(api, withoutFence = false) {
           }
         }
       });
-      send(0);
+      if (authenticated) send(0);
     });
-    await new Promise((resolve,reject)=>server.once('error',reject).listen('\\\\.\\pipe\\'+profile+'-overlay-'+token,resolve));
+    const address = tcp ? {host:'127.0.0.1',port:0} : '\\\\.\\pipe\\'+profile+'-overlay-'+token;
+    await new Promise((resolve,reject)=>server.once('error',reject).listen(address,resolve));
+    fs.writeFileSync(path.join(dir,'overlay-bridge.endpoint'),tcp ? 'tcp4 '+server.address().port+' '+token : token);
     const env = {...process.env, DLSS_LAB_SMOKE_PROFILE:dir, DLSS_LAB_SMOKE_LIVE:'1'};
     if (withoutFence) env.DLSS_LAB_SMOKE_NO_FENCE = '1';
     else delete env.DLSS_LAB_SMOKE_NO_FENCE;
@@ -62,7 +71,7 @@ async function verify(api, withoutFence = false) {
       const log = fs.readdirSync(dir).find(name=>name.toLowerCase().endsWith('.log'));
       assert.match(fs.readFileSync(path.join(dir,log),'utf8'), /LAB_SMOKE_FENCE_UNAVAILABLE/);
     }
-    console.log('PASS '+api+(withoutFence?' without an upload fence':'')+' resize and same-size repaint reached the captured game surface');
+    console.log('PASS '+api+(tcp?' authenticated TCP':' pipe')+(withoutFence?' without an upload fence':'')+' resize and same-size repaint reached the captured game surface');
   } catch (error) {
     const log = fs.readdirSync(dir).find(name=>name.toLowerCase().endsWith('.log'));
     if (log) console.error(fs.readFileSync(path.join(dir,log),'utf8').split(/\r?\n/).slice(-12).join('\n'));
@@ -72,4 +81,4 @@ async function verify(api, withoutFence = false) {
     fs.rmSync(dir,{recursive:true,force:true,maxRetries:5});
   }
 }
-(async()=>{await verify('d3d11');await verify('d3d12');await verify('d3d12',true);})().catch(error=>{console.error(error);process.exitCode=1;});
+(async()=>{await verify('d3d11');await verify('d3d12');await verify('d3d12',true);await verify('d3d11',false,true);})().catch(error=>{console.error(error);process.exitCode=1;});

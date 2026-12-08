@@ -1,7 +1,22 @@
-import { setLanguage, t } from '../../ui/src/i18n';
-import { keyLabel } from '../../ui/src/overlay-hotkey';
+import '../../src/renderer/style.css';
+import '../../src/renderer/overlay-lab.css';
+import '../../src/renderer/overlay-controls.css';
+import '../../src/renderer/overlay-compact.css';
+import '../../src/renderer/overlay-surface.css';
+import '../../src/renderer/overlay-typography.css';
+import '../../src/renderer/overlay-panel.js';
+import '../../src/renderer/overlay-live.js';
+import * as zh from '../../src/shared/overlay-zh.js';
+import { setLanguage, t } from './i18n';
+import { keyLabel } from './overlay-hotkey';
 
 const root = document.getElementById('panel');
+// Vite names this entry relative to its server root. Electron's file URL has
+// a different pathname, so the client's HTML-specific reload check misses it.
+if (import.meta.hot) import.meta.hot.on('vite:beforeFullReload', update => {
+  if (update.path === '/overlay-panel.html') window.location.reload();
+});
+window.overlayZh ??= zh.default || zh;
 let language = 'zh';
 const cache = new Map();
 // The native surface receives frequent telemetry with the same labels.

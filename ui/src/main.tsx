@@ -1,12 +1,15 @@
+import "./styles.css";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import "./liquid-glass/controls.css";
 import { t } from "./i18n";
 import { installGlassSpecular } from "./glassGlow";
 import { installDisclosureMotion } from "./disclosureMotion";
-import "./styles.css";
+import { setWindowVisible } from "./windowVisibility";
 installGlassSpecular();
 installDisclosureMotion();
 if (window.lab) {
+  window.lab.onWindowVisibility?.(setWindowVisible);
   createRoot(document.getElementById("root")!).render(<App />);
 } else {
   const explanation = document.createElement("main");

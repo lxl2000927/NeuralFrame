@@ -1,7 +1,8 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { restoreBounds } = require('../src/core/window-state');
+const { EventEmitter } = require('node:events');
+const { restoreBounds, bindRendererVisibility } = require('../src/core/window-state');
 const primary = { workArea: { x: 0, y: 0, width: 1920, height: 1040 } };
 const left = { workArea: { x: -1920, y: 0, width: 1920, height: 1040 } };
 
@@ -19,4 +20,33 @@ test('window restoration clamps to a small display and rejects incomplete or cor
   for (const saved of [null, {}, { x: 0, y: 0, width: NaN, height: 800 }, { x: '0', y: 0, width: 1200, height: 800 }]) {
     assert.equal(restoreBounds(saved, [primary], primary), null);
   }
+});
+
+test('renderer visibility publishes hide, minimize, restore, and direct minimize-to-maximize transitions', () => {
+  const sent = [];
+  let visible = true, minimized = false, destroyed = false;
+  const webContents = Object.assign(new EventEmitter(), {
+    isDestroyed: () => destroyed,
+    send: (channel, value) => sent.push([channel, value]),
+  });
+  const win = Object.assign(new EventEmitter(), {
+    webContents,
+    isDestroyed: () => destroyed,
+    isVisible: () => visible,
+    isMinimized: () => minimized,
+  });
+  bindRendererVisibility(win);
+  webContents.emit('did-finish-load');
+  minimized = true; win.emit('minimize');
+  minimized = false; win.emit('maximize');
+  visible = false; win.emit('hide');
+  visible = true; win.emit('show');
+  destroyed = true; win.emit('unmaximize');
+  assert.deepEqual(sent, [
+    ['window-visibility', true],
+    ['window-visibility', false],
+    ['window-visibility', true],
+    ['window-visibility', false],
+    ['window-visibility', true],
+  ]);
 });

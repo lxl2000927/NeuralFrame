@@ -34,6 +34,9 @@ function readSeed(file) {
   }
 }
 function safe(root,rel){if(typeof rel!=='string'||!rel||path.isAbsolute(rel)||rel.split(/[\\/]/).some(p=>!p||p==='..'||p==='.'||/[:<>"|?*]/.test(p)))throw fail('无效的组件路径');return journal.safePath(root,rel);}
+function temporaryCacheDirectories(root) {
+  return ['partial-downloads', 'runtime/partial-downloads', 'downloads', 'staging'].map(rel => safe(root, rel));
+}
 function directoryBytes(directory) {
   let total = 0;
   try {
@@ -458,8 +461,7 @@ class ComponentLibrary {
       const reason = protectedReasons?.get(row.id);
       if (reason) { row.removable = false; row.protectedReason = reason; }
     }
-    const partialBytes = directoryBytes(path.join(this.root, 'partial-downloads')) +
-      directoryBytes(path.join(this.root, 'downloads')) + directoryBytes(path.join(this.root, 'staging'));
+    const partialBytes = temporaryCacheDirectories(this.root).reduce((bytes, directory) => bytes + directoryBytes(directory), 0);
     return {packages:rows, totalBytes:rows.reduce((sum, row) => sum + row.size, partialBytes),
       removableBytes:rows.filter(row => row.removable).reduce((sum, row) => sum + row.size, 0) + partialBytes,
       partialBytes};
@@ -501,7 +503,7 @@ class ComponentLibrary {
     }
     let warning = '';
     try {
-      const directories=[trash];if(includeTemporary)directories.push(path.join(this.root,'partial-downloads'),path.join(this.root,'downloads'),path.join(this.root,'staging'));
+      const directories = includeTemporary ? [trash, ...temporaryCacheDirectories(this.root)] : [trash];
       await Promise.all(directories.map(directory => fs.promises.rm(directory, {recursive:true,force:true})));
     } catch { warning = '组件记录已更新，部分临时文件稍后重试清理。'; }
     return warning;

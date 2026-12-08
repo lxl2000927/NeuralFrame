@@ -1,9 +1,9 @@
 import { t, dateTime } from "../i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FileUp, Trash2, Globe, GitBranch, ChevronDown, ChevronRight, History, RefreshCw, TriangleAlert } from "lucide-react";
+import { FileUp, HardDrive, Trash2, Globe, GitBranch, ChevronDown, ChevronRight, History, RefreshCw, TriangleAlert } from "lucide-react";
 import { getBridge } from "../bridge";
 import { useWindowReturn } from "../useWindowReturn";
-import { Loading, Modal, Select } from "../components";
+import { Checkbox, Empty, Loading, Modal, Select } from "../components";
 import { errorText, size } from "../domain";
 import { LibraryComponents } from "./LibraryComponents";
 import { catalogAdditionResolver, groupLibrary, latestSourceAdditions, updateReadiness } from "./libraryCatalog";
@@ -278,17 +278,18 @@ export function Library({
           {t("检查更新")}
         </button>
       )}
-      <button onClick={() => setViewingAdditions(recent || {checkedAt: "", items: []})} data-recent-additions="">
-        <History size={15} />{t("最近新增")}{!!recent?.items.length && <small>{recent.items.length}</small>}
+      <button type="button" onClick={() => setViewingAdditions(recent || {checkedAt: "", items: []})} data-recent-additions="">
+        <History size={15} aria-hidden="true" />{t("最近新增")}{!!recent?.items.length && <span className="managed-count">{recent.items.length}</span>}
       </button>
-      <button disabled={busy || checking || loadingCache || !data} onClick={() => void openCache()}>
-        <Trash2 size={15} />
+      <button type="button" disabled={busy || checking || loadingCache || !data} onClick={() => void openCache()}>
+        <HardDrive size={15} aria-hidden="true" />
         {t("缓存管理")}
       </button>
-      <button disabled={busy || checking || !data} onClick={() => setRemovalOpen(true)}>
-        <Trash2 size={15} />{t("删除版本")}
+      <button type="button" disabled={busy || checking || !data} onClick={() => setRemovalOpen(true)}>
+        <Trash2 size={15} aria-hidden="true" />{t("删除版本")}
       </button>
       <button
+        type="button"
         disabled={busy || checking || !data}
         onClick={() => {
           setImportComponent("");
@@ -296,7 +297,7 @@ export function Library({
           setImportOpen(true);
         }}
       >
-        <FileUp size={15} />
+        <FileUp size={15} aria-hidden="true" />
         {t("导入")}
       </button>
     </div>
@@ -344,9 +345,10 @@ export function Library({
         <Modal
           title="导入本地组件"
           onClose={closeImport}
+          closeDisabled={busy}
           footer={
             <>
-              <button onClick={closeImport}>{t("取消")}</button>
+              <button disabled={busy} onClick={closeImport}>{t("取消")}</button>
               <button
                 className="primary"
                 disabled={busy || !importComponent}
@@ -386,6 +388,7 @@ export function Library({
         <Modal
           title="组件缓存管理"
           onClose={() => !cleaning && setCache(undefined)}
+          closeDisabled={cleaning}
           footer={<>
             <button disabled={cleaning} onClick={() => setCache(undefined)}>{t("关闭")}</button>
             <button className="primary" disabled={cleaning || (!cacheRows.some(row=>row.removable) && (!!cacheComponent||cacheAge!=="0"||!cache.partialBytes))} onClick={() => void cleanCache()}>
@@ -398,7 +401,7 @@ export function Library({
           <div className="cache-filters"><Select label={t("缓存组件筛选")} value={cacheComponent} onChange={setCacheComponent}
             options={[["",t("全部组件")],...cacheComponents.map(id=>[id,t(data.definitions[id]?.name||id)])]}/>
             <Select label={t("闲置时间")} value={cacheAge} onChange={setCacheAge} options={[["0",t("不限")],["30",t("30 天未使用")],["90",t("90 天未使用")]]}/></div>
-          <div className="cache-table"><table>
+          {cacheRows.length ? <div className="cache-table"><table>
             <thead><tr><th>{t("组件 / 版本")}</th><th>{t("最近使用")}</th><th>{t("大小")}</th><th>{t("处理方式")}</th></tr></thead>
             <tbody>{cacheRows.map(row => <tr key={row.id}>
               <td><strong>{t(data.definitions[row.component]?.name || row.component)}</strong><br /><small data-copyable>{row.version}</small></td>
@@ -406,7 +409,7 @@ export function Library({
               <td>{size(row.size)}</td>
               <td>{t(row.removable ? "可清理" : row.protectedReason)}</td>
             </tr>)}</tbody>
-          </table></div>
+          </table></div> : <Empty>{t("没有符合当前筛选条件的缓存项。")}</Empty>}
         </Modal>
       )}
       {error && (
@@ -420,13 +423,14 @@ export function Library({
       ) : (
         data && (
           <>
-            {rateNotice && <p className="muted">{rateNotice}</p>}
+            {rateNotice && <div className="warning-banner" role="status"><TriangleAlert size={16} aria-hidden="true" /><span>{rateNotice}</span></div>}
             {visibleErrors
               .filter((e) => !(rateNotice && e.message === rateLimitError))
               .map((e) => (
-                <p key={e.provider} className="muted">
-                  {e.provider}: {t(e.message)}
-                </p>
+                <div key={e.provider} className="warning-banner" role="status">
+                  <TriangleAlert size={16} aria-hidden="true" />
+                  <span>{e.provider}: {t(e.message)}</span>
+                </div>
               ))}
             <LibraryComponents
               active={active}
@@ -491,20 +495,20 @@ function VersionRemoval({onClose, onRemoved}: {onClose:()=>void; onRemoved:(coun
       setRevision(old => old + 1);
     } finally { setDeleting(false); }
   };
-  return <Modal title="删除版本" onClose={() => !deleting && onClose()} footer={<>
-    <button disabled={deleting} onClick={onClose}>{t("取消")}</button>
-    <button className="danger" disabled={loading || deleting || !selected.length} onClick={() => void remove()}>
+  return <Modal title="删除版本" closeDisabled={deleting} onClose={() => !deleting && onClose()} footer={<>
+    <button type="button" disabled={deleting} onClick={onClose}>{t("取消")}</button>
+    <button type="button" className="danger" disabled={loading || deleting || !selected.length} onClick={() => void remove()}>
       {t("删除所选版本（{0}）", [selected.length])}
     </button>
   </>}>
     <p>{t("勾选要从本机删除的组件版本。游戏或回滚记录引用的版本会受到保护。")}</p>
-    {error && <p role="alert">{error}</p>}
+    {error && <p className="error" role="alert">{error}</p>}
     {loading ? <Loading/> : versions.length ? <div className="cache-table"><table>
       <thead><tr><th>{t("组件 / 版本")}</th><th>{t("处理方式")}</th></tr></thead>
       <tbody>{versions.map(v => <tr key={v.id}>
-        <td><label><input type="checkbox" disabled={deleting || !!v.reason}
-          checked={selected.includes(v.id)} onChange={e => setSelected(e.target.checked ? [...selected,v.id] : selected.filter(id => id !== v.id))}/>
-          {' '}{t(v.name)} · {v.version}</label>
+        <td><label><Checkbox disabled={deleting || !!v.reason}
+          checked={selected.includes(v.id)} onChange={on => { setSelected(current => on ? [...current,v.id] : current.filter(id => id !== v.id)); }}/>
+          <span>{t(v.name)} · {v.version}</span></label>
           {v.source && <small className="version-removal-source">{t(v.source)}</small>}</td>
         <td>{t(v.reason || "可删除")}</td>
       </tr>)}</tbody>

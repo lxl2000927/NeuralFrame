@@ -10,7 +10,7 @@ const path=require('node:path'),assert=require('node:assert/strict'),fs=require(
   await p.evaluate(async()=>{window.qa.setEngineCatalog(true);window.qa.setGraphicsEvidence('D:\\QA\\Game',{sm86NativeKinds:['sr','fg','streamline']});await window.lab.componentPrepare();await window.lab.libraryDownload('smartergamers-qa');});
   const nav=p.getByRole('navigation');
   await nav.getByRole('button',{name:'游戏',exact:true}).click();
-  const choose=async(label,option)=>{await p.getByRole('combobox',{name:label,exact:true}).click();await p.getByRole('option',{name:option}).click();};
+  const choose=async(label,option)=>{await p.getByRole('combobox',{name:label,exact:true}).click();await p.getByRole('listbox').getByRole('option',{name:option}).click();};
   const pickGame=async name=>p.locator('.game-list').getByRole('button',{name}).click();
   await pickGame(/Wuthering Waves/);
   const engine=p.getByRole('combobox',{name:'鸣潮独立加载器版本',exact:true});

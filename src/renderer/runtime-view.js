@@ -16,7 +16,7 @@
       for(const cell of box.querySelectorAll('[data-runtime-file]')) {
         const file=cell.dataset.runtimeFile;
         let label='尚未检测',detail='点击运行时检测。',code='waiting';
-        if(!/\.(dll|addon32|addon64|asi|exe)$/i.test(file)){label='配置 / 资源';detail='不作为进程模块加载。';code='resource';}
+        if(!/\.(dll|addon(?:32|64)?|asi|exe)$/i.test(file)){label='配置 / 资源';detail='不作为进程模块加载。';code='resource';}
         else if(snapshot){
           const same=(snapshot.modules||[]).find(m=>key(m.path)===key(file));
           const other=(snapshot.modules||[]).find(m=>key(m.name)===key(file).split('/').pop());

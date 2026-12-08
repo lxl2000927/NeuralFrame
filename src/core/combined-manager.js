@@ -548,6 +548,13 @@ async function inspectCombinedStatus(gameDir, { payloadDir, userDataDir, hardwar
     combinedBadge = '实验性支持';
   }
 
+  let standaloneProfile = null;
+  if (protectedRoot) {
+    const defaults = require('./wuwa-profile').neuralSettings(effectiveTier);
+    const saved = mfgStatus.currentConfig?.backend === 'wuwa-proxy' ? mfgStatus.currentConfig.settings : null;
+    const target = Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key, saved?.[key] ?? value]));
+    standaloneProfile = {defaults, target, saved, adapterVersion:manifest?.neuralRendering?.profileAdapterVersion || null};
+  }
   return {
     ok: Boolean(scan.chosen),
     gameName: path.basename(gameDir),
@@ -568,11 +575,7 @@ async function inspectCombinedStatus(gameDir, { payloadDir, userDataDir, hardwar
     nativeRuntimeStack,
     encore,
     graphicsRoute,
-    standaloneProfile: protectedRoot ? {
-      target: require('./wuwa-profile').neuralSettings(effectiveTier),
-      saved: mfgStatus.currentConfig?.backend === 'wuwa-proxy' ? mfgStatus.currentConfig.settings : null,
-      adapterVersion: manifest?.neuralRendering?.profileAdapterVersion || null
-    } : null,
+    standaloneProfile,
     hardwareProfiles: neuralModels.HARDWARE_PROFILES,
     hardware: {
       ...hardware,

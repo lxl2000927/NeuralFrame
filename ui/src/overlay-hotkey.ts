@@ -24,7 +24,7 @@ export function keyFromEvent(
       : /^F([1-9]|1[0-9]|2[0-4])$/.test(event.code)
         ? 111 + Number(event.code.slice(1))
         : special[event.code];
-  return key && !event.metaKey
+  return key && key !== 118 && !event.metaKey
     ? {
         key,
         mods:

@@ -1,5 +1,9 @@
+import { GlassButton } from "./liquid-glass/controls";
+import { useJobLog } from "./useJobLog";
+import { installDesktopGlass } from "./liquid-glass/desktop";
 import { t, useLanguage, setLanguage } from "./i18n";
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ComponentType } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType } from "react";
+import { createPortal } from "react-dom";
 import {
   Home,
   Gamepad2,
@@ -12,7 +16,6 @@ import {
   X,
   Plus,
   RefreshCw,
-  ArrowRight,
   Puzzle,
   Info,
   FolderPlus,
@@ -23,12 +26,12 @@ import {
   ArrowUpCircle,
 } from "lucide-react";
 import { getBridge } from "./bridge";
-import { Loading } from "./components";
+import { Loading, useTopModal } from "./components";
 import { SlidingPill } from "./SlidingPill";
 import { retryMissingArtwork } from "./useArtwork";
 import { GameCard, showGameMenu, type CardAction, type GameMenuHandler } from "./GameCard";
-import { HomeIntake, HomeShelf } from "./features/Home";
-import { errorText, gamePathKey, groupByLauncher } from "./domain";
+import { HomeDashboard } from "./features/Home";
+import { errorText, gamePathKey } from "./domain";
 import { movePresets } from "./presetStorage";
 import { TransferFeedback, useOperation } from "./useOperation";
 import {BatchScan} from "./features/BatchScan";
@@ -80,9 +83,11 @@ const noticeTone = (text: string): NoticeTone =>
 const noticeDuration = (tone: NoticeTone) => (tone === "error" ? 9000 : tone === "ok" ? 4000 : 5200);
 function ToastItem({
   item,
+  inModal,
   onDismiss,
 }: {
   item: Notice;
+  inModal: boolean;
   onDismiss: (id: number) => void;
 }) {
   const [held, setHeld] = useState(false);
@@ -103,8 +108,9 @@ function ToastItem({
   return (
     <div
       className={`toast toast-${item.tone}${closing ? " toast-closing" : ""}`}
-      role={item.tone === "error" ? "alert" : "status"}
+      role={inModal ? undefined : item.tone === "error" ? "alert" : "status"}
       aria-live={item.tone === "error" ? "assertive" : "polite"}
+      aria-atomic="true"
       onMouseEnter={() => setHeld(true)}
       onMouseLeave={(e) => setHeld(e.currentTarget.matches(":focus-within"))}
       onFocus={() => setHeld(true)}
@@ -186,13 +192,36 @@ export default function App() {
     [settingsRevision, setSettingsRevision] = useState(0),
     [libraryRevision, setLibraryRevision] = useState(0),
     [groupGames, setGroupGames] = useState(false),
+    [libraryViewRevision, setLibraryViewRevision] = useState(0),
     [theme, setTheme] = useState(() =>
       localStorage.getItem("neuralframe.theme") === "light" ? "light" : "dark",
     ),
-    [drafts, setDrafts] = useState<Record<string, Draft>>({});
+    [drafts, setDrafts] = useState<Record<string, Partial<Draft>>>({});
+  const gameLog = useJobLog(selected);
   const noticeId = useRef(0);
   const revisionClock = useRef(0);
   const cardScans = useRef(new Map<string, symbol>());
+  const gamesRef = useRef(games);
+  gamesRef.current = games;
+  const toastStackRef = useRef<HTMLDivElement>(null);
+  const topModal = useTopModal();
+  const latestNoticeId = notices.length ? notices[notices.length - 1].id : 0;
+  const lastPromoted = useRef<{ id: number; host: HTMLDialogElement | null }>({ id: 0, host: null });
+  useLayoutEffect(() => {
+    if (!latestNoticeId) {
+      lastPromoted.current = { id: 0, host: topModal };
+      return;
+    }
+    const stack = toastStackRef.current as (HTMLDivElement & { showPopover?: () => void; hidePopover?: () => void }) | null;
+    if (!stack?.showPopover) return;
+    const needsPromote = !stack.matches(":popover-open") || latestNoticeId > lastPromoted.current.id || topModal !== lastPromoted.current.host;
+    if (!needsPromote) return;
+    try {
+      if (stack.matches(":popover-open")) stack.hidePopover?.();
+      stack.showPopover();
+    } catch {}
+    lastPromoted.current = { id: Math.max(lastPromoted.current.id, latestNoticeId), host: topModal };
+  }, [latestNoticeId, topModal]);
   const [scanningCards, setScanningCards] = useState<ReadonlySet<string>>(() => new Set());
   const dismissNotice = useCallback((id: number) => {
     setNotices((previous) => previous.filter((item) => item.id !== id));
@@ -233,7 +262,7 @@ export default function App() {
       if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "f") return;
       const modalLayer = document.querySelector('dialog[open], [aria-modal="true"]');
       const scope = modalLayer || document.querySelector(".page-slot:not([hidden])");
-      const input = scope?.querySelector<HTMLInputElement>(".search-box input");
+      const input = scope?.querySelector<HTMLInputElement>(".search-box input, .library-search input");
       if (!input || input.disabled) return;
       event.preventDefault();
       input.focus();
@@ -253,9 +282,9 @@ export default function App() {
     setPage(id);
   }, []);
   const libraryRequest = useRef(0);
-  const setGameDraft = (dir: string, next?: Draft) => setDrafts(previous => {
+  const setGameDraft = (dir: string, next?: Partial<Draft>) => setDrafts(previous => {
     const updated = { ...previous };
-    if (next) updated[dir] = next;
+    if (next && Object.keys(next).length) updated[dir] = next;
     else delete updated[dir];
     return updated;
   });
@@ -323,6 +352,7 @@ export default function App() {
     }
     setGroupGames(boot.groupGamesByStore !== false);
   };
+  useEffect(installDesktopGlass, []);
   useEffect(() => {
     void load();
     void readPreferences().catch((e) => setNotice(errorText(e), "error"));
@@ -469,8 +499,9 @@ export default function App() {
       ) {
         await getBridge().hide(game.dir);
         setGames((current) => current.filter((g) => g.dir !== game.dir));
-        if (selected === game.dir)
-          setSelected(games.find((g) => g.dir !== game.dir)?.dir || "");
+        setSelected((current) =>
+          current === game.dir ? (gamesRef.current.find((g) => g.dir !== game.dir)?.dir || "") : current,
+        );
         setLibraryRevision((v) => v + 1);
         setNotice(t("已隐藏“{0}”，可在设置中恢复。", [game.name]), "ok");
       }
@@ -487,7 +518,11 @@ export default function App() {
     void showGameMenu(game,position,!!cardBusy || operation.busy,cardAction,setNotice)
       .finally(() => { menuOpen.current = false; });
   };
-  const homeGroups = groupByLauncher(games, groupGames);
+  const openHomeGame = (dir?: string) => {
+    setLibraryViewRevision(value => value + 1);
+    if (dir) setSelected(dir);
+    navigate("games");
+  };
   const currentPage = pages.find((item) => item.id === page);
   const PageIcon = currentPage?.icon || Home;
   const renderNavItem = ({ id, label, icon: Icon }: (typeof nav)[number]) => {
@@ -522,7 +557,7 @@ export default function App() {
           onDoubleClick={event => event.stopPropagation()}>
           {t("发现新版本 {0}", [launchRelease.latest])}
         </button>}
-        <div className="window-controls">
+        <div className="window-controls" onDoubleClick={(event) => event.stopPropagation()}>
           <button
             aria-label={t("最小化")}
             onClick={() => windowAction("minimize")}
@@ -551,7 +586,7 @@ export default function App() {
         </div>
       </header>
       <nav className="sidebar" id="primary-navigation" aria-label={t("主导航")}>
-        <SlidingPill activeSelector=".nav-item.active" activeKey={page} kind="nav" />
+        <SlidingPill activeSelector=".nav-item.active" activeKey={page} kind="nav" dragAxis="vertical" />
         <div className="nav-primary">{nav.map(renderNavItem)}</div>
         {renderNavItem(settingsPage)}
       </nav>
@@ -603,19 +638,10 @@ export default function App() {
                 </>
               )}
               {page === "home" && (
-                <>
-                  <button disabled={operation.busy} onClick={() => void add(true)}>
-                    <Plus size={17} />{t("添加游戏")}
-                  </button>
-                  <button
-                    aria-busy={loading || scanning}
-                    disabled={operation.busy || loading || scanning}
-                    onClick={() => { retryMissingArtwork(); void load(); }}
-                  >
-                    <RefreshCw size={17} className={loading || scanning ? "refresh-spinning" : undefined} />
-                    {t(loading || scanning ? "正在扫描游戏库…" : "扫描游戏库")}
-                  </button>
-                </>
+                <GlassButton loading={loading || scanning} disabled={operation.busy} icon={<RefreshCw/>}
+                  onClick={() => { retryMissingArtwork(); void load(); }}>
+                  {t(loading || scanning ? "正在扫描游戏库…" : "扫描游戏库")}
+                </GlassButton>
               )}
             </div>
           )}
@@ -636,9 +662,11 @@ export default function App() {
                       <Loading text={t("读取游戏库…")} skeleton="rows" />
                     ) : (
                       <Games
+                        gameLog={gameLog}
                         key={settingsRevision}
                         onBrowseEngines={() => navigate("library")}
                         games={games}
+                        browserRevision={libraryViewRevision}
                         grouped={groupGames}
                         openMenu={openMenu}
                         selected={selected}
@@ -658,23 +686,12 @@ export default function App() {
                   {id === "home" && (
                     <>
                       <div className="page-scroll home-page">
-                        <HomeIntake games={games} active={page === "home"} refreshToken={refreshToken} loading={loading} disabled={loading || operation.busy}
-                          browse={() => void add(true)} drop={dropGame} select={select} message={setNotice}/>
-                        {games.length>0&&<>
-                          <div className="section-toolbar">
-                            <h2 className="library-heading">{t("游戏库")} <small>{games.length}</small></h2>
-                            <button onClick={() => navigate("games")}>{t("查看全部")}<ArrowRight size={16} /></button>
-                          </div>
-                          {homeGroups.map((group) => (
-                            <section key={group.name} className={group.name ? "home-group" : ""}>
-                              {group.name && <h2>{group.name === "Added by hand" ? t("手动添加") : group.name}{" "}<small>{group.games.length}</small></h2>}
-                              <HomeShelf label={group.name || t("游戏库")} count={group.games.length}>
-                                {group.games.map((g) => <GameCard openMenu={openMenu} key={g.key} game={g} busy={Boolean(cardBusy) || operation.busy} scanning={scanningCards.has(g.dir)}
-                                  onSelect={select} onAction={(game, action) => { void cardAction(game, action); }}/>) }
-                              </HomeShelf>
-                            </section>
-                          ))}
-                        </>}
+                        <HomeDashboard games={games} active={page === "home"} refreshToken={refreshToken} loading={loading}
+                          disabled={loading || operation.busy} browse={() => void add(true)} drop={dropGame}
+                          select={openHomeGame} viewAll={() => openHomeGame()} message={setNotice}
+                          renderFavorite={(game, title) => <GameCard key={game.key} game={game} title={title} openMenu={openMenu}
+                            busy={Boolean(cardBusy) || operation.busy} scanning={scanningCards.has(game.dir)}
+                            onSelect={openHomeGame} onAction={(item, action) => { void cardAction(item, action); }}/>}/>
                       </div>
                       {homeDragOver && games.length > 0 && (
                         <div className="home-drop-overlay" aria-hidden="true">
@@ -702,7 +719,7 @@ export default function App() {
                       refreshToken={refreshToken}
                     />
                   )}{" "}
-                  {id === "addons" && <Addons message={setNotice} active={page === "addons"} refreshToken={refreshToken}/>}
+                  {id === "addons" && <Addons message={setNotice} ask={operation.ask} active={page === "addons"} refreshToken={refreshToken}/>}
                   {id === "overlay" && <Overlay message={setNotice} active={page === "overlay"} refreshToken={refreshToken}
                     onOpenGame={select}
                     monitor={{games,dir:selected,onGame:setSelected,target:monitorTarget,onTarget:setMonitorTarget,
@@ -757,13 +774,16 @@ export default function App() {
             ))}
         </div>
       </main>
-      {notices.length > 0 && (
-        <div className="toast-stack">
-          {notices.map((item) => (
-            <ToastItem key={item.id} item={item} onDismiss={dismissNotice} />
-          ))}
-        </div>
-      )}
+      {notices.length > 0 && (() => {
+        const stack = (
+          <div ref={toastStackRef} popover="manual" className="toast-stack">
+            {notices.map((item) => (
+              <ToastItem key={item.id} item={item} inModal={!!topModal} onDismiss={dismissNotice} />
+            ))}
+          </div>
+        );
+        return topModal ? createPortal(stack, topModal) : stack;
+      })()}
       {batchOpen && <BatchScan games={games} onClose={()=>setBatchOpen(false)} onOpenGame={select} message={setNotice}/>}
       {managedUpdatesOpen && (
         <ManagedUpdatesModal
@@ -773,7 +793,7 @@ export default function App() {
           onOpenGame={select}
           onApplied={async (dirs) => {
             for (const dir of dirs) {
-              const game = games.find(item => gamePathKey(item.dir) === gamePathKey(dir));
+              const game = gamesRef.current.find(item => gamePathKey(item.dir) === gamePathKey(dir));
               if (game) await scanCard(game.dir);
             }
             setRefreshToken(++revisionClock.current);

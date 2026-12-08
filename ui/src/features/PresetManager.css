@@ -5,8 +5,12 @@
   gap: 10px;
 }
 .preset-create label { display: grid; gap: 5px; min-width: 0; }
-.modal footer:has(.preset-import-error) { align-items: center; flex-wrap: wrap; }
-.modal .preset-import-error { flex: 1 1 16rem; min-width: 0; max-height: 6em; overflow: auto; overflow-wrap: anywhere; margin: 0; }
+.preset-import-error { margin-top: 12px; }
+.preset-rollback {
+  margin-top: 12px;
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--border));
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+}
 .preset-list { display: grid; gap: 6px; margin-top: 12px; }
 .preset-row {
   display: flex;
@@ -21,6 +25,7 @@
 }
 .preset-row > div:first-child { display: grid; flex: 1 1 12em; min-width: 0; gap: 3px; overflow-wrap: anywhere; }
 .preset-row small { color: var(--muted); }
+.preset-row small.preset-reason { color: var(--warning-text); }
 @media (max-width: 640px) {
   .preset-create { grid-template-columns: 1fr; }
 }

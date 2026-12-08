@@ -7,13 +7,16 @@ const protocol = require('./overlay-protocol');
 const preferences=require('./overlay-preferences');
 const { ipcMain } = require('electron');
 
-module.exports = async function startOverlayBridge({ BrowserWindow, userData, legacyProfile, language = () => 'zh', safeGraphics = false, idleTakeoverMs = 5000 }) {
+module.exports = async function startOverlayBridge({ BrowserWindow, userData, legacyProfile, language = () => 'zh', safeGraphics = false, idleTakeoverMs = 5000, devUI = false, platform = process.platform }) {
   const token = crypto.randomBytes(16).toString('hex');
   const endpoint = path.join(userData, 'overlay-bridge.endpoint');
   // The add-on composes the same name from LAB_OVERLAY_PROFILE (see
   // overlay/overlay.cpp). Both sides must spell the app's data folder the
   // same way or the overlay loads in the game and waits for a pipe forever.
   const profile = path.basename(userData);
+  const tcp = platform === 'linux';
+  let endpointValue = token;
+  const authenticating = new Set();
   const pipeName = `\\\\.\\pipe\\${profile}-overlay-${token}`;
   let latest = null, sequence = 0, client = null, closed = false, ready = false;
   // What the panel is in CSS pixels, which is what the add-on expects to be
@@ -23,36 +26,42 @@ module.exports = async function startOverlayBridge({ BrowserWindow, userData, le
   const IDLE_TAKEOVER_MS = idleTakeoverMs;
   let server = null;
   let legacyServer = null;
-  const legacyEndpoint = legacyProfile && path.join(legacyProfile, 'overlay-bridge.endpoint');
+  const legacyEndpoint = !tcp && legacyProfile && path.join(legacyProfile, 'overlay-bridge.endpoint');
   function readEndpoint(file) {
     const stat = fs.lstatSync(file, {throwIfNoEntry:false});
     if (!stat) return null;
-    if (!stat.isFile() || stat.size !== 32) return undefined;
+    if (!stat.isFile() || stat.size > 48) return undefined;
     const value = fs.readFileSync(file, 'utf8');
-    return /^[0-9a-f]{32}$/.test(value) ? value : undefined;
+    return /^(?:tcp4 [1-9][0-9]{0,4} )?[0-9a-f]{32}$/.test(value) ? value : undefined;
   }
   function publishEndpoint(file) {
     const temp = file + '.' + token;
-    fs.writeFileSync(temp, token, {flag:'wx', mode:0o600});
+    fs.writeFileSync(temp, endpointValue, {flag:'wx', mode:0o600});
     try { fs.renameSync(temp, file); } finally { fs.rmSync(temp, {force:true}); }
   }
   let runtimeStatus = null, session = 0, commandTime = 0, commandCount = 0;
   const win = new BrowserWindow({ show: false, width: protocol.WIDTH, height: 900, transparent: true, frame: false,
     webPreferences: { preload: path.join(__dirname, '../overlay-preload.js'), offscreen: true, contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false, spellcheck: false } });
+  const safeGraphicsEnabled = typeof safeGraphics === 'function' ? safeGraphics : () => Boolean(safeGraphics);
   const preferenceChanged = (dir, value) => {
     if (dir === userData && !closed && !win.isDestroyed()) {
-      win.webContents.send('lab-overlay-preferences', { ...value, language: language(), safeGraphics });
+      win.webContents.send('lab-overlay-preferences', { ...value, language: language(), safeGraphics: safeGraphicsEnabled() });
       if (legacyServer?.listening && fs.existsSync(legacyEndpoint)) {
         try {
           if (readEndpoint(legacyEndpoint) === token) {
-            const {hotkey} = preferences.read(legacyProfile);
+            const {hotkey} = preferences.read(legacyProfile, {migrateHotkey:true});
             if (hotkey.key !== value.hotkey.key || hotkey.mods !== value.hotkey.mods) preferences.save(legacyProfile, {hotkey:value.hotkey});
           }
         } catch (error) { console.warn('Legacy overlay hotkey:', error.message); }
       }
     }
   };
-  const refreshPreferences = () => preferenceChanged(userData, preferences.read(userData));
+  const refreshPreferences = () => {
+    let value;
+    try { value = preferences.read(userData, {migrateHotkey:true}); }
+    catch { value = preferences.defaults(); }
+    preferenceChanged(userData, value);
+  };
   const control = (event, command) => {
     if (closed || !client || !runtimeStatus || command?.session !== session || event.sender !== win.webContents) return;
     if (Date.now() - commandTime > 1000) { commandTime = Date.now(); commandCount = 0; }
@@ -70,7 +79,11 @@ module.exports = async function startOverlayBridge({ BrowserWindow, userData, le
   };
   ipcMain.on('lab-overlay-resize', resize);
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  win.webContents.on('will-navigate', event => event.preventDefault());
+  const panelFile = path.join(__dirname, devUI ? '../dist/dev-ui' : 'ui-dist', 'overlay-panel.html');
+  const panelUrl = require('node:url').pathToFileURL(panelFile).href;
+  win.webContents.on('will-navigate', (event, url) => {
+    if (!devUI || url !== panelUrl) event.preventDefault();
+  });
   win.webContents.setFrameRate(30);
   function sendLatest() {
     if (!client || client.destroyed || client.inFlight || !latest) return;
@@ -115,17 +128,24 @@ module.exports = async function startOverlayBridge({ BrowserWindow, userData, le
     if (closed) return; closed = true;
     preferences.events.removeListener('change',preferenceChanged);
     client?.destroy(); server?.close(); legacyServer?.close();
+    for (const socket of authenticating) socket.destroy();
     ipcMain.removeListener('lab-overlay-control', control);
     ipcMain.removeListener('lab-overlay-resize', resize);
     if (!win.isDestroyed()) win.destroy();
     for (const file of [endpoint, legacyEndpoint].filter(Boolean)) {
-      try { if (readEndpoint(file) === token) fs.unlinkSync(file); } catch {}
+      try { if (readEndpoint(file) === endpointValue) fs.unlinkSync(file); } catch {}
     }
   }
   win.webContents.on('render-process-gone', (_event, details) => { console.error('Lab overlay renderer stopped:', details.reason); close(); });
   win.on('closed', close);
   try {
-  await win.loadFile(path.join(__dirname, 'renderer/overlay-panel.html'));
+  if (devUI) win.webContents.on('did-finish-load', () => {
+    if (ready) {
+      refreshPreferences();
+      win.webContents.send('lab-overlay-status', runtimeStatus && {...runtimeStatus,session});
+    }
+  });
+  await win.loadFile(panelFile);
   refreshPreferences();
   preferences.events.on('change',preferenceChanged);
   const height = Math.ceil(await win.webContents.executeJavaScript(`document.querySelector('#panel').getBoundingClientRect().height`));
@@ -203,10 +223,33 @@ module.exports = async function startOverlayBridge({ BrowserWindow, userData, le
     sendLatest();
     win.webContents.invalidate();
   };
-    server = net.createServer(acceptClient);
-    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(pipeName, resolve); });
+    function authenticate(socket) {
+      if (authenticating.size >= 16) return socket.destroy();
+      authenticating.add(socket);
+      const deadline = setTimeout(() => socket.destroy(), 3000);
+      socket.on('error', () => {});
+      socket.once('close', () => { clearTimeout(deadline); authenticating.delete(socket); });
+      const proof = Buffer.alloc(32);
+      let used = 0;
+      function receive(data) {
+        const count = data.copy(proof, used, 0, proof.length - used);
+        used += count;
+        if (used < proof.length) return;
+        socket.removeListener('data', receive);
+        clearTimeout(deadline);
+        if (closed || !crypto.timingSafeEqual(proof, Buffer.from(token))) return socket.destroy();
+        authenticating.delete(socket);
+        acceptClient(socket);
+        if (!socket.destroyed && count < data.length) socket.emit('data', data.subarray(count));
+      }
+      socket.on('data', receive);
+    }
+    server = net.createServer(tcp ? authenticate : acceptClient);
+    const address = tcp ? {host:'127.0.0.1', port:0} : pipeName;
+    await new Promise((resolve, reject) => { server.once('error', reject); server.listen(address, resolve); });
     server.on('error', error => { console.error('Lab overlay transport:', error.message); close(); });
-    fs.mkdirSync(userData, { recursive: true });
+    fs.mkdirSync(userData, { recursive: true, mode:0o700 });
+    if (tcp) endpointValue = 'tcp4 ' + server.address().port + ' ' + token;
     publishEndpoint(endpoint);
     // Previously installed native F8 add-ons hardcode both the old directory
     // and pipe prefix. Both listeners feed the same single-client session.
@@ -239,7 +282,7 @@ module.exports = async function startOverlayBridge({ BrowserWindow, userData, le
     connected: Boolean(client) && !closed,
     game: Boolean(runtimeStatus),
     endpoint,
-    pipeName
+    pipeName:tcp ? null : pipeName
   });
-  return { window: win, endpoint, pipeName, state, getFrame: () => latest, getStatus:()=>runtimeStatus, refreshPreferences, close };
+  return { window: win, endpoint, pipeName:tcp ? null : pipeName, state, getFrame: () => latest, getStatus:()=>runtimeStatus, refreshPreferences, close };
 };

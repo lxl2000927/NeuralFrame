@@ -7,10 +7,10 @@ function run(file, args) {
   return new Promise((resolve, reject) => execFile(file, args, { windowsHide: true, timeout: 20000, maxBuffer: 4 * 1024 * 1024 },
     (error, stdout) => error ? reject(error) : resolve(stdout)));
 }
-function helperLocked(gameDir, exePath, locked) {
+function helperFiles(gameDir, exePath) {
   const dir = exePath ? path.dirname(exePath) : gameDir;
   const name = 'dlss5-feed-host64.exe';
-  return [path.join(dir,'host64',name),path.join(dir,name)].some(file => locked(file));
+  return [path.join(dir,'host64',name),path.join(dir,name)];
 }
 function matchingProcesses(processes, gameDir, exePath, locked = executableLocked) {
   const root = path.resolve(gameDir).toLowerCase() + path.sep;
@@ -21,36 +21,61 @@ function matchingProcesses(processes, gameDir, exePath, locked = executableLocke
     if (exePath && name === path.basename(exePath).toLowerCase()) return true;
     // Every Feeder install uses the same helper name. When Windows omits the
     // path, check the target game's own helper before blocking a change.
-    return name === 'dlss5-feed-host64.exe' && helperLocked(gameDir,exePath,locked);
+    return name === 'dlss5-feed-host64.exe' && helperFiles(gameDir,exePath).some(file => locked(file));
   });
 }
-// Windows keeps a running executable open for writing, so a file that can be
-// opened for writing is not the image of a running process. That is the
-// question this check exists to answer, and it needs neither PowerShell nor
-// WMI - which is what makes it the right fallback when those are slow,
-// restricted or missing.
-function executableLocked(exePath) {
+// Windows rejects opening a mapped image for writing. An ordinary permission
+// failure needs a process lookup to distinguish an idle file from a running one.
+function executableLocked(exePath, permissionDenied) {
   let handle;
   try {
     handle = fs.openSync(exePath, 'r+');
     return false;
   } catch (error) {
-    // Locked by a running process. Anything else - no such file, no rights to
-    // it, a read-only volume - says nothing about the game and must not block
-    // an install.
-    return error && (error.code === 'EBUSY' || error.code === 'EPERM' || error.code === 'EACCES');
+    // Windows denies write access to a read-only image even when it is idle.
+    if (error.code === 'EPERM' || error.code === 'EACCES') permissionDenied?.(exePath);
+    return error.code === 'EBUSY' || error.code === 'ETXTBSY';
   } finally {
     if (handle !== undefined) { try { fs.closeSync(handle); } catch { /* already gone */ } }
   }
 }
 
+const powershell = () => path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
+async function imagesInUse(files, locked, runner) {
+  const denied = new Set();
+  if (files.some(file => locked(file, deniedPath => denied.add(path.resolve(deniedPath).toLowerCase())))) return true;
+  if (!denied.size || process.platform !== 'win32') return false;
+  const names = new Set([...denied].map(file => path.basename(file)));
+  // Get-Process uses the native process list and still works when WMI is unavailable.
+  try {
+    const output = await runner(powershell(), ['-NoProfile', '-NonInteractive', '-Command',
+      "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); @(Get-Process | Select-Object ProcessName,Path) | ConvertTo-Json -Compress"]);
+    const data = JSON.parse(output || '[]');
+    return (Array.isArray(data) ? data : [data]).some(row => row.Path
+      ? denied.has(path.resolve(row.Path).toLowerCase())
+      : names.has(String(row.ProcessName).toLowerCase() + '.exe'));
+  } catch {
+    // PowerShell itself can be disabled. tasklist has names even for protected processes.
+    const tasklist = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/tasklist.exe');
+    for (const name of names) {
+      const output = await runner(tasklist, ['/FI', 'IMAGENAME eq ' + name, '/FO', 'CSV', '/NH']);
+      if (/^"/m.test(output)) return true;
+    }
+    return false;
+  }
+}
+
+function gameImagesInUse(gameDir, exePath, locked = executableLocked, runner = run) {
+  const helpers = helperFiles(gameDir, exePath);
+  return imagesInUse(exePath ? [exePath, ...helpers] : helpers, locked, runner);
+}
+
 async function assertGameClosed(gameDir, exePath, runner = run, locked = executableLocked) {
   if (require('./preview-fs').active()) return; // Preview never opens or changes game files.
-  const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
   let data;
   try {
-    const output = await runner(powershell, ['-NoProfile', '-NonInteractive', '-Command',
-      "$ErrorActionPreference='Stop'; @(Get-CimInstance Win32_Process | Select-Object ProcessId,Name,ExecutablePath) | ConvertTo-Json -Compress"]);
+    const output = await runner(powershell(), ['-NoProfile', '-NonInteractive', '-Command',
+      "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); $ErrorActionPreference='Stop'; @(Get-CimInstance Win32_Process | Select-Object ProcessId,Name,ExecutablePath) | ConvertTo-Json -Compress"]);
     data = JSON.parse(output || '[]');
   } catch {
     // The process list is unavailable: PowerShell restricted by policy, a cold
@@ -58,13 +83,18 @@ async function assertGameClosed(gameDir, exePath, runner = run, locked = executa
     // to refuse the install outright, which is a diagnostic becoming a wall -
     // people with a closed game could not install at all. Fall back to asking
     // the executable itself.
-    if ((exePath && locked(exePath)) || helperLocked(gameDir,exePath,locked)) {
+    if (await gameImagesInUse(gameDir,exePath,locked,runner)) {
       throw Object.assign(new Error('Close the game and helper first: an executable is in use.'), { code: 'errGameRunning' });
     }
     return;
   }
-  const matches = matchingProcesses(Array.isArray(data) ? data : [data], gameDir, exePath, locked);
+  const rows = Array.isArray(data) ? data : [data];
+  const matches = matchingProcesses(rows, gameDir, exePath, locked);
   if (matches.length) throw Object.assign(new Error(`Close the game and helper first: ${matches.map(p => p.Name).join(', ')}`), { code: 'errGameRunning' });
+  if (rows.some(row => !row.ExecutablePath && String(row.Name).toLowerCase() === 'dlss5-feed-host64.exe') &&
+      await imagesInUse(helperFiles(gameDir,exePath),locked,runner)) {
+    throw Object.assign(new Error('Close the game helper first: dlss5-feed-host64.exe'), {code:'errGameRunning'});
+  }
 }
 // Two separate questions, because only one of them is a hard requirement.
 // The card is: DLSS-NR runs on the RTX 50 path. The driver is not: the model
@@ -177,4 +207,4 @@ function antiCheatComponents(gameDir) {
 function antiCheatPresent(gameDir) {
   return antiCheatComponents(gameDir).length > 0;
 }
-module.exports = { assertGameClosed, executableLocked, matchingProcesses, queryNvidiaSmi, displayAdapters, assertNeuralGpu, gpuInfo, gpuSupported, gpuModelSupported, driverSupported, driverNeuralFault, driverNames, antiCheatComponents, antiCheatPresent };
+module.exports = { assertGameClosed, executableLocked, gameImagesInUse, matchingProcesses, queryNvidiaSmi, displayAdapters, assertNeuralGpu, gpuInfo, gpuSupported, gpuModelSupported, driverSupported, driverNeuralFault, driverNames, antiCheatComponents, antiCheatPresent };

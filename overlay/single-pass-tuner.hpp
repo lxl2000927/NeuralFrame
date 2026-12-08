@@ -545,7 +545,6 @@ void persist_tuner_to_disk() {
         ini_set_kv(cfg, "", "work_sharpness", num);
         snprintf(num, sizeof(num), "%.2f", g_tuner.hold_strength);
         ini_set_kv(cfg, "", "hold_strength", num);
-        ini_set_kv(cfg, "", "hold_tolerance", "0.05");
         write_utf8_atomic_w(g_feed_cfg_w, cfg);
     }
 }

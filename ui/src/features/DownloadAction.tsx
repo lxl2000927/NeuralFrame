@@ -43,7 +43,7 @@ export function DownloadAction({ id, kind = "library", cached = false, label = "
       <span title={row.sourceReason}>{percent != null ? `${aggregate ? t("总进度") + " " : ""}${percent.toFixed(0)}%${row.speed ? " · " + size(row.speed) + "/s" : ""}${row.connections ? " · " + t("{0} 连接",[row.connections]) : ""}${row.source ? " · " + row.source : ""}` : status}</span>
       <button type="button" className={className} disabled={row.cancelling || (row.stage === "queued" && row.kind !== "library") || ["checking", "ready"].includes(row.stage)}
         onClick={row.cancel}>{t(row.cancelling ? (row.stage === "download" ? "正在暂停…" : "正在取消…") : (row.stage === "download" ? "暂停" : "取消"))}</button>
-      {row.discard && <button type="button" className="danger" disabled={row.cancelling} title={t("取消并清理")} aria-label={t("取消并清理")} onClick={row.discard}>×</button>}
+      {row.discard && <button type="button" className="danger download-discard" disabled={row.cancelling} title={t("取消并清理")} aria-label={t("取消并清理")} onClick={row.discard}><X size={12} aria-hidden="true" /></button>}
       <progress max={100} value={percent} aria-label={t("下载进度")} />
     </div>;
   }
@@ -52,11 +52,12 @@ export function DownloadAction({ id, kind = "library", cached = false, label = "
   const queueKey = `${kind}:${id}`;
   if (context?.queueItems.some(item => item.key === queueKey))
     return <button type="button" className={className} title={t("移出队列")} onClick={() => context.removeQueued(queueKey)}>
-      <X size={14} />{t("排队中 · 取消")}
+      <X size={14} aria-hidden="true" />{t("排队中 · 取消")}
     </button>;
   const canQueue = !!row && !blocked;
-  return <button type="button" className={className} disabled={blocked || (disabled && !canQueue)}
+  return <button type="button" className={["download-start", className].filter(Boolean).join(" ")} disabled={blocked || (disabled && !canQueue)}
     onClick={onStart || (() => void context?.downloadRuntime(id, cached))}>
-    {cached ? <ShieldCheck size={14} /> : <Download size={14} />}{canQueue ? t("加入下载队列") : caption}
+    {cached ? <ShieldCheck size={14} aria-hidden="true"/> : <Download size={14} aria-hidden="true"/>}
+    {canQueue ? t("加入下载队列") : caption}
   </button>;
 }

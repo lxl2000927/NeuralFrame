@@ -1,6 +1,6 @@
 const {contextBridge}=require('electron');
 const svg=(id,kind)=>'data:image/svg+xml,'+encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${kind==='cover'?60:160}" height="90"><rect width="100%" height="100%" fill="#657b73"/><text x="4" y="20">${id}-${kind}</text></svg>`);
-const games=Array.from({length:160},(_,id)=>({key:'art-'+id,name:'Game '+String(id).padStart(3,'0'),dir:'D:\\ArtworkQA\\'+id,appid:String(1000+id),launcher:'Artwork fixture',poster:null,
+const games=Array.from({length:160},(_,id)=>({favorite:true,key:'art-'+id,name:'Game '+String(id).padStart(3,'0'),dir:'D:\\ArtworkQA\\'+id,appid:String(1000+id),launcher:'Artwork fixture',poster:null,
   cached:{ok:true,api:'dxgi',apiLabel:'DirectX 12'}}));
 games[0].poster={url:svg('cached','cover'),tall:true};games[0].tile=svg('cached','tile');
 games[1].poster={url:svg('custom','cover'),custom:true,tall:true};

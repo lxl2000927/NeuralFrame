@@ -170,7 +170,7 @@ function PreviewFiles({ plan, changed, kept }: {
   const [located, setLocated] = useState<ImpactLocation | null>(null);
   const locate = (group: ImpactLocation) => setLocated(current => toggleImpactLocation(current, group));
   const changedShown = locateRows(changed, located), keptShown = locateRows(kept, located);
-  const addedCount = changed.filter(row => row.action === "add").length;
+  const added = changed.filter(row => row.action === "add");
   const replaced = changed.filter(row => row.action === "replace");
   const removed = changed.filter(row => row.action === "remove");
   const writeBytes = changed
@@ -222,8 +222,12 @@ function PreviewFiles({ plan, changed, kept }: {
             {t("删除")} {removed.length}
           </button>
         )}
-        {addedCount > 0 && (
-          <span className="file-action-badge" data-action="add">{t("新增")} {addedCount}</span>
+        {added.length > 0 && (
+          <button className="file-action-badge" data-action="add" type="button"
+            aria-pressed={located?.key === "add"} title={t("定位到对应文件")}
+            onClick={() => locate({key:"add", files:added.map(row => row.rel)})}>
+            {t("新增")} {added.length}
+          </button>
         )}
         {(writeBytes > 0 || backupBytes > 0) && (
           <span className="preview-size-meta">
@@ -639,7 +643,7 @@ export function TransferFeedback({feedback, children}: {
   };
   const row = progress && progress.kind !== "prepare" && progress.id
     ? { ...progress, kind: progress.kind, id: progress.id, cancelling, cancel:()=>void cancelProgress(),
-      discard:progress.discardToken ? ()=>requestDiscard(progress) : undefined } : null;
+      discard:progress.stage === "download" && progress.discardToken ? ()=>requestDiscard(progress) : undefined } : null;
   return <DownloadContext.Provider value={{...downloads, row}}>
     {children}
     {progress?.kind === "prepare" && <PreparationDialog progress={progress} cancelling={cancelling} cancelProgress={cancelProgress} onRequestDiscard={()=>requestDiscard(progress)} />}
@@ -671,6 +675,7 @@ function PreparationDialog({progress, cancelling, cancelProgress, onRequestDisca
     <Modal
       title={t("准备组件")}
       onClose={()=>cancelProgress()}
+      closeDisabled={cancelling || progress.stage === "queued"}
       footer={
         <>
           <button onClick={()=>cancelProgress()} disabled={cancelling || progress.stage === "queued"}>

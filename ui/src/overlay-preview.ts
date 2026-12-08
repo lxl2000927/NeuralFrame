@@ -31,8 +31,9 @@ window.addEventListener("message", (event) => {
   )
     return;
   const config = event.data;
+  const theme = config.theme === "green" ? "blue" : config.theme;
   if (
-    !["green", "blue", "purple", "custom"].includes(config.theme) ||
+    !["blue", "teal", "purple", "custom"].includes(theme) ||
     !["zh", "en"].includes(config.language)
   )
     return;
@@ -46,7 +47,7 @@ window.addEventListener("message", (event) => {
   panel.dataset.overlayHotkey =
     typeof config.hotkey === "string" ? config.hotkey.slice(0, 64) : "F8";
   setLanguage(config.language, false);
-  runtime.applyOverlayTheme(panel, { theme: config.theme, custom });
+  runtime.applyOverlayTheme(panel, { theme, custom });
   if (currentLanguage !== config.language) {
     currentLanguage = config.language;
     runtime.mountOverlayLive(panel, {

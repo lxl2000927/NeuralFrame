@@ -14,4 +14,17 @@ function restoreBounds(saved, displays, primary) {
     maximized: saved.maximized === true
   };
 }
-module.exports = { restoreBounds };
+function bindRendererVisibility(win) {
+  const publish = visible => {
+    if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send('window-visibility', visible);
+  };
+  const current = () => publish(win.isVisible() && !win.isMinimized());
+  win.on('hide', () => publish(false));
+  win.on('minimize', () => publish(false));
+  win.on('show', current);
+  win.on('restore', current);
+  win.on('maximize', current);
+  win.on('unmaximize', current);
+  win.webContents.on('did-finish-load', current);
+}
+module.exports = { restoreBounds, bindRendererVisibility };

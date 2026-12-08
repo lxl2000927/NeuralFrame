@@ -285,6 +285,50 @@ for (const reset of ['reset-library', 'reset']) {
   });
 }
 
+test('an unreadable library is retried before a setting can replace its contents', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nf-library-read-'));
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const file = path.join(root, 'library.json');
+  const original = {manual:['Example'], favorites:['Example'], lang:'en'};
+  fs.writeFileSync(file, JSON.stringify(original));
+  let blocked = true;
+  const read = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (name, ...args) => {
+    if (name === file && blocked) throw Object.assign(Error('busy'), {code:'EBUSY'});
+    return read(name, ...args);
+  });
+  const call = load(root);
+  assert.throws(() => call('set-theme', 'dark'), {code:'EBUSY'});
+  assert.equal(read(file, 'utf8'), JSON.stringify(original));
+  blocked = false;
+  call('set-theme', 'dark');
+  const saved = JSON.parse(read(file, 'utf8'));
+  for (const [key, value] of Object.entries(original)) assert.deepEqual(saved[key], value);
+  assert.equal(saved.theme, 'dark');
+});
+
+test('a malformed library survives failed settings saves and quitting the startup recovery dialog', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nf-library-corrupt-'));
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const file = path.join(root, 'library.json');
+  const handlers = new Map();
+  let ready, quit = false, prompt;
+  fs.writeFileSync(file, '{"manual":[');
+  load(root, {electron: {
+    app: {setAppUserModelId() {}, whenReady: () => ({then(fn) { ready = fn; }}), on() {}, getPath: () => root, quit() { quit = true; }},
+    ipcMain: {handle: (key, fn) => handlers.set(key, fn)},
+    dialog: {showMessageBox(options) { prompt = options; return {response:1}; }}
+  }});
+  assert.throws(() => handlers.get('set-theme')({}, 'light'));
+  await ready();
+  assert.equal(quit, true);
+  assert.ok(prompt.detail.includes(file));
+  assert.equal(fs.readFileSync(file, 'utf8'), '{"manual":[');
+  fs.writeFileSync(file, '[]');
+  assert.throws(() => handlers.get('set-theme')({}, 'light'), /settings object/);
+  assert.equal(fs.readFileSync(file, 'utf8'), '[]');
+});
+
 test('old language settings resolve consistently in the desktop and native folder picker', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'neuralframe-locale-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

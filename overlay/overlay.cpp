@@ -4,6 +4,7 @@
 // settings to RenoDX's original UI callback; unsupported masks/models stay off.
 
 #include "panel-frame.hpp"
+#include <winsock2.h>
 #include <imgui.h>
 #include <reshade.hpp>
 #include <array>
@@ -37,6 +38,10 @@ static_assert(sizeof(input_packet) == 20);
 
 class connection {
     HANDLE pipe = INVALID_HANDLE_VALUE;
+    SOCKET tcp = INVALID_SOCKET;
+    bool winsock = false, connecting = false;
+    ULONGLONG connect_deadline = 0;
+    size_t write_offset = 0;
     OVERLAPPED read_op = {}, write_op = {};
     bool reading = false, writing = false;
     std::array<unsigned char, 65536> read_buffer;
@@ -47,34 +52,89 @@ class connection {
     bool connect() {
         if (GetTickCount64() < retry_at) return false;
         retry_at = GetTickCount64() + 1000;
-        wchar_t directory[32768] = {};
-#ifdef LAB_OVERLAY_SMOKE
-        DWORD n = GetEnvironmentVariableW(L"DLSS_LAB_SMOKE_PROFILE", directory, 32768);
-#else
-        DWORD n = GetEnvironmentVariableW(L"APPDATA", directory, 32768);
-#endif
-        if (!n || n >= 32768) return false;
-        std::wstring filename(directory);
-#ifndef LAB_OVERLAY_SMOKE
-        filename += L"\\" LAB_PROFILE_W;
-#endif
-        filename += L"\\overlay-bridge.endpoint";
+        const auto &directory = lab_profile::directory();
+        if (directory.empty()) return false;
+        auto filename = directory + L"\\overlay-bridge.endpoint";
         HANDLE file = CreateFileW(filename.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (file == INVALID_HANDLE_VALUE) return false;
-        char token[33] = {}; DWORD count = 0;
-        bool valid = ReadFile(file, token, 33, &count, nullptr) && count == 32; CloseHandle(file);
+        char endpoint[48] = {}; DWORD count = 0;
+        bool valid = ReadFile(file, endpoint, sizeof(endpoint), &count, nullptr) && count >= 32 && count < sizeof(endpoint);
+        CloseHandle(file);
         if (!valid) return false;
-        std::wstring name = L"\\\\.\\pipe\\" LAB_PROFILE_W L"-overlay-";
-        for (unsigned i = 0; i < 32; ++i) {
+        const char *token = endpoint + count - 32;
+        for (unsigned i = 0; i < 32; ++i)
             if (!((token[i] >= '0' && token[i] <= '9') || (token[i] >= 'a' && token[i] <= 'f'))) return false;
-            name += wchar_t(token[i]);
+        if (count == 32) {
+            std::wstring name = L"\\\\.\\pipe\\" LAB_PROFILE_W L"-overlay-";
+            name.append(token, token+32);
+            pipe = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
+            if (pipe == INVALID_HANDLE_VALUE) return false;
+        } else {
+            if (count < 39 || count > 43 || memcmp(endpoint, "tcp4 ", 5) || token[-1] != ' ') return false;
+            unsigned port = 0;
+            for (const char *p = endpoint + 5; p < token - 1; ++p) {
+                if (*p < '0' || *p > '9') return false;
+                port = port * 10 + (*p - '0');
+            }
+            if (!port || port > 65535 || !open_tcp(port)) return false;
+            outgoing.emplace_back(token, token+32);
         }
-        pipe = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
-        if (pipe == INVALID_HANDLE_VALUE) return false;
         // A legacy Lab understands this as an unrelated frame ACK and ignores
         // it. Never send new status packets before the peer opts into them.
         send(0, 0, 0, 0x4c414234);
         return true;
+    }
+    bool open_tcp(unsigned port) {
+        if (!winsock) {
+            WSADATA data;
+            if (WSAStartup(MAKEWORD(2, 2), &data)) return false;
+            winsock = true;
+        }
+        tcp = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (tcp == INVALID_SOCKET) return false;
+        u_long nonblocking = 1;
+        if (ioctlsocket(tcp, FIONBIO, &nonblocking)) { disconnect(); return false; }
+        sockaddr_in address = {};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        address.sin_port = htons(static_cast<u_short>(port));
+        if (::connect(tcp, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == SOCKET_ERROR) {
+            if (WSAGetLastError() != WSAEWOULDBLOCK) { disconnect(); return false; }
+            connecting = true;
+            connect_deadline = GetTickCount64() + 3000;
+        }
+        return true;
+    }
+    void poll_tcp() {
+        if (connecting) {
+            fd_set ready, failed;
+            FD_ZERO(&ready); FD_SET(tcp, &ready); FD_ZERO(&failed); FD_SET(tcp, &failed);
+            timeval now = {};
+            const int result = select(0, nullptr, &ready, &failed, &now);
+            if (result < 0 || FD_ISSET(tcp, &failed) || GetTickCount64() >= connect_deadline) { disconnect(); return; }
+            if (!result) return;
+            connecting = false;
+        }
+        for (unsigned i = 0; i < 8; ++i) {
+            if (write_buffer.empty()) {
+                if (outgoing.empty()) break;
+                write_buffer = std::move(outgoing.front());
+                outgoing.pop_front();
+            }
+            int count = ::send(tcp, reinterpret_cast<const char *>(write_buffer.data() + write_offset),
+                               static_cast<int>(write_buffer.size() - write_offset), 0);
+            if (count == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK) break;
+            if (count <= 0) { disconnect(); return; }
+            write_offset += count;
+            if (write_offset < write_buffer.size()) break;
+            write_buffer.clear(); write_offset = 0;
+        }
+        for (unsigned i = 0; i < 64; ++i) {
+            int count = recv(tcp, reinterpret_cast<char *>(read_buffer.data()), static_cast<int>(read_buffer.size()), 0);
+            if (count == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK) return;
+            if (count <= 0) { disconnect(); return; }
+            if (!consume(static_cast<DWORD>(count))) return;
+        }
     }
     bool consume(DWORD count) {
         if (incoming.size() + count > max_frame + 65536) { disconnect(); return false; }
@@ -106,17 +166,20 @@ public:
     uint32_t height = 0, sequence = 0;
     bool live_peer = false, nr_peer = false, feed_peer = false;
     connection() { read_op.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr); write_op.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr); }
-    ~connection() { disconnect(); CloseHandle(read_op.hEvent); CloseHandle(write_op.hEvent); }
-    bool connected() const { return pipe != INVALID_HANDLE_VALUE; }
+    ~connection() { disconnect(); if (winsock) WSACleanup(); CloseHandle(read_op.hEvent); CloseHandle(write_op.hEvent); }
+    bool connected() const { return pipe != INVALID_HANDLE_VALUE || tcp != INVALID_SOCKET; }
     void disconnect() {
-        if (connected()) {
+        if (tcp != INVALID_SOCKET) { closesocket(tcp); tcp = INVALID_SOCKET; }
+        if (pipe != INVALID_HANDLE_VALUE) {
             CancelIoEx(pipe, nullptr);
             DWORD ignored;
             if (reading) GetOverlappedResult(pipe, &read_op, &ignored, TRUE);
             if (writing) GetOverlappedResult(pipe, &write_op, &ignored, TRUE);
             CloseHandle(pipe); pipe = INVALID_HANDLE_VALUE;
         }
-        reading = writing = live_peer = nr_peer = feed_peer = false; incoming.clear(); outgoing.clear(); commands.clear(); pixels.clear(); sequence = height = 0;
+        connecting = reading = writing = live_peer = nr_peer = feed_peer = false;
+        write_buffer.clear(); write_offset = 0;
+        incoming.clear(); outgoing.clear(); commands.clear(); pixels.clear(); sequence = height = 0;
     }
     void send(uint32_t action, int32_t x, int32_t y, int32_t value = 0) {
         if (!connected()) return;
@@ -139,6 +202,7 @@ public:
     }
     void poll() {
         if (!connected() && !connect()) return;
+        if (tcp != INVALID_SOCKET) { poll_tcp(); return; }
         DWORD count;
         if (writing) {
             if (!GetOverlappedResult(pipe, &write_op, &count, FALSE)) { if (GetLastError() != ERROR_IO_INCOMPLETE) disconnect(); }
@@ -557,6 +621,7 @@ void compact_draw(reshade::api::effect_runtime *runtime) {
 }
 extern "C" __declspec(dllexport) bool AddonInit(HMODULE addon, HMODULE reshade_module) {
     if (registered) return true;
+    lab_profile::addon_module = addon;
     if (!reshade::register_addon(addon, reshade_module)) return false;
     reshade::register_overlay("NeuralFrame", controls);
     reshade::register_event<reshade::addon_event::destroy_effect_runtime>(destroy);

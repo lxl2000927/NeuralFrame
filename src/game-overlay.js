@@ -1,6 +1,7 @@
 'use strict';
 const fs=require('./core/preview-fs').fs,path=require('node:path');
 const {readNative}=require('./overlays');
+const {pathKey}=require('./core/path-key');
 const journal = require('./core/file-journal');
 // Refuse unsupported routes BEFORE the game installer changes files. OptiScaler
 // and the x86 helper architecture are deliberately not advertised as supported.
@@ -10,14 +11,15 @@ function prepare({library,target,route}){
   const entry=library.resolve('builtin');
   if(!entry.ready)throw Error(`The overlay add-on is missing from this app: ${entry.file}. Antivirus software removes it; restore it and add an exclusion, or reinstall DLSS 5 Swapper.`);
   const dir=path.dirname(target.path);
-  const records=library.list().installations.filter(r=>r.directory.toLowerCase()===dir.toLowerCase());
+  const records=library.list().installations.filter(r=>pathKey(r.directory)===pathKey(dir));
   const previous = records.filter(record => record.overlayId === 'builtin' && record.sha256 !== entry.sha256);
   for (const record of previous) {
+    library.trackedLocator(record);
     if (fs.existsSync(record.file) && readNative(record.file).sha256 !== record.sha256)
       throw Error('Overlay was modified. Nothing was removed.');
   }
   const file=path.join(dir,`dlss5-lab-overlay-${entry.sha256.slice(0,16)}.addon64`);
-  if(fs.existsSync(file)&&(!records.some(r=>r.file.toLowerCase()===file.toLowerCase())||readNative(file).sha256!==entry.sha256))throw Error('An untracked or modified overlay already exists.');
+  if(fs.existsSync(file)&&(!records.some(r=>pathKey(r.file)===pathKey(file))||readNative(file).sha256!==entry.sha256))throw Error('An untracked or modified overlay already exists.');
   return {entry,file,previous,alreadyPresent:fs.existsSync(file)};
 }
 async function attach({library,target,gameDir,manifest,saveManifest,plan}){
@@ -26,10 +28,13 @@ async function attach({library,target,gameDir,manifest,saveManifest,plan}){
   let installed, next;
   await journal.transaction(gameDir, async () => {
     await journal.capture(gameDir, plan.file);
+    const locator = library.profileLocator('builtin', plan.file);
+    if (locator) await journal.capture(gameDir, locator);
     const retired = new Set();
     for (const record of plan.previous) {
+      library.trackedLocator(record);
       await journal.capture(gameDir, record.file);
-      retired.add(path.relative(gameDir, record.file).toLowerCase());
+      retired.add(pathKey(record.file));
       if (!fs.existsSync(record.file)) continue;
       if (readNative(record.file).sha256 !== record.sha256) throw Error('Overlay was modified. Nothing was removed.');
       fs.unlinkSync(record.file);
@@ -38,8 +43,8 @@ async function attach({library,target,gameDir,manifest,saveManifest,plan}){
     const alreadyPresent = fs.existsSync(plan.file);
     let register;
     installed = library.install('builtin', target.path, target.bitness, plan.entry.sha256, write => { register = write; });
-    const added = manifest.added.filter(file => !retired.has(file.toLowerCase()));
-    if (!alreadyPresent && !added.some(file => file.toLowerCase() === rel.toLowerCase())) added.push(rel);
+    const added = manifest.added.filter(file => !retired.has(pathKey(path.join(gameDir, file))));
+    if (!alreadyPresent && !added.some(file => pathKey(path.join(gameDir, file)) === pathKey(plan.file))) added.push(rel);
     next = { ...manifest, added, labOverlay: { sha256:installed.sha256, rel, recordId:installed.id, route:manifest.route, architecture:64 } };
     await saveManifest(gameDir, next);
     // These records live in the application profile. Commit them only after

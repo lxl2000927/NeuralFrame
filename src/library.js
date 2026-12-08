@@ -329,11 +329,9 @@ function autoRoots() {
 }
 
 // ---------- plain folders ----------
-// `onlyGames` is for roots nobody asked for by hand: a swept-up C:\XboxGames
-// also holds GameSave, and a SteamLibrary holds steamapps, neither of which is
-// a game. A folder the person added themselves is listed whole, because they
-// know what they put there.
-function folder(root, label = 'My folders', onlyGames = false) {
+// Discovery filters non-game children on both automatic and manual shelves.
+// Only a manually selected directory may itself be a regular game.
+function folder(root, label = 'My folders', onlyGames = false, includeRoot = !onlyGames) {
   let entries = [];
   try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { return []; }
   const standalone = standaloneGames.recognize(root, label);
@@ -351,11 +349,8 @@ function folder(root, label = 'My folders', onlyGames = false) {
   // a game folder someone added with the wrong button, and it should still
   // work rather than adding nothing.
   //
-  // Only ever for a folder the person chose. A swept-up root is a shelf by
-  // definition - `onlyGames` is what says so - and D:\SteamLibrary holds
-  // nothing but steamapps, which this filters out, so without this guard the
-  // library itself was added as a game called "SteamLibrary".
-  if (!onlyGames && !found.length && holdsGame(root))
+  // holdsGame excludes the Steam library, save, backup and tool subdirectories.
+  if (includeRoot && !found.length && holdsGame(root))
     return [{ launcher: label, id: null, name: path.basename(root), dir: root, poster: null }];
   return found;
 }
@@ -609,7 +604,7 @@ function discover(extraFolders = [], scanDrives = false, excludedRoots = [], fin
   // A user-picked scan root can still contain ReShade assets, backups and
   // unrelated folders. Keep only children that actually contain a runnable
   // game or emulator, just like automatically discovered library roots.
-  for (const dir of extraFolders) found.push(...folder(dir, 'My folders', true));
+  for (const dir of extraFolders) found.push(...folder(dir, 'My folders', true, true));
   return { games: dedupe(filterExcluded(found, excludedRoots)), roots };
 }
 

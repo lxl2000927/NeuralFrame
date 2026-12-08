@@ -27,6 +27,8 @@ export type SetupSummaryContext = {
   graphics?: GraphicsRouteSettings | null;
   /** Whether the selected route / EXE / API / proxy / OptiScaler build differs from the deployed setup */
   setupPending?: boolean;
+  /** Whether additional settings outside the three summary cells (e.g. resourcePreset, HDR, advanced tuning, Encore spatial/NR params) have unsaved edits */
+  hasOtherDrafts?: boolean;
 };
 
 export type SummaryItemState = "deployed" | "draft" | "uninstalled" | "na" | "unknown";
@@ -856,13 +858,14 @@ export function buildSetupSummary(params: {
   });
 
   const items: [SummaryItem, SummaryItem, SummaryItem] = [inputItem, neuralItem, mfgItem];
+  const savedStack = status?.configuredRuntimeStack || status?.neural?.configuredRuntimeStack || status?.defaultRuntimeStack;
   const stackChanged = Boolean(
     statusInspected &&
     summaryContext?.draft?.runtimeStack &&
-    (status?.configuredRuntimeStack || status?.neural?.configuredRuntimeStack) &&
-    summaryContext.draft.runtimeStack !== (status?.configuredRuntimeStack || status?.neural?.configuredRuntimeStack),
+    savedStack &&
+    summaryContext.draft.runtimeStack !== savedStack,
   );
-  const hasDraft = isSetupDraft || stackChanged || items.some(item => item.state === "draft");
+  const hasDraft = isSetupDraft || stackChanged || Boolean(summaryContext?.hasOtherDrafts) || items.some(item => item.state === "draft");
   const hasDeployed = routeDeployed || items.some(item => item.state === "deployed");
   const allUnknown = items.every(item => item.state === "unknown" || item.state === "na");
   const overallState = hasDraft ? "draft" : hasDeployed ? "deployed" : allUnknown ? "unknown" : "uninstalled";

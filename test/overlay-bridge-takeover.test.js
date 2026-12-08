@@ -44,6 +44,64 @@ const connect = (pipeName) => new Promise((resolve, reject) => {
 
 const settle = (ms = 120) => new Promise(resolve => setTimeout(resolve, ms));
 
+test('the desktop and development bridges load their own generated overlay entry', async t => {
+  class EntryWindow extends FakeWindow {
+    constructor() {
+      super();
+      this.events = new Map();
+      this.webContents.on = (event, callback) => this.events.set(event, callback);
+    }
+    async loadFile(file) { this.file = file; }
+  }
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'overlay-entry-'));
+  t.after(() => fs.rmSync(root,{recursive:true,force:true}));
+  for (const devUI of [false,true]) {
+    const live = await startBridge({BrowserWindow:EntryWindow,userData:root,devUI});
+    try {
+      const expected = path.resolve(__dirname,devUI ? '../dist/dev-ui' : '../src/ui-dist','overlay-panel.html');
+      assert.equal(live.window.file,expected);
+      const blocked = url => {
+        let denied = false;
+        live.window.events.get('will-navigate')({preventDefault:() => { denied = true; }},url);
+        return denied;
+      };
+      assert.equal(blocked(require('node:url').pathToFileURL(expected).href),!devUI);
+      assert.equal(blocked('http://127.0.0.1:5173/overlay-panel.html'),true);
+    } finally { live.close(); }
+  }
+});
+
+test('Proton authenticates before rendering or accepting input and retires only its own endpoint', async t => {
+  const live = await bridge(t, 5000, 'linux');
+  const {address, token} = tcpEndpoint(live);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(live.endpoint).mode & 0o777, 0o600);
+  const wrong = await connect(address);
+  wrong.write('x'.repeat(32));
+  await new Promise(resolve => wrong.once('close', resolve));
+  assert.equal(live.state().connected, false);
+  const first = await connect(address);
+  const frames = [];
+  first.on('data', data => frames.push(data));
+  first.write(token.slice(0, 7));
+  await settle();
+  assert.equal(live.state().connected, false);
+  assert.equal(frames.length, 0);
+  const hello = Buffer.alloc(20);
+  hello.writeUInt32LE(0x31494c44);
+  hello.writeInt32LE(require('../src/overlay-protocol').HELLO_VALUE, 16);
+  first.write(Buffer.concat([Buffer.from(token.slice(7)), hello]));
+  await settle();
+  assert.equal(live.state().connected, true);
+  assert.equal(Buffer.concat(frames).readUInt32LE(0), 0x31484c44);
+  const unfinished = await connect(address);
+  const closed = new Promise(resolve => unfinished.once('close', resolve));
+  first.destroy();
+  fs.writeFileSync(live.endpoint, 'tcp4 12345 ' + 'f'.repeat(32));
+  live.close();
+  await closed;
+  assert.equal(fs.readFileSync(live.endpoint, 'utf8'), 'tcp4 12345 ' + 'f'.repeat(32));
+});
+
 function publish(socket, effects) {
   const body = Buffer.from(JSON.stringify({epoch:1, effects, tools:[]}));
   const header = Buffer.alloc(8);
@@ -52,11 +110,23 @@ function publish(socket, effects) {
   socket.write(Buffer.concat([header, body]));
 }
 
-async function bridge(t, idleTakeoverMs = 5000) {
+async function bridge(t, idleTakeoverMs = 5000, platform = process.platform) {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'dlss5-swapper-bridge-'));
-  const live = await startBridge({ BrowserWindow: FakeWindow, userData, idleTakeoverMs });
+  const live = await startBridge({ BrowserWindow: FakeWindow, userData, idleTakeoverMs, platform });
   t.after(() => { live.close(); fs.rmSync(userData, { recursive: true, force: true }); });
   return live;
+}
+
+function tcpEndpoint(live) {
+  const [, port, token] = fs.readFileSync(live.endpoint, 'utf8').match(/^tcp4 ([1-9][0-9]{0,4}) ([a-f0-9]{32})$/);
+  return {address:{host:'127.0.0.1', port:Number(port)}, token};
+}
+async function connectLive(live) {
+  if (live.pipeName) return connect(live.pipeName);
+  const {address, token} = tcpEndpoint(live);
+  const socket = await connect(address);
+  socket.write(token);
+  return socket;
 }
 
 test('a game left holding the pipe does not lock every later game out', async (t) => {
@@ -65,7 +135,7 @@ test('a game left holding the pipe does not lock every later game out', async (t
   assert.equal(live.state().listening, true);
   assert.equal(live.state().connected, false);
 
-  const first = await connect(live.pipeName);
+  const first = await connectLive(live);
   const statuses = [];
   const sender = live.window.webContents;
   sender.send = (channel, status) => { if (channel === 'lab-overlay-status') statuses.push(status); };
@@ -77,7 +147,7 @@ test('a game left holding the pipe does not lock every later game out', async (t
 
   // A second game while the first is alive is refused, as designed: one game
   // at a time may drive the panel.
-  const second = await connect(live.pipeName);
+  const second = await connectLive(live);
   await settle();
   assert.equal(second.destroyed, true, 'the second connection is closed');
   assert.equal(live.state().connected, true, 'and the first keeps the panel');
@@ -86,7 +156,7 @@ test('a game left holding the pipe does not lock every later game out', async (t
   // was never closed. Nothing arrives from it for longer than the takeover
   // window, and the next game knocks.
   await settle(600);
-  const third = await connect(live.pipeName);
+  const third = await connectLive(live);
   await settle();
   assert.equal(third.destroyed, false, 'the next game is let in');
   assert.equal(live.state().connected, true);
@@ -115,9 +185,10 @@ test('the bridge reports what it is doing', async (t) => {
     { listening: live.state().listening, connected: live.state().connected, game: live.state().game },
     { listening: true, connected: false, game: false });
   assert.ok(fs.existsSync(live.endpoint), 'the endpoint the add-on reads is written');
-  assert.match(live.pipeName, /^\\\\\.\\pipe\\dlss5-swapper-bridge-/i);
+  if (process.platform === 'win32') assert.match(live.pipeName, /^\\\\\.\\pipe\\dlss5-swapper-bridge-/i);
+  else assert.ok(tcpEndpoint(live).address.port > 0);
 
-  const socket = await connect(live.pipeName);
+  const socket = await connectLive(live);
   await settle();
   assert.equal(live.state().connected, true);
   socket.destroy();
@@ -129,22 +200,25 @@ test('the bridge reports what it is doing', async (t) => {
   assert.equal(fs.existsSync(live.endpoint), false, 'the endpoint is removed on close');
 });
 
-test('an already deployed F8 client shares the NeuralFrame session and follows hotkey changes after migration', async t => {
+test('an already deployed F8 client shares the NeuralFrame session and follows hotkey changes after migration', {skip:process.platform !== 'win32'}, async t => {
   const base = fs.mkdtempSync(path.join(os.tmpdir(),'neuralframe-f8-upgrade-'));
   const userData = path.join(base,'NeuralFrame'), legacyProfile = path.join(base,'dlss5-swapper-enhanced');
   fs.mkdirSync(legacyProfile);
+  const legacySettings = path.join(legacyProfile,'overlay-preferences.json');
+  const prefs = require('../src/overlay-preferences');
+  fs.writeFileSync(legacySettings,JSON.stringify({...prefs.defaults(),hotkey:{key:118,mods:0}}));
   t.after(() => fs.rmSync(base, {recursive:true, force:true}));
   const live = await startBridge({BrowserWindow:FakeWindow, userData, legacyProfile});
   t.after(() => live.close());
   const oldEndpoint = path.join(legacyProfile,'overlay-bridge.endpoint');
   assert.equal(fs.readFileSync(oldEndpoint,'utf8'), fs.readFileSync(live.endpoint,'utf8'));
+  assert.deepEqual(JSON.parse(fs.readFileSync(legacySettings)).hotkey,{key:119,mods:0});
   const legacyPipe = live.pipeName.replace('NeuralFrame-overlay-', 'dlss5-swapper-enhanced-overlay-');
   const socket = await connect(legacyPipe);
   publish(socket, true); await settle();
   assert.equal(live.getStatus().effects,true);
   const other = await connect(live.pipeName); await settle();
   assert.equal(other.destroyed,true);
-  const prefs = require('../src/overlay-preferences');
   prefs.save(userData,{hotkey:{key:120,mods:1}});
   assert.deepEqual(prefs.read(legacyProfile).hotkey,{key:120,mods:1});
   socket.destroy(); live.close();

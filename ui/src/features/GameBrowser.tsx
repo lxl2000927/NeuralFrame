@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { Search, SlidersHorizontal, Star, X } from "lucide-react";
+import { LibrarySearch } from "../GlassControls";
+import { SlidersHorizontal, Star, X } from "lucide-react";
 import { Artwork, Empty, Select } from "../components";
 import { getBridge } from "../bridge";
 import { groupByLauncher, launcherLabel } from "../domain";
@@ -128,6 +129,10 @@ export function GameBrowser({
   useLayoutEffect(() => {
     if (expanded && listScroll.current) listScroll.current.scrollTop = 0;
   }, [expanded]);
+  useEffect(() => {
+    const row = asideRef.current?.querySelector<HTMLElement>(".game-row.selected");
+    row?.scrollIntoView({ block: "nearest" });
+  }, [selected]);
   const update = (key: keyof typeof all, value: string) =>
     setCriteria((prev) => ({ ...prev, [key]: value }));
   const activeCount = Object.values(criteria).filter((v) => v !== "all").length;
@@ -176,11 +181,12 @@ export function GameBrowser({
       if (game.favorite) favorites++;
       if (filters.hasDlssUpdate(game, bundledDlss)) upgradable++;
     }
+    if (criteria.api !== "all" && criteria.api !== "dx11-dx12") apis.add(criteria.api);
     return { apis, dx12, ready, dlss, favorites, upgradable, versions: filters.versions(games) };
-  }, [games, expanded, bundledDlss]);
+  }, [games, expanded, bundledDlss, criteria.api]);
   const chips: [keyof typeof all, string, string][] = counts ? [
-    ...(counts.favorites > 0 ? [["favorite", "only", t("已收藏 {0}", [counts.favorites])] as [keyof typeof all, string, string]] : []),
-    ...(counts.upgradable > 0 ? [["dlss", "upgradable", t("可升级 {0}", [counts.upgradable])] as [keyof typeof all, string, string]] : []),
+    ...(counts.favorites > 0 || criteria.favorite === "only" ? [["favorite", "only", t("已收藏 {0}", [counts.favorites])] as [keyof typeof all, string, string]] : []),
+    ...(counts.upgradable > 0 || criteria.dlss === "upgradable" ? [["dlss", "upgradable", t("可升级 {0}", [counts.upgradable])] as [keyof typeof all, string, string]] : []),
     ["api", "DirectX 12", `DirectX 12 · ${counts.dx12}`],
     ["dlss", "ready", t("可配置 {0}", [counts.ready])],
     ["dlss", "present", t("有 DLSS {0}", [counts.dlss])],
@@ -216,37 +222,16 @@ export function GameBrowser({
     <aside className="game-list" ref={asideRef}>
       <div className="game-list-scroll" ref={listScroll}>
         <div className="game-search-bar" ref={searchBarRef}>
-          <div className="game-search search-box">
-            <label className="search-field">
-              <Search size={16} aria-hidden="true" />
-              <input
-                ref={searchInput}
-                aria-label={t("搜索游戏")}
-                placeholder={t("搜索游戏…")}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape" && query && !e.nativeEvent.isComposing) {
-                    e.stopPropagation();
-                    setQuery("");
-                  }
-                }}
-              />
-            </label>
-            {query && (
-              <button
-                type="button"
-                className="search-clear"
-                aria-label={t("清除搜索")}
-                title={t("清除搜索")}
-                onClick={() => {
-                  setQuery("");
-                  searchInput.current?.focus();
-                }}
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
-            )}
+          <div className="game-search glass-search-tools">
+            <LibrarySearch input={searchInput} size="md" label={t("搜索游戏")} placeholder={t("搜索游戏…")} value={query} change={setQuery}
+              onKeyDown={event => {
+                if (event.key !== "ArrowDown" && event.key !== "Enter") return;
+                const first = asideRef.current?.querySelector<HTMLButtonElement>(".game-row");
+                if (!first) return;
+                event.preventDefault();
+                first.focus();
+                if (event.key === "Enter") first.click();
+              }}/>
             <button
               className="game-search-filter"
               aria-label={t("筛选游戏")}
@@ -277,7 +262,7 @@ export function GameBrowser({
               <button
                 type="button"
                 className="game-filter-clear"
-                onClick={() => setCriteria(all)}
+                onClick={() => { setQuery(""); setCriteria(all); }}
               >
                 {t("清除筛选")}
               </button>
@@ -308,8 +293,10 @@ export function GameBrowser({
                 ["present", t("有 DLSS")],
                 ["absent", t("无 DLSS")],
                 ["installed", t("已安装")],
-                ...(counts.upgradable > 0 ? [["upgradable", t("可升级")]] : []),
+                ...(counts.upgradable > 0 || criteria.dlss === "upgradable" ? [["upgradable", t("可升级")]] : []),
                 ...counts.versions.map((v) => ["version:" + v, "DLSS " + v]),
+                ...(criteria.dlss.startsWith("version:") && !counts.versions.includes(criteria.dlss.slice(8))
+                  ? [[criteria.dlss, "DLSS " + criteria.dlss.slice(8)]] : []),
               ]}
             />
             <span>{t("附加组件")}</span>
@@ -431,6 +418,13 @@ export function GameBrowser({
         {!visible.length && (
           <Empty>
             {t(games.length ? "没有匹配的游戏" : "添加游戏或扫描游戏目录")}
+            {games.length > 0 && !expanded && !activeChips.length && query && (
+              <div className="inline-actions">
+                <button type="button" onClick={() => { setQuery(""); setCriteria(all); }}>
+                  {t("清除筛选")}
+                </button>
+              </div>
+            )}
           </Empty>
         )}
       </div>

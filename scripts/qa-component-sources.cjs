@@ -59,8 +59,8 @@ const snapshot={root:'QA',warnings:[],definitions:DEFINITIONS,packages:[],
   await p.keyboard.press('Escape');
   assert.equal(await catalog.locator('[data-version-id*="pipo"]').count(),0);
   if(output)await p.screenshot({path:path.join(output,'upstream-catalog.png')});
-  await catalog.getByRole('group',{name:'组件分类'}).getByRole('button',{name:/^帧生成/}).click();
-  await catalog.getByRole('textbox',{name:'搜索组件'}).fill('AMD XeFG');
+  await catalog.getByRole('radiogroup',{name:'组件分类'}).getByRole('radio',{name:/^帧生成/}).click();
+  await catalog.getByRole('searchbox',{name:'搜索组件'}).fill('AMD XeFG');
   const versions=await catalog.locator('[data-version-id]').evaluateAll(rows=>rows.map(row=>row.dataset.versionId));
   assert.deepEqual(versions.sort(),['runtime:mfg-universal','runtime:xemfg-intel']);
   assert.equal((await p.evaluate(()=>window.qa.audit())).requests.length,0);

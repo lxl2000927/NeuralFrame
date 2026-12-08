@@ -177,7 +177,7 @@ function parseMfgStatus(log, proc, now) {
   return limited ? limitState() : state('waiting','插件在线，等待输出采样','已读到当前游戏的状态文件；尚无新鲜、成功的 DLSS-G 输出状态。',extra);
 }
 function moduleState(runtime, file) {
-  if(!/\.(dll|addon32|addon64|asi|exe)$/i.test(file))return state('resource','配置 / 资源','此类文件不作为进程模块加载。');
+  if(!/\.(dll|addon(?:32|64)?|asi|exe)$/i.test(file))return state('resource','配置 / 资源','此类文件不作为进程模块加载。');
   const modules=runtime.modules||[];
   if(modules.some(m=>key(m.path)===key(file)))return state('loaded','已加载','在当前游戏进程的模块表中找到同一路径。');
   if(modules.some(m=>m.name.toLowerCase()===path.basename(file).toLowerCase()))return state('other_path','从其他路径加载','当前进程使用了同名文件的另一份副本；展开运行时证据查看路径。');

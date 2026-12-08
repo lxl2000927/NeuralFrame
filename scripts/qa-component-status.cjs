@@ -48,7 +48,7 @@ const expectedFacts={
   await p.evaluate(value=>window.qa.setComponentStatusFixture(value),snapshot);
   await p.getByRole('navigation').getByRole('button',{name:'组件',exact:true}).click();
   const catalog=p.locator('.component-catalog');
-  await catalog.getByRole('textbox',{name:'搜索组件'}).fill('QA');
+  await catalog.getByRole('searchbox',{name:'搜索组件'}).fill('QA');
   await expect(catalog.locator('[data-version-id]')).toHaveCount(cases.length);
   await catalog.getByRole('button',{name:/^筛选/}).click();
   const filter=catalog.getByRole('combobox',{name:'应用条件筛选'});
@@ -99,7 +99,7 @@ const expectedFacts={
   await expect(p.locator('.installed-files-table')).toContainText('nvngx_dlssnr.dll');
   await expect(custom).toHaveCount(0);
   await nav.getByRole('button',{name:'组件',exact:true}).click();
-  await catalog.getByRole('textbox',{name:'搜索组件'}).fill('unknown-sm');
+  await catalog.getByRole('searchbox',{name:'搜索组件'}).fill('unknown-sm');
   const model=catalog.locator('[data-version-id="local:unknown-sm"] .component-status');
   await expect(model).toHaveText('需要 NVIDIA 显卡');
   await model.click();

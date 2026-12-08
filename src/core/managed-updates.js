@@ -41,11 +41,6 @@ function comparePackagesDesc(a, b, targets) {
   return String(b.at || '').localeCompare(String(a.at || ''));
 }
 
-function gameIsRunning(dir, exePath) {
-  const host = path.join(exePath ? path.dirname(exePath) : dir, 'host64', 'dlss5-feed-host64.exe');
-  return (exePath && guards.executableLocked(exePath)) || guards.executableLocked(host);
-}
-
 function recommendedSelectionForGame(library, dir, availablePackages, rows, saved = library.profile(dir).selected) {
   const selection = {};
   const targetFiles = new Set(rows.filter(row => row.present && row.selectionTarget)
@@ -137,12 +132,11 @@ class ManagedGameUpdates {
         rows.push({ dir, name, route, status: 'skipped', reason: '检测到反作弊组件，请在单游戏页单独确认。' });
         continue;
       }
-      if (gameIsRunning(dir, exePath)) {
-        rows.push({ dir, name, route, status: 'skipped', reason: '游戏正在运行，请先关闭游戏。' });
-        continue;
-      }
-
       try {
+        if (await guards.gameImagesInUse(dir, exePath)) {
+          rows.push({ dir, name, route, status: 'skipped', reason: '游戏正在运行，请先关闭游戏。' });
+          continue;
+        }
         const inventory = await reviews.inventory(dir);
         const previousSelection = library.profile(dir).selected;
         const selection = recommendedSelectionForGame(library, dir, packages, inventory.rows, previousSelection);
@@ -224,13 +218,13 @@ class ManagedGameUpdates {
       try {
         const installed = backends.readManifest(dir)?.game?.exe;
         const exePath = installed && journal.safePath(dir, installed);
-        const applyChecked = () => {
+        const applyChecked = async () => {
           const withdrawn = this.withdrawnPackages();
           if (Object.values(selection).some(id => withdrawn.has(id))) throw Error('所选版本已被上游撤回，请重新检查。');
           if (!isDeepStrictEqual(library.profile(dir).selected, previousSelection))
             throw Error('游戏的组件版本选择已变化，请重新检查。');
           compatibility.assertBatchUpdateAllowed(dir, exePath);
-          if (gameIsRunning(dir, exePath)) throw Error('游戏正在运行，请先关闭游戏。');
+          if (await guards.gameImagesInUse(dir, exePath)) throw Error('游戏正在运行，请先关闭游戏。');
           if (journal.hasPendingRecovery(dir)) throw Error('有中断的操作待恢复，请先在单游戏页处理。');
           return library.apply(dir, selection, { upgradeOnly: true, previousSelection });
         };

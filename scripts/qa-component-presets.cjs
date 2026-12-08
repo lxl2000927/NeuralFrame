@@ -31,7 +31,7 @@ async function verifyComponentPresets() {
     await nav.getByRole('button',{name:'组件',exact:true}).click();
     await expect(page.getByRole('note').filter({hasText:'v3.7.0'})).toContainText('本地版本已保留');
     await nav.getByRole('button',{name:'游戏',exact:true}).click();
-    const search = page.getByRole('textbox',{name:'搜索游戏'});
+    const search = page.getByRole('searchbox',{name:'搜索游戏'});
     await search.fill('幸福工厂');
     const row=page.locator('.game-row');
     await expect(row).toHaveCount(1);
@@ -43,8 +43,21 @@ async function verifyComponentPresets() {
     await notice.getByRole('button',{name:'选择其他版本'}).click();
     const select=page.getByRole('combobox',{name:'DLSS 超分辨率'});
     await expect(select).toBeFocused();
-    await select.click();
-    await page.getByRole('option',{name:/3\.8\.0/}).click();
+    await page.setViewportSize({width:960,height:640});
+    await page.getByRole('button',{name:'DLSS 超分辨率版本列表',exact:true}).click();
+    await select.fill('3.8');
+    for (const key of ['Enter','Escape']) {
+      await select.dispatchEvent('keydown',{key,isComposing:true});
+      await expect(select).toHaveValue('3.8');
+      await expect(select).toHaveAttribute('aria-expanded','true');
+    }
+    const versionOption = page.getByRole('listbox').getByRole('option',{name:/3\.8\.0/});
+    await expect(versionOption).toBeInViewport({ratio:1});
+    const bounds = await page.getByRole('listbox').boundingBox();
+    expect(bounds && bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= 961 && bounds.y + bounds.height <= 641,
+      'The version list fits within the small window').toBe(true);
+    await select.press('Enter');
+    await expect(select).toHaveValue(/3\.8\.0/);
     const presets=page.getByRole('dialog',{name:'本地配置预设'});
     await graphics.click();
     await openGamePresets(page);

@@ -100,6 +100,46 @@ const snapshot = {
     const catalog = p.locator(".component-catalog"),
       page = p.locator(".library-page"),
       drawer = p.locator(".component-drawer");
+    const categories = catalog.getByRole("radiogroup", {name:"组件分类"});
+    const compactCategories = catalog.getByRole("combobox", {name:"组件分类", exact:true});
+    await expect(catalog.locator(".component-list")).toHaveCSS("backdrop-filter", "none");
+    await p.setViewportSize({width:960, height:640});
+    const all = categories.getByRole("radio", {name:/^全部/});
+    const frameGen = categories.getByRole("radio", {name:/^帧生成/});
+    await expect(all).toBeChecked();
+    const stripWidth = await categories.evaluate(el => el.clientWidth);
+    const start = await all.boundingBox(), finish = await frameGen.boundingBox();
+    const thumb = categories.locator(".segment-thumb");
+    await p.mouse.move(finish.x + finish.width / 2, finish.y + finish.height / 2);
+    await p.mouse.down();
+    await expect(all).toBeChecked();
+    assert.ok(Math.abs((await thumb.boundingBox()).x - start.x) < 1, "Pressing another segment keeps the thumb at its starting point");
+    await p.mouse.up();
+    await expect(frameGen).toBeChecked();
+    await expect.poll(async () => Math.abs((await thumb.boundingBox()).x - finish.x)).toBeLessThan(1);
+    await frameGen.press("Home");
+    await expect(all).toBeFocused();
+    await expect.poll(async () => Math.abs((await thumb.boundingBox()).x - start.x)).toBeLessThan(1);
+    await p.mouse.move(start.x + start.width / 2, start.y + start.height / 2);
+    await p.mouse.down();
+    await p.mouse.move(finish.x + finish.width / 2, finish.y + finish.height / 2, {steps:8});
+    await expect(all).toBeChecked();
+    await p.mouse.up();
+    await expect(frameGen).toBeChecked();
+    assert.equal(await categories.evaluate(el => el.clientWidth), stripWidth, "Counts leave the slider track stable");
+    await p.setViewportSize({width:740, height:640});
+    await expect(compactCategories).toHaveAttribute("data-value", "fg");
+    await compactCategories.click();
+    await p.getByRole("option", {name:/运行库与加载/}).click();
+    await expect(catalog.locator('[data-component="reshade"]').first()).toBeVisible();
+    await p.setViewportSize({width:960, height:640});
+    await expect(categories.getByRole("radio", {name:/^运行库与加载/})).toBeChecked();
+    for (const radio of await categories.getByRole("radio").all()) {
+      assert.ok(await radio.evaluate(el => el.querySelector(".component-category-label").offsetWidth <= el.clientWidth),
+        "Each full category label and count fits inside its segment");
+    }
+    await categories.getByRole("radio", {name:/^全部/}).click();
+    await p.setViewportSize({width:1600, height:1000});
     const first = catalog.locator('[data-component="mfg-renodx"]'),
       toggle = first.locator(".component-history-toggle");
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
@@ -131,7 +171,35 @@ const snapshot = {
     await expect(history.nth(initialCount).locator(".component-history-name")).toBeFocused();
     // Searching must see versions that have never been rendered.
     await reshadeToggle.click();
-    const search = catalog.getByRole("textbox", { name: "搜索组件" });
+    const search = catalog.getByRole("searchbox", { name: "搜索组件" });
+    await search.fill("abcde");
+    await search.scrollIntoViewIfNeeded();
+    const field = catalog.locator(".library-search");
+    const box = await field.boundingBox();
+    for (const [x, caret] of [[box.x + 4, 0], [box.x + box.width - 3, 5]]) {
+      await search.evaluate(el => { el.setSelectionRange(2, 2); el.blur(); });
+      await p.mouse.click(x, box.y + box.height / 2);
+      await expect(search).toBeFocused();
+      assert.equal(await search.evaluate(el => el.selectionStart), caret, "Clicking the glass edge places the caret");
+      await expect(field).toHaveCSS("outline-style", "none");
+    }
+    await field.getByRole("button", {name:"清除搜索"}).click();
+    await expect(search).toBeFocused();
+    await expect(search).toHaveValue("");
+    await search.press("Tab");
+    await p.keyboard.press("Shift+Tab");
+    await expect(search).toBeFocused();
+    await expect(field).toHaveCSS("outline-style", "solid");
+    await expect(field).toHaveCSS("outline-offset", "-3px");
+    await search.fill("QA-history");
+    const firstHistory = reshade.locator("tr[data-history]").first();
+    await expect(firstHistory).toBeVisible();
+    const original = await firstHistory.elementHandle();
+    await search.press("End");
+    await search.press("-");
+    await expect(catalog.locator(".component-list")).toHaveAttribute("aria-busy", "false");
+    assert.ok(await original.evaluate(el => el.isConnected), "Refining the same matches keeps the existing history row");
+    await original.dispose();
     await search.fill("QA-history-114");
     await expect(history).toHaveCount(1);
     await expect(history).toContainText("QA-history-114");
@@ -244,15 +312,15 @@ const snapshot = {
       "Closing restores full list width",
     );
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
-    await catalog.getByRole("textbox", { name: "搜索组件" }).fill("1.9.0");
+    await catalog.getByRole("searchbox", { name: "搜索组件" }).fill("1.9.0");
     await expect(catalog.locator("[data-version-id]")).toHaveCount(1);
     await release.locator(".component-status").click();
     await drawer.getByRole("button", { name: "关闭详情" }).click();
     await expect(drawer).toHaveCount(0);
     await expect(
-      catalog.getByRole("textbox", { name: "搜索组件" }),
+      catalog.getByRole("searchbox", { name: "搜索组件" }),
     ).toHaveValue("1.9.0");
-    await catalog.getByRole("textbox", { name: "搜索组件" }).fill("");
+    await catalog.getByRole("searchbox", { name: "搜索组件" }).fill("");
     await page.evaluate((el) => (el.scrollTop = 180));
     const before = await page.evaluate((el) => el.scrollTop);
     const scrolledTrigger = first.locator(".component-status").first();

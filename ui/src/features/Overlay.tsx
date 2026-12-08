@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { getBridge } from "../bridge";
 import { useWindowReturn } from "../useWindowReturn";
+import { onWindowVisibility, windowHidden } from "../windowVisibility";
 import { Loading, Modal, Switch } from "../components";
 import { ActionMenu } from "./GraphicsActions";
 import { errorText, gameContainingDirectory } from "../domain";
@@ -35,17 +36,17 @@ import type {
 import "./Overlay.css";
 
 const THEMES = [
-  { id: "green", name: "翡翠绿", accent: "#8bc400" },
-  { id: "blue", name: "蔚蓝", accent: "#4aa8ee" },
-  { id: "purple", name: "紫晶", accent: "#b45dea" },
+  { id: "blue", name: "蔚蓝", accent: "#56b4f5" },
+  { id: "teal", name: "青碧", accent: "#4fd1c5" },
+  { id: "purple", name: "紫晶", accent: "#a78bfa" },
 ];
 
 function dotInk(hex: string) {
-  if (!/^#[0-9a-f]{6}$/i.test(hex)) return "#101912";
+  if (!/^#[0-9a-f]{6}$/i.test(hex)) return "#0f1318";
   const r = parseInt(hex.slice(1, 3), 16);
   const g = parseInt(hex.slice(3, 5), 16);
   const b = parseInt(hex.slice(5, 7), 16);
-  return 0.299 * r + 0.587 * g + 0.114 * b < 145 ? "#ffffff" : "#101912";
+  return 0.299 * r + 0.587 * g + 0.114 * b < 145 ? "#ffffff" : "#0f1318";
 }
 
 type Appearance = Pick<OverlayPrefs, "theme" | "custom">;
@@ -120,6 +121,7 @@ export function Overlay({
   monitor: MonitorControls;
 }) {
   const [prefs, setPrefs] = useState<OverlayPrefs | null>(null);
+  const [canRepairPrefs, setCanRepairPrefs] = useState(false);
   const [library, setLibrary] = useState<OverlayLibrary | null>(null);
   const [bridge, setBridge] = useState<OverlayBridgeState | null>(null);
   const [prefsError, setPrefsError] = useState(""),
@@ -130,7 +132,7 @@ export function Overlay({
     prefsRevision = useRef(0),
     libraryRevision = useRef(0);
   const [appearance, setAppearance] = useState<Appearance | null>(null);
-  const [windowVisible, setWindowVisible] = useState(!document.hidden);
+  const [windowVisible, setWindowVisible] = useState(!windowHidden());
   const [dialogError, setDialogError] = useState("");
   const [previewOpen, setPreviewOpen] = useState(false);
   const [hotkey, setHotkey] = useState<OverlayPrefs["hotkey"] | null>(null);
@@ -150,10 +152,14 @@ export function Overlay({
   const readPrefs = useCallback(async () => {
     const revision = ++prefsRevision.current;
     setPrefsError("");
+    setCanRepairPrefs(false);
     try {
       const settings = await getBridge().overlayPreferences();
       if (revision !== prefsRevision.current) return;
-      if (!settings.ok) throw Error(settings.error);
+      if (!settings.ok) {
+        setCanRepairPrefs(settings.code === "INVALID_OVERLAY_PREFS");
+        throw Error(settings.error);
+      }
       setPrefs(settings.value);
       setAppearance((current) =>
         current && sameAppearance(current, settings.value) ? null : current,
@@ -192,7 +198,7 @@ export function Overlay({
       timer: ReturnType<typeof setTimeout> | undefined;
     const poll = async () => {
       const request = ++revision;
-      if (document.hidden || disposed) return;
+      if (windowHidden() || disposed) return;
       try {
         const result = await getBridge().overlayBridge();
         if (disposed || request !== revision) return;
@@ -209,20 +215,21 @@ export function Overlay({
       }
     };
     const visibility = () => {
-      setWindowVisible(!document.hidden);
+      const shown = !windowHidden();
+      setWindowVisible(shown);
       clearTimeout(timer);
       ++revision;
-      if (!document.hidden) void poll();
+      if (shown) void poll();
     };
     refreshBridge.current = visibility;
-    document.addEventListener("visibilitychange", visibility);
+    const unsubscribeVisibility = onWindowVisibility(visibility);
     visibility();
     return () => {
       disposed = true;
       refreshBridge.current = () => {};
       ++revision;
       clearTimeout(timer);
-      document.removeEventListener("visibilitychange", visibility);
+      unsubscribeVisibility();
     };
   }, [active, refreshToken, returnRevision]);
   useEffect(() => {
@@ -246,6 +253,7 @@ export function Overlay({
         current && sameAppearance(current, result.value) ? null : current,
       );
       setPrefsError("");
+      setCanRepairPrefs(false);
       message(t("叠加层设置已保存。"), "ok");
       return true;
     } catch (e) {
@@ -286,12 +294,12 @@ export function Overlay({
     {
       id: "custom",
       name: "自定义",
-      accent: currentAppearance?.custom?.accent || "#ff7a00",
+      accent: currentAppearance?.custom?.accent || "#38bdf8",
     },
   ];
   const activeAccent =
     themes.find((item) => item.id === currentAppearance?.theme)?.accent ||
-    "#8bc400";
+    "#56b4f5";
   const builtin = library?.overlays.find((entry) => entry.builtin);
   const customEntries =
     library?.overlays.filter((entry) => !entry.builtin) || [];
@@ -314,7 +322,7 @@ export function Overlay({
       custom:
         custom ||
         (theme === "custom"
-          ? { name: t("我的主题"), accent: "#ff7a00" }
+          ? { name: t("我的主题"), accent: "#38bdf8" }
           : null),
     });
   };
@@ -443,6 +451,7 @@ export function Overlay({
             <p className="error" role="alert">
               {t(prefsError)}{" "}
               <button onClick={() => void readPrefs()}>{t("重试")}</button>
+              {canRepairPrefs && <button disabled={busy} onClick={() => void save({})}>{t("恢复默认设置")}</button>}
             </p>
           )}
         </div>
@@ -521,7 +530,7 @@ export function Overlay({
                       title={t("删除自定义主题")}
                       disabled={busy}
                       onClick={() =>
-                        stageAppearance({ theme: "green", custom: null })
+                        stageAppearance({ theme: "blue", custom: null })
                       }
                     >
                       <Trash2 size={14} />
@@ -680,8 +689,9 @@ export function Overlay({
               </button>
             </div>
             <details
+              key={`custom-${customEntries.length > 0 ? "some" : "none"}`}
               className="overlay-management-details"
-              open={customEntries.length > 0}
+              open={customEntries.length > 0 || undefined}
             >
               <summary>
                 <ChevronRight size={14} aria-hidden="true" />
@@ -746,8 +756,9 @@ export function Overlay({
               )}
             </details>
             <details
+              key={`installs-${library.installations.length > 0 ? "some" : "none"}`}
               className="overlay-management-details overlay-installations"
-              open={library.installations.length > 0}
+              open={library.installations.length > 0 || undefined}
             >
               <summary>
                 <ChevronRight size={14} aria-hidden="true" />
@@ -816,6 +827,7 @@ export function Overlay({
           title={t("外观预览")}
           className="overlay-preview-modal"
           dismissOnBackdrop
+          closeDisabled={busy}
           onClose={() => {
             if (!busy) setPreviewOpen(false);
           }}
@@ -880,15 +892,26 @@ export function Overlay({
               ))}
               {currentAppearance.theme === "custom" &&
                 currentAppearance.custom && (
-                  <label className="overlay-preview-color">
+                  <>
+                    <label className="overlay-preview-color">
+                      <input
+                        type="color"
+                        aria-label={t("强调色")}
+                        value={currentAppearance.custom.accent}
+                        disabled={busy}
+                        onChange={(e) => editCustom({ accent: e.target.value })}
+                      />
+                    </label>
                     <input
-                      type="color"
-                      aria-label={t("强调色")}
-                      value={currentAppearance.custom.accent}
+                      className="text-field overlay-preview-name"
+                      aria-label={t("主题名称")}
+                      placeholder={t("主题名称")}
+                      maxLength={32}
+                      value={currentAppearance.custom.name}
                       disabled={busy}
-                      onChange={(e) => editCustom({ accent: e.target.value })}
+                      onChange={(e) => editCustom({ name: e.target.value })}
                     />
-                  </label>
+                  </>
                 )}
             </div>
             <small className="overlay-preview-note">
@@ -912,6 +935,7 @@ export function Overlay({
       {hotkey && (
         <Modal
           title={t("更改面板快捷键")}
+          closeDisabled={busy}
           onClose={() => {
             if (!busy) setHotkey(null);
           }}
@@ -985,7 +1009,7 @@ export function Overlay({
           </button>
           <p className="muted">
             {t(
-              "支持字母、数字、F1–F24 和 Ctrl / Alt / Shift 组合；Home、Escape、Windows 键保留。",
+              "支持字母、数字及 Ctrl / Alt / Shift 组合。F7 用于性能监控，Home、Escape 和 Windows 键保留。",
             )}
           </p>
           {(keyError || dialogError) && (

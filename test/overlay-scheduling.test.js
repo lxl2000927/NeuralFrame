@@ -36,12 +36,17 @@ test('native NR tuner persistence',
       const assert = require('node:assert/strict');
       const {getIni} = require('../src/core/feeder-config');
       const file = path.join(dir,'ReShade.ini');
+      const feeder = path.join(dir,'dlss5-feed.cfg');
       for (const [scale,budget] of [['0.75','4'],['1','8'],['0.67','5']]) {
+        const tolerance = budget === '4' ? '' : 'hold_tolerance=0.20\n';
+        fs.writeFileSync(feeder, 'work_resolution=75\n' + tolerance);
         fs.writeFileSync(file,`[RenoDX.DLSS5]\nNRResolutionScale=${scale}\nNRMaxWorksets=${budget}\n`);
         run(['budget']);
         const text = fs.readFileSync(file,'utf8');
         assert.equal(getIni(text,'RenoDX.DLSS5','NRIntensity'),'1.25');
         assert.equal(getIni(text,'RenoDX.DLSS5','NRMaxWorksets'),budget);
+        const config = fs.readFileSync(feeder,'utf8');
+        assert.equal(config.match(/^hold_tolerance\s*=\s*([^\r\n]*)/m)?.[1], tolerance ? '0.20' : undefined);
       }
     });
   });

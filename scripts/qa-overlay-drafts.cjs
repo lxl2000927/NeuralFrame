@@ -38,7 +38,7 @@ async function verifyNativeSurface() {
 }
 (async()=>{
  const failures=[];
- for(const scenario of ['pristine refresh','invalid custom switch','invalid new custom switch','installation navigation and English tabs','preview jump, 1:1 layout and theme feedback']){
+ for(const scenario of ['repair damaged preferences','pristine refresh','invalid custom switch','invalid new custom switch','installation navigation and English tabs','preview jump, 1:1 layout and theme feedback']){
   const navigation=scenario==='installation navigation and English tabs';
   const previewUx=scenario==='preview jump, 1:1 layout and theme feedback';
   const { app, close } = await launchFixture(navigation ? {env:{NEURALFRAME_QA_PAUSE_LIBRARY:'1'}} : {});
@@ -47,6 +47,16 @@ async function verifyNativeSurface() {
    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].show());
    await page.evaluate(()=>window.qa.releaseOverlayList());
    const nav=page.getByRole('navigation');
+   if (scenario==='repair damaged preferences') {
+    await page.evaluate(()=>window.qa.damageOverlayPreferences());
+    await nav.getByRole('button',{name:'叠加层',exact:true}).click();
+    await expect(page.getByText('叠加层设置文件已损坏。')).toBeVisible();
+    await page.getByRole('button',{name:'恢复默认设置',exact:true}).click();
+    await expect(page.getByRole('button',{name:'蔚蓝',exact:true})).toBeEnabled();
+    await expect(page.getByRole('button',{name:'恢复默认设置',exact:true})).toHaveCount(0);
+    assert.deepEqual((await page.evaluate(()=>window.qa.audit())).overlaySaves,[{}]);
+    console.log('PASS:',scenario);continue;
+   }
    if(navigation){
     await page.evaluate(()=>{
      window.qa.setLibraryGames([
@@ -93,8 +103,8 @@ async function verifyNativeSurface() {
    await nav.getByRole('button',{name:'叠加层',exact:true}).click();
    const panel=page.locator('.overlay-page'),themes=panel.getByRole('group',{name:'主题配色'});
    const blue=themes.getByRole('button',{name:'蔚蓝',exact:true});
-   const green=themes.getByRole('button',{name:'翡翠绿',exact:true});
-   await green.waitFor();
+   const teal=themes.getByRole('button',{name:'青碧',exact:true});
+   await blue.waitFor();
    const revisit=async()=>{
     await nav.getByRole('button',{name:'设置',exact:true}).click();
     await nav.getByRole('button',{name:'叠加层',exact:true}).click();
@@ -212,7 +222,7 @@ async function verifyNativeSurface() {
     const unselectedOption=frame.locator('.ol-dropdown-menu:not([hidden]) .ol-dropdown-option[aria-selected="false"]').first();
     await unselectedOption.hover();
     await unselectedOption.focus();
-    await expect(unselectedOption).toHaveCSS('outline-color','rgb(74, 168, 238)');
+    await expect(unselectedOption).toHaveCSS('outline-color','rgb(86, 180, 245)');
     const blueHover=await unselectedOption.evaluate(el=>{
      const cs=getComputedStyle(el);
      return {outlineColor:cs.outlineColor,backgroundColor:cs.backgroundColor,color:cs.color};
@@ -222,16 +232,16 @@ async function verifyNativeSurface() {
      const cs=getComputedStyle(el);
      return {backgroundColor:cs.backgroundColor,color:cs.color};
     });
-    assert.equal(blueHover.outlineColor,'rgb(74, 168, 238)','Blue theme dropdown focus/hover outline must follow --ol-accent');
+    assert.equal(blueHover.outlineColor,'rgb(86, 180, 245)','Blue theme dropdown focus/hover outline must follow --ol-accent');
     assert.notEqual(blueHover.outlineColor,'rgb(139, 196, 0)','Dropdown outline must not fall back to hardcoded green');
     assert.notEqual(blueHover.backgroundColor,'rgb(65, 76, 50)','Dropdown hover background must not fall back to hardcoded olive');
-    assert.equal(blueSelected.color,'rgb(145, 209, 255)','Blue theme selected option text must follow --ol-bright');
+    assert.equal(blueSelected.color,'rgb(154, 212, 255)','Blue theme selected option text must follow --ol-bright');
     await page.keyboard.press('Escape');
     await expect(trigger).toBeFocused();
-    for (const [name,theme] of [['紫晶','purple'],['自定义','custom']]) {
+    for (const [name,theme] of [['青碧','teal'],['紫晶','purple'],['自定义','custom']]) {
      await modalThemes.getByRole('button',{name,exact:true}).click();
      await expect(frame.locator('#panel')).toHaveAttribute('data-overlay-theme',theme);
-     const accent=theme==='purple'?'#b45dea':await modal.getByLabel('强调色',{exact:true}).inputValue();
+     const accent=theme==='purple'?'#a78bfa':theme==='teal'?'#4fd1c5':await modal.getByLabel('强调色',{exact:true}).inputValue();
      const rgb='rgb('+[1,3,5].map(i=>parseInt(accent.slice(i,i+2),16)).join(', ')+')';
      await trigger.press('ArrowDown');
      await page.keyboard.press('End');
@@ -241,7 +251,7 @@ async function verifyNativeSurface() {
      await last.press('Escape');
      await expect(trigger).toBeFocused();
     }
-    await modalThemes.getByRole('button',{name:'蔚蓝',exact:true}).click();
+    await modalThemes.getByRole('button',{name:'青碧',exact:true}).click();
     assert.equal((await page.evaluate(()=>window.qa.audit())).overlaySaves?.length||0,0,'Previewing themes must not write appearance settings');
     await page.evaluate(()=>{document.documentElement.dataset.safeGraphics='true';});
     await expect(frame.locator('html')).toHaveAttribute('data-safe-graphics','true');
@@ -258,40 +268,40 @@ async function verifyNativeSurface() {
     await page.keyboard.press('Escape');
     await modal.getByRole('button',{name:'关闭预览',exact:true}).click();
     await expect(modal).toHaveCount(0);
-    assert.equal(await blue.getAttribute('aria-pressed'),'true','Closing preview modal must preserve unsaved appearance draft');
+    assert.equal(await teal.getAttribute('aria-pressed'),'true','Closing preview modal must preserve unsaved appearance draft');
     assert.equal(await panel.getByRole('button',{name:'应用外观',exact:true}).isEnabled(),true,'Closing preview modal must keep apply enabled for unsaved draft');
     const switchesAfter=await panel.evaluate(root=>Array.from(root.querySelectorAll('[role="switch"]')).map(el=>el.getAttribute('aria-checked')));
     assert.deepEqual(switchesAfter,switchesBefore,'Previewing must not alter F7 monitor switches');
     console.log('METRICS:',JSON.stringify({wide,narrow,blueHover,blueSelected,safeMotion,desktopSafeMotion}));
    }else if(scenario==='pristine refresh'){
-    for(const select of [async()=>green.click(),async()=>{await blue.click();await green.click();}]){
+    for(const select of [async()=>blue.click(),async()=>{await teal.click();await blue.click();}]){
      await select();
      await page.evaluate(()=>window.qa.setOverlayPreferences({theme:'purple'}));
      await revisit();
      await page.waitForFunction(()=>document.querySelector('.overlay-theme-options button[aria-pressed="true"]')?.textContent==='紫晶');
      assert.equal(await panel.getByRole('button',{name:'应用外观',exact:true}).isEnabled(),false,'A clean selection must not become an artificial draft');
      assert.equal((await page.evaluate(()=>window.qa.audit())).overlaySaves?.length||0,0,'Refreshing external preferences never writes them back');
-     await page.evaluate(()=>window.qa.setOverlayPreferences({theme:'green'}));await revisit();
-     await page.waitForFunction(()=>document.querySelector('.overlay-theme-options button[aria-pressed="true"]')?.textContent==='翡翠绿');
+     await page.evaluate(()=>window.qa.setOverlayPreferences({theme:'blue'}));await revisit();
+     await page.waitForFunction(()=>document.querySelector('.overlay-theme-options button[aria-pressed="true"]')?.textContent==='蔚蓝');
     }
-    await blue.click();
+    await teal.click();
     await page.evaluate(()=>window.qa.setOverlayPreferences({theme:'purple'}));await revisit();
-    assert.equal(await blue.getAttribute('aria-pressed'),'true','A real unsaved draft survives an external change');
-    await page.evaluate(()=>window.qa.setOverlayPreferences({theme:'blue'}));await revisit();
-    await page.waitForFunction(()=>document.querySelector('.overlay-theme-options button[aria-pressed="true"]')?.textContent==='蔚蓝');
+    assert.equal(await teal.getAttribute('aria-pressed'),'true','A real unsaved draft survives an external change');
+    await page.evaluate(()=>window.qa.setOverlayPreferences({theme:'teal'}));await revisit();
+    await page.waitForFunction(()=>document.querySelector('.overlay-theme-options button[aria-pressed="true"]')?.textContent==='青碧');
     await page.evaluate(()=>window.qa.setOverlayPreferences({theme:'purple'}));await revisit();
     await page.waitForFunction(()=>document.querySelector('.overlay-theme-options button[aria-pressed="true"]')?.textContent==='紫晶');
     assert.equal(await panel.getByRole('button',{name:'应用外观',exact:true}).isEnabled(),false,'A draft matching externally saved settings must release its snapshot');
    }else{
     const saved=scenario==='invalid custom switch'?{name:'Saved custom',accent:'#ab7733'}:null;
-    await page.evaluate(custom=>window.qa.setOverlayPreferences({theme:custom?'custom':'green',custom}),saved);await revisit();
+    await page.evaluate(custom=>window.qa.setOverlayPreferences({theme:custom?'custom':'blue',custom}),saved);await revisit();
     if(!saved)await themes.getByRole('button',{name:'自定义',exact:true}).click();
     const name=panel.getByRole('textbox',{name:'主题名称',exact:true});await name.fill(' ');
-    await blue.click();
+    await teal.click();
     await panel.getByRole('button',{name:'应用外观',exact:true}).click();
     await panel.getByText('当前外观已保存',{exact:true}).waitFor();
     const result=await page.evaluate(()=>window.qa.readOverlayPreferences());
-    assert.equal(result.theme,'blue');assert.deepEqual(result.custom,saved,'Leaving an invalid draft preserves the saved custom theme');
+    assert.equal(result.theme,'teal');assert.deepEqual(result.custom,saved,'Leaving an invalid draft preserves the saved custom theme');
    }
    console.log('PASS:',scenario);
   }catch(error){failures.push(scenario);console.error('FAIL:',scenario,error.message);}

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, CheckCircle2, FolderOpen, RefreshCw } from "lucide-react";
 import { getBridge } from "../bridge";
-import { Empty, Loading, Modal } from "../components";
+import { Checkbox, Empty, Loading, Modal } from "../components";
 import { errorText, gamePathKey, gameRouteLabels, size } from "../domain";
 import { t } from "../i18n";
 import type { Game, ManagedUpdateGame, ManagedUpdateProgress, MessageFn } from "../types";
@@ -23,6 +23,7 @@ export function ManagedUpdatesModal({
 }) {
   const [loading, setLoading] = useState(true);
   const [applying, setApplying] = useState(false);
+  const applyingRef = useRef(false);
   const [error, setError] = useState("");
   const [token, setToken] = useState<string | null>(null);
   const [rows, setRows] = useState<ManagedUpdateGame[]>([]);
@@ -66,9 +67,10 @@ export function ManagedUpdatesModal({
   }, [loadPreview]);
 
   useEffect(() => {
-    if (!applying) return;
-    return getBridge().onManagedUpdatesProgress?.((p) => setProgress(p));
-  }, [applying]);
+    return getBridge().onManagedUpdatesProgress?.((p) => {
+      if (applyingRef.current) setProgress(p);
+    });
+  }, []);
 
   const readyRows = useMemo(() => rows.filter((r) => r.status === "ready"), [rows]);
   const libraryReady = readyRows.filter(row => libraryGames.has(gamePathKey(row.dir)));
@@ -101,14 +103,16 @@ export function ManagedUpdatesModal({
   };
 
   const applySelected = async () => {
-    if (!token || !selectedCount || applying) return;
+    if (!token || !selectedCount || applyingRef.current) return;
+    applyingRef.current = true;
+    const activeToken = token;
     setToken(null);
     setApplying(true);
     setError("");
     setProgress(null);
     const targetDirs = readyRows.filter((r) => selected.has(r.dir)).map((r) => r.dir);
     try {
-      const res = await getBridge().applyManagedUpdates(token, targetDirs);
+      const res = await getBridge().applyManagedUpdates(activeToken, targetDirs);
       const outcome = res.games || [];
       setHasPreview(false);
       if (outcome.length) setResults(outcome);
@@ -127,6 +131,7 @@ export function ManagedUpdatesModal({
       setHasPreview(false);
       onCount(null);
     } finally {
+      applyingRef.current = false;
       setApplying(false);
       setProgress(null);
     }
@@ -136,8 +141,9 @@ export function ManagedUpdatesModal({
     <Modal
       title={t("升级已部署游戏")}
       className="batch-modal managed-updates-modal"
+      closeDisabled={applying}
       onClose={() => {
-        if (!applying) onClose();
+        if (!applyingRef.current) onClose();
       }}
       footer={
         <>
@@ -252,24 +258,23 @@ export function ManagedUpdatesModal({
                     <div className="managed-update-head">
                       <label className="managed-update-check">
                         {isReady && (
-                          <input
-                            type="checkbox"
+                          <Checkbox
                             checked={checked}
                             disabled={loading || applying}
-                            onChange={(e) => toggleDir(row.dir, e.target.checked)}
+                            onChange={(next) => toggleDir(row.dir, next)}
                           />
                         )}
                         <strong>{game?.name || row.name || row.dir}</strong>
                       </label>
                       <div className="managed-update-badges">
-                        {!game && <span className="managed-route-pill">{t("游戏库外")}</span>}
+                        {!game && <span className="managed-route-pill" data-tone="warn">{t("游戏库外")}</span>}
                         {routeName && <span className="managed-route-pill">{routeName}</span>}
                         {isReady ? (
                           <span className="file-action-badge" data-action="replace">
                             {t("{0} 个文件可更新", [row.files || 0])}
                           </span>
                         ) : row.status === "up-to-date" ? (
-                          <span className="file-action-badge" data-action="add">
+                          <span className="file-action-badge" data-action="keep">
                             {t("本地无可升级版本")}
                           </span>
                         ) : (

@@ -7,6 +7,7 @@ import {
   Copy,
 } from "lucide-react";
 import { getBridge } from "../bridge";
+import { RangeSlider } from "../liquid-glass/controls";
 import { Empty, Loading, Row, Select, Switch } from "../components";
 import { SlidingPill } from "../SlidingPill";
 import { errorText } from "../domain";
@@ -69,19 +70,22 @@ export function Settings({
     [rev, setRev] = useState(0),
     [error, setError] = useState("");
   const actionLock = useRef(false);
+  const preferenceWrite = useRef<Promise<void> | null>(null);
+  const preferenceRevision = useRef(0);
   const [saving, setSaving] = useState(false);
   const [resetOpen, setResetOpen] = useState(false);
   const refresh = () => setRev((v) => v + 1);
   useEffect(() => {
-    if (!active) return;
+    if (!active || preferenceWrite.current) return;
     let alive = true;
+    const revision = preferenceRevision.current;
     getBridge()
       .settings()
       .then((r) => {
-        if (alive) { setData(r); setError(""); }
+        if (alive && revision === preferenceRevision.current) { setData(r); setError(""); }
       })
       .catch((e) => {
-        if (alive) setError(errorText(e));
+        if (alive && revision === preferenceRevision.current) setError(errorText(e));
       });
     return () => {
       alive = false;
@@ -91,6 +95,7 @@ export function Settings({
     if (actionLock.current) return;
     actionLock.current = true; setSaving(true);
     try {
+      await preferenceWrite.current;
       await fn();
       refresh();
     } catch (e) {
@@ -106,8 +111,19 @@ export function Settings({
     save: () => Promise<unknown>,
   ) => {
     if (actionLock.current) return;
+    preferenceRevision.current++;
     setData((current) => (current ? { ...current, [key]: value } : current));
-    void action(save);
+    // Keep the focused switch interactive while settings are saved in order.
+    // Only the final write refreshes the form, including after a failed save.
+    const write = (preferenceWrite.current ?? Promise.resolve()).then(save)
+      .then(() => {}, e => { message(errorText(e), "error"); });
+    preferenceWrite.current = write;
+    void write.then(() => {
+      if (preferenceWrite.current === write) {
+        preferenceWrite.current = null;
+        refresh();
+      }
+    });
   };
   const renderPreferences = (id: Exclude<SettingsCategory, "updates" | "hardware">) => {
     if (!data) return error ? <button onClick={refresh}>{t("重试")}</button> : <Loading />;
@@ -143,8 +159,8 @@ export function Settings({
               />
             </Row>
             <Row label={t("界面字体大小")} hint={t("调整正文字号，范围为 12–18px。")}>
-              <div className="font-scale-control"><input aria-label={t("界面字体大小")} type="range" min={12} max={18} step={1} value={fontScale}
-                onChange={event=>onFontScale(Number(event.target.value))}/><output>{fontScale}px</output></div>
+              <div className="font-scale-control"><RangeSlider aria-label={t("界面字体大小")} min={12} max={18} step={1} value={fontScale}
+                onValueChange={onFontScale}/><output>{fontScale}px</output></div>
             </Row>
             <Row
               label={t("界面兼容模式")}
@@ -157,6 +173,7 @@ export function Settings({
                   toggle("safeGraphics", on, async () => {
                     const r = await getBridge().setSafeGraphics(on);
                     if (!r.ok) throw Error(t("设置保存失败"));
+                    document.documentElement.dataset.safeGraphics = String(r.effective ?? r.on);
                     message(t("界面兼容模式已保存，重启软件后生效。"), "ok");
                   });
                 }}
@@ -274,11 +291,12 @@ export function Settings({
                 {t("添加文件夹")}
               </button>
             </div>
-            <div className="settings-table">
-              {data.folders.length ? (
-                data.folders.map((dir) => (
+            {data.folders.length ? (
+              <div className="settings-table">
+                {data.folders.map((dir) => (
                   <Row label={dir} key={dir} copyLabel>
                     <button
+                      type="button"
                       className="icon-button danger"
                       aria-label={t("移除扫描目录 {0}", [dir])}
                       title={t("移除扫描目录")}
@@ -289,16 +307,16 @@ export function Settings({
                         });
                       }}
                     >
-                      <Trash2 size={17} />
+                      <Trash2 size={17} aria-hidden="true" />
                     </button>
                   </Row>
-                ))
-              ) : (
-                <Empty>
-                  {t("没有额外扫描目录。游戏平台的安装目录仍会被识别。")}
-                </Empty>
-              )}
-            </div>
+                ))}
+              </div>
+            ) : (
+              <Empty>
+                {t("没有额外扫描目录。游戏平台的安装目录仍会被识别。")}
+              </Empty>
+            )}
             {!!data.hidden?.length && (
               <>
                 <h3>{t("已隐藏的游戏")}</h3>
@@ -333,8 +351,7 @@ export function Settings({
             <div className="settings-table">
               <Row label={t("封面缓存")} hint={data.posterDir} copyHint>
                 <span>
-                  {data.posterCount || 0}
-                  {t("张自定义封面")}
+                  {t("{0} 张自定义封面", [data.posterCount || 0])}
                 </span>
                 <button
                   onClick={() => {
@@ -410,14 +427,14 @@ export function Settings({
             </div>
             {resetOpen && <StorageReset onClose={() => setResetOpen(false)} onGamesChanged={onLibraryChange}
               onReset={async () => { await onSettingsReset(); refresh(); }} />}
-            <p className="path muted">
+            <p className="path muted settings-state-path">
               {t("配置文件：")}
               {data.stateFile}
               <button
-                className="icon-button"
+                type="button"
+                className="icon-button settings-copy-path"
                 aria-label={t("复制配置文件路径")}
                 title={t("复制路径")}
-                style={{ marginLeft: 8, minHeight: 24, padding: 4 }}
                 onClick={() => {
                   void getBridge()
                     .copyText(data.stateFile)
@@ -425,7 +442,7 @@ export function Settings({
                     .catch((e) => message(errorText(e), "error"));
                 }}
               >
-                <Copy size={14} />
+                <Copy size={14} aria-hidden="true" />
               </button>
             </p>
           </>
@@ -452,7 +469,7 @@ export function Settings({
           buttons[next].focus();
           buttons[next].click();
         }}>
-        <SlidingPill activeSelector='[role="tab"][aria-selected="true"]' activeKey={category} />
+        <SlidingPill activeSelector='[role="tab"][aria-selected="true"]' activeKey={category} dragAxis="grid" />
         {categories.map(({id, label, icon:Icon}) => (
           <button key={id} type="button" id={"settings-tab-" + id} role="tab"
             aria-controls={"settings-" + id} aria-selected={category === id}

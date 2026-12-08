@@ -12,16 +12,19 @@
 }
 .ol-preview-toolbar button {
   margin:0; padding:4px 10px; min-height:26px; border:1px solid transparent; border-radius:6px;
-  background:transparent; color:#9eb0c6; font:11px/1.3 'Segoe UI','Microsoft YaHei',sans-serif;
+  background:transparent; color:#9eb0c6; font:0.7857rem/1.3 "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   cursor:pointer; white-space:nowrap;
   transition:background-color 130ms cubic-bezier(.16,1,.3,1), border-color 130ms cubic-bezier(.16,1,.3,1), color 130ms cubic-bezier(.16,1,.3,1);
 }
 .ol-preview-toolbar button:hover { background:rgb(255 255 255 / 7%); color:#eef5ff; }
 .ol-preview-toolbar button[aria-pressed=true] {
-  border-color:color-mix(in srgb,var(--ol-accent) 68%,rgb(255 255 255 / 18%));
-  color:var(--ol-bright);
-  background:color-mix(in srgb,var(--ol-accent) 18%,rgb(255 255 255 / 6%));
+  border-color:color-mix(in srgb, var(--ol-accent, #56b4f5) 68%, rgb(255 255 255 / 18%));
+  color:var(--ol-bright, #9ad4ff);
+  background:color-mix(in srgb, var(--ol-accent, #56b4f5) 18%, rgb(255 255 255 / 6%));
 }
-.ol-preview-toolbar button:focus-visible { outline:2px solid var(--ol-accent); outline-offset:1px; }
+.ol-preview-toolbar button:focus-visible { outline:2px solid var(--ol-accent, #56b4f5); outline-offset:1px; }
+:root[data-safe-graphics="true"] .ol-preview-views,
+:root[data-safe-graphics="true"] .ol-preview-backends { background:#10151d; }
 :root[data-safe-graphics="true"] .ol-preview-toolbar button { transition:none; }
+@media (prefers-reduced-transparency: reduce) { .ol-preview-views, .ol-preview-backends { background:#10151d; } }
 @media (prefers-reduced-motion: reduce) { .ol-preview-toolbar button { transition:none; } }

@@ -1,4 +1,4 @@
-import { Select } from "../components";
+import { Checkbox, Select } from "../components";
 import { t } from "../i18n";
 import { modelArchitectureLimit, neuralModeForModel, recommendedNeuralModelId } from "../domain";
 import type { ReactNode } from "react";
@@ -11,6 +11,7 @@ export const defaultEncore: EncoreSettings = {mfgMode:"off",neuralMode:"off",neu
   upscaling:"off",motion:"game",nrResolution:"custom",nrScale:75,nrPasses:1};
 const spatialEngines = [['mwsr','MWSR'],['nis','NVIDIA Image Scaling (NIS)'],['fsr1','AMD FSR 1']];
 const isSpatial = (engine:string) => spatial.engines.includes(engine);
+const validNrScale = (scale:number) => Number.isInteger(scale) && scale >= 33 && scale <= 100;
 
 function encoreModels(neural:Status["neural"]) {
   const models = [...(neural?.availableModels || [])];
@@ -31,7 +32,7 @@ export function encoreSettingsIssue(value:EncoreSettings,status:Status,hasNative
   const spatialError = spatial.settingsIssue(value,!!engine?.capabilities?.spatialUpscaling,baseline,switchingEngine);
   if (spatialError) return spatialError;
   const scaleChanged = value.dlssRenderScale !== baseline?.dlssRenderScale || value.dlssCustomScale !== baseline?.dlssCustomScale;
-  if ((scaleChanged || switchingEngine) && value.dlssRenderScale === 'custom' && (!Number.isInteger(value.dlssCustomScale) ||
+  if (hasNativeDlss !== false && (scaleChanged || switchingEngine) && value.dlssRenderScale === 'custom' && (!Number.isInteger(value.dlssCustomScale) ||
       Number(value.dlssCustomScale) < (engine?.capabilities?.dlssCustomScaleMin || 50) || Number(value.dlssCustomScale) > 100))
     return "DLSS 自定义比例超出所选引擎支持范围。";
   for (const key of ['nrPass1Placement','nrPass2Placement','nrPass3Placement','nrPass4Placement'] as const) {
@@ -44,20 +45,23 @@ export function encoreSettingsIssue(value:EncoreSettings,status:Status,hasNative
     if (!['legacy','latest_compatible'].includes(value.neuralMode) || !Number.isInteger(value.nrPasses) || value.nrPasses < 1 || value.nrPasses > 4 ||
         !['render','output','quality','balanced','performance','ultra-performance','custom'].includes(value.nrResolution))
       return "Encore 参数包含尚未适配的值，请重新选择。";
-    if (!Number.isInteger(value.nrScale) || value.nrScale < 33 || value.nrScale > 100)
+    if (!validNrScale(value.nrScale))
       return "NR 分辨率比例必须是 33–100 之间的整数。";
   }
   if (runtimes.selected(value).includes('nr')) {
-    const model = encoreModels(status.neural).find(item=>item.id===value.neuralModelId);
+    const available = encoreModels(status.neural);
+    const model = available.find(item=>item.id===value.neuralModelId);
+    if (available.length > 0 && !model) return "此模型版本尚未适配 Encore，请重新选择。";
     if (model?.version && !/^310\.(?:8\.0|9\.16)(?:\.0)?$/.test(model.version)) return "此模型版本尚未适配 Encore，请重新选择。";
     if (model && modelArchitectureLimit(model,status.hardware?.gpu?.architecture?.sm)) return "此模型与本机显卡架构不匹配，请重新选择。";
   }
   return null;
 }
 
-export function EncorePanel({value,baseline,pin,status,hasNativeDlss,issue,onChange,onApply,engine,engineControl}: {
-  value:EncoreSettings;status:Status;hasNativeDlss?:boolean;issue?:string | null;onChange:(value:EncoreSettings)=>void;onApply:()=>void;
-  baseline:Pick<EncoreSettings,"mfgMode"|"neuralModelId">;pin?:{name:string;willReplace:boolean;onOpen:()=>void};
+export function EncorePanel({value,baseline,pin,status,hasNativeDlss,issue,changed,onChange,onApply,engine,engineControl}: {
+  value:EncoreSettings;status:Status;hasNativeDlss?:boolean;issue?:string | null;changed?:boolean;onChange:(value:EncoreSettings)=>void;onApply:()=>void;
+  baseline:Pick<EncoreSettings,"mfgMode"|"neuralModelId"|"nrScale">;
+  pin?:{name:string;pinned?:boolean;pending?:string;willReplace:boolean;onOpen:()=>void;onClearPending?:()=>void};
   engine?:EngineInfo;engineControl?:ReactNode;
 }) {
   const selected = runtimes.selected(value);
@@ -93,8 +97,8 @@ export function EncorePanel({value,baseline,pin,status,hasNativeDlss,issue,onCha
     <details className="module-compat">
       <summary><strong>{t("Encore 配套运行库")}</strong> · {selected.length ? selected.map(kind=>({fg:"DLSS-G",sr:"DLSS SR",nr:"DLSS NR"}[kind])).join(" / ") : t("仅安装补丁")}</summary>
       <div className="module-fields">
-        {runtimes.kinds.map(kind=><label key={kind}><input type="checkbox" checked={selected.includes(kind)}
-          onChange={e=>selectFiles(runtimes.kinds.filter(item=>item===kind ? e.target.checked : selected.includes(item)))}/>
+        {runtimes.kinds.map(kind=><label key={kind}><Checkbox checked={selected.includes(kind)}
+          onChange={checked=>selectFiles(runtimes.kinds.filter(item=>item===kind ? checked : selected.includes(item)))}/>
           {t({fg:"补帧 · DLSS-G 与 Streamline",sr:"超分辨率 · DLSS SR",nr:"神经渲染 · DLSS NR"}[kind])}</label>)}
         <button type="button" disabled={!selected.length} onClick={()=>selectFiles([])}>{t("仅安装补丁")}</button>
       </div>
@@ -146,7 +150,7 @@ export function EncorePanel({value,baseline,pin,status,hasNativeDlss,issue,onCha
             </div>
             {value.dlssRenderScale === 'custom' && <label className="module-field"><span>{t("DLSS 自定义比例（{0}–100%）",[engine?.capabilities?.dlssCustomScaleMin || 50])}</span>
               <input className="text-field" aria-label={t("DLSS 自定义比例")} type="number" min={engine?.capabilities?.dlssCustomScaleMin || 50} max={100} step={1}
-                value={value.dlssCustomScale ?? 67} onChange={e=>change({dlssCustomScale:Number(e.target.value)})}/></label>}
+                value={Number.isNaN(value.dlssCustomScale) ? '' : value.dlssCustomScale ?? 67} onChange={e=>change({dlssCustomScale:e.target.valueAsNumber})}/></label>}
           </>}
           <div className="module-field"><span>{t("神经渲染")}</span>
             <Select label={t("Encore 神经渲染")} value={value.neuralMode === "legacy" ? "latest_compatible" : value.neuralMode}
@@ -163,16 +167,24 @@ export function EncorePanel({value,baseline,pin,status,hasNativeDlss,issue,onCha
           </>}
           {pin && <div className="component-sync-note" role="status">
             <span>{t("当前指定的组件模型 · {0}",[pin.name])}</span>
+            {pin.pending && <span>{t("待应用的组件模型 · {0}。在「组件与版本」中确认后生效。",[pin.pending])}</span>}
             {pin.willReplace && <span>{t("应用后将清除此游戏原先指定的神经渲染组件版本。")}</span>}
-            <div className="inline-actions"><button type="button" onClick={pin.onOpen}>{t("查看固定版本")}</button></div>
+            <div className="inline-actions">
+              {pin.pending && pin.onClearPending && <button type="button" onClick={pin.onClearPending}>{t("撤销待应用的模型变更")}</button>}
+              <button type="button" onClick={pin.onOpen}>{t(pin.pinned ? "查看固定版本" : "前往组件与版本")}</button>
+            </div>
           </div>}
           {value.neuralMode !== 'off' && <>
             <div className="module-field"><span>{t("NR 工作分辨率")}</span>
-              <Select label={t("NR 工作分辨率")} value={value.nrResolution} onChange={nrResolution=>change({nrResolution})} options={[
+              <Select label={t("NR 工作分辨率")} value={value.nrResolution} onChange={nrResolution=>change({
+                nrResolution,
+                ...(nrResolution !== "custom" && !validNrScale(value.nrScale) &&
+                  {nrScale:validNrScale(baseline.nrScale) ? baseline.nrScale : defaultEncore.nrScale}),
+              })} options={[
                 ["render",t("跟随渲染分辨率")],["output",t("输出分辨率")],["quality",t("质量")],["balanced",t("平衡")],
                 ["performance",t("性能")],["ultra-performance",t("超高性能")],["custom",t("自定义")]]}/></div>
             {value.nrResolution === "custom" && <label className="module-field"><span>{t("NR 分辨率比例（33–100%）")}</span>
-              <input className="text-field" type="number" min={33} max={100} step={1} value={value.nrScale} onChange={e=>change({nrScale:Number(e.target.value)})}/></label>}
+              <input className="text-field" type="number" min={33} max={100} step={1} value={Number.isNaN(value.nrScale) ? '' : value.nrScale} onChange={e=>change({nrScale:e.target.valueAsNumber})}/></label>}
             <div className="module-field"><span>{t("NR 处理次数")}</span>
               <Select label={t("NR 处理次数")} value={String(value.nrPasses)} options={[1,2,3,4].map(n=>[String(n),String(n)])}
                 onChange={v=>change({nrPasses:Number(v)})}/></div>
@@ -191,7 +203,7 @@ export function EncorePanel({value,baseline,pin,status,hasNativeDlss,issue,onCha
           </>}
           <p className="footnote">{t("保留游戏内设置的处理顺序、曝光、风格、菜单和其他参数。模型仍需通过指纹与显卡架构检查。")}</p>
         </div>
-        <div className="module-actions"><button className="module-command" disabled={!!issue} onClick={onApply}>{t("预览并应用 Encore 配置")}</button></div>
+        <div className="module-actions"><button className="module-command" disabled={!!issue || changed === false} title={issue ? t(issue) : changed === false ? t("当前没有待应用的更改") : undefined} onClick={onApply}>{t("预览并应用 Encore 配置")}</button></div>
       </section>
     </div>
   </div>;

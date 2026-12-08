@@ -22,7 +22,7 @@ function load(t, { version = '2.2.1', fetchImpl, channel = 'upstream', releaseRe
     electron: {
       net: { fetch: async (...args) => { calls.count++; return fetchImpl(...args); } },
       app: { setAppUserModelId() {}, whenReady: () => ({ then() {} }), on() {}, getPath: () => root, getVersion: () => electronVersion,
-        relaunch: options => { calls.relaunch = options.execPath; }, exit() {} },
+        relaunch: options => { calls.relaunch = options.execPath; }, quit() {} },
       BrowserWindow: { fromWebContents: () => null },
       Menu: { buildFromTemplate: () => ({ popup() {} }) },
       ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
@@ -40,7 +40,7 @@ function load(t, { version = '2.2.1', fetchImpl, channel = 'upstream', releaseRe
       : windows ? {env:windows === 'portable' ? {PORTABLE_EXECUTABLE_DIR:root} : {}, platform:'win32', arch:'x64'}
       : {env:process.env, platform:process.platform}),
     Buffer, console, setTimeout, clearTimeout,
-    AbortSignal,
+    AbortSignal, AbortController,
     fetch: async (...args) => { calls.count++; return fetchImpl(...args); }
   });
   vm.runInContext(fs.readFileSync(main, 'utf8'), context, { filename: main });
@@ -98,6 +98,26 @@ test('an offline AppImage can roll back locally and cannot process a competing s
   assert.equal(fs.readFileSync(current, 'utf8'), 'old');
   assert.equal(fs.readFileSync(current + '.rejected', 'utf8'), 'new');
   assert.equal(calls.count, 1);
+});
+
+test('cancelling an AppImage through IPC lets the same update download again', async t => {
+  const name = 'test-arm64.AppImage', bytes = Buffer.from('new'), prefix = 'https://github.com/acme/app/releases/download/v4/';
+  const sha = require('node:crypto').createHash('sha512').update(bytes).digest('base64');
+  const assets = [name,'latest-linux-arm64.yml'].map(filename => ({name:filename,size:bytes.length,browser_download_url:prefix+filename}));
+  let attempts = 0;
+  const {root,handlers} = load(t,{appImage:true, channel:'independent', releaseRepository:'acme/app', fetchImpl:async url => {
+    if (url.includes('api.github.com')) return Response.json({tag_name:'v4.0.0', assets});
+    if (url.endsWith('.yml')) return new Response(`files:\n  - url: ${name}\n    sha512: ${sha}\n    size: ${bytes.length}`);
+    if (++attempts === 1) return new Response(new ReadableStream({start(stream){stream.enqueue(bytes.subarray(0,1));}}));
+    return new Response(bytes);
+  }});
+  fs.writeFileSync(path.join(root,'current.AppImage'),'old');
+  assert.equal((await handlers.get('update-check')()).canInstall,true);
+  const sender = {isDestroyed:() => false,send() {if (attempts === 1) handlers.get('update-cancel-download')();}};
+  const first = await handlers.get('update-download')({sender});
+  assert.equal(first.ok,false);
+  assert.match(first.message,/已取消下载/);
+  assert.equal((await handlers.get('update-download')({sender})).staged,true);
 });
 
 test('AppImage IPC refreshes invalid staging and keeps one candidate across concurrent download, check and install requests', async t => {

@@ -14,7 +14,7 @@ export default defineConfig({
     configureServer(server) {
       server.middlewares.use((req, _res, next) => {
         const entry = req.url?.split("?")[0];
-        if (entry !== "/assets/main.js" && entry !== "/overlay-preview.html") return next();
+        if (!["/assets/main.js", "/assets/overlaySurface.js", "/overlay-preview.html"].includes(entry)) return next();
         const bundle = server.environments.client.bundledDev;
         if (!bundle?.hasBuildOutput || !bundle.devEngine?.ensureLatestBuildOutput) return next();
         // Electron loads its main HTML from file:// for local artwork. On a
@@ -32,12 +32,11 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: fileURLToPath(new URL("./ui/index.html", import.meta.url)),
-        overlaySurface: fileURLToPath(new URL("./src/renderer/overlay-surface.js", import.meta.url)),
+        overlaySurface: fileURLToPath(new URL("./ui/overlay-panel.html", import.meta.url)),
         overlayPreview: fileURLToPath(
           new URL("./ui/overlay-preview.html", import.meta.url),
         ),
       },
-      output: { entryFileNames: chunk => chunk.name === "overlaySurface" ? "overlay-surface.js" : "assets/[name]-[hash].js" },
     },
   },
 });

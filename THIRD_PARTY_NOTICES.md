@@ -236,3 +236,31 @@ SOFTWARE.
 The Chinese and English names and store identifiers in `src/core/game-search-names.json`
 come from the [RTX-FG-Manager game-name catalog](https://github.com/pandaligx/RTX-FG-Manager/blob/73820308b2fdc613355a8e8706e6fba631eb3c3f/docs/game-names.md),
 revision 202611300326, based on [Wikidata CC0 data](https://www.wikidata.org/wiki/Wikidata:Data_access).
+
+## Liquid Glass UI
+
+NeuralFrame includes the WebGL2 renderer, DOM snapshot painter, and the switch's control shader, optics, spring motion and gestures from Liquid Glass UI. The desktop integration starts rendering on interaction and releases control views when idle or hidden. [Upstream source](https://github.com/bilalgursen/liquid-glass/tree/6dedc5d0e7f54b04740bf250d82dab23f9f0a72e)
+
+The upstream Liquid Glass UI renderer also incorporates MIT-licensed optics and motion references from [0kzh/glisse](https://github.com/0kzh/glisse), [Glass-HQ/liquid-glass](https://github.com/Glass-HQ/liquid-glass) (0.0.2), and [iyinchao/liquid-glass-studio](https://github.com/iyinchao/liquid-glass-studio).
+
+MIT License
+
+Copyright (c) 2026 Bilal Abdullah Gürşen
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

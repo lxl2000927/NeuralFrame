@@ -238,6 +238,7 @@ async function checkModelOverrides(page) {
    });
    await p.evaluate(value=>window.qa.setGraphicsCatalog(value),{
     profiles:catalog.HARDWARE_PROFILES,stacks:catalog.RUNTIME_STACKS,gpu,
+    ...(scenario==='savedStandaloneTuning' && {neuralMode:'latest_compatible'}),
     ...(scenario==='shared runtime selection' ? {
       neuralMode:'latest_compatible',mfgMode:'x3',dlssg:{exists:true,valid:true,version:'310.9.1.0'},
       configuredRuntimeStack:'baseline-310.9.1',configuredRuntimeStacks:{neural:'oct2026-310.9.16',mfg:'baseline-310.9.1'}
@@ -259,7 +260,11 @@ async function checkModelOverrides(page) {
     await expect(monitor.getByText(/用 Proton 启动一次/)).toBeVisible();
     await monitor.getByRole('combobox',{name:'目标游戏'}).click();
     await p.getByRole('option',{name:'Unconfigured game',exact:true}).click();
-    await expect(monitor.getByText(/不支持 Proton 下的 Vulkan/)).toBeVisible();
+    await expect(monitor.getByText('仅预览',{exact:true})).toBeVisible();
+    await monitor.getByRole('radio',{name:'详细'}).check();
+    await monitor.getByRole('radio',{name:'左下'}).check();
+    await expect(monitor.getByRole('radio',{name:'详细'})).toBeChecked();
+    await expect(monitor.getByRole('radio',{name:'左下'})).toBeChecked();
     await expect(monitor.getByRole('button',{name:/预览安装|预览监控设置/})).toHaveCount(0);
     console.log('PASS:',scenario);continue;
    }
@@ -285,10 +290,11 @@ async function checkModelOverrides(page) {
     const corners=monitor.getByRole('group',{name:'浮窗位置'});
     await modes.getByRole('radio',{name:'详细'}).check();
     await corners.getByRole('radio',{name:'左下'}).check();
-    await expect(corners.locator('.monitor-anchor').filter({hasText:'左下'})).toContainText('1% Low');
+    await expect(corners.getByRole('radio',{name:'左下'})).toBeChecked();
+    await expect(corners).not.toHaveAttribute('data-hidden','true');
     await modes.getByRole('radio',{name:'隐藏'}).check();
-    await expect(corners.getByText('浮窗已隐藏')).toBeVisible();
-    await expect(corners.locator('.monitor-anchor small')).toHaveCount(0);
+    await expect(corners).toHaveAttribute('data-hidden','true');
+    await expect(corners.getByText(/浮窗已隐藏/)).toBeVisible();
     await expect(monitor.getByRole('button',{name:/预览安装|预览监控设置/})).toHaveCount(0);
     assert.equal((await p.evaluate(()=>window.qa.audit())).requests.length,0);
     await selectGame('Unconfigured game');

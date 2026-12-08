@@ -15,7 +15,7 @@ const yanyun = require('./rtxmanager-yanyun');
 const key = p => path.resolve(p).toLowerCase();
 const relKey = p => path.normalize(p).toLowerCase();
 const hash = data => crypto.createHash('sha256').update(data).digest('hex');
-const binary = file => /\.(dll|addon32|addon64|asi|exe)$/i.test(file);
+const binary = file => /\.(dll|addon(?:32|64)?|asi|exe)$/i.test(file);
 const known = name => /^(nvngx|_nvngx|sl\.|libxess|amd_fidelityfx|ffx_fsr|renodx|dlss5|ReShade|OptiScaler|RTXMFG|MFGUnlocker|dxgi\.dll$|d3d\d+\.dll$|opengl32\.dll$|dinput8\.dll$|winmm\.dll$)/i.test(name);
 const category = name => /nvngx_dlssnr/i.test(name) ? '神经模型' : /\.addon|\.asi/i.test(name) ? '插件' : /\.(ini|cfg|jsonc?)$/i.test(name) ? '配置' : /\.(fx|fxh|png|dds)$/i.test(name) ? '着色器 / 资源' : binary(name) ? '运行库 / 加载器' : '辅助文件';
 // Functional impact is what the change means for the game, not just which
@@ -72,7 +72,7 @@ function impactRole(name, scope) {
   // dgVoodoo writes `.conf`, which the coarse category calls an auxiliary file.
   if (/\.(?:conf|ini|cfg|jsonc?|toml|ya?ml)$/i.test(lower)) return { role: 'config' };
   if (/\.(?:fx|fxh|png|dds)$/.test(lower)) return { role: 'shader' };
-  if (/\.(?:asi|addon32|addon64)$/.test(lower)) return { role: 'plugin' };
+  if (/\.(?:asi|addon(?:32|64)?)$/.test(lower)) return { role: 'plugin' };
   return null;
 }
 // A kept file was not written; purpose 'reuse' additionally says the plan

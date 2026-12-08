@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { getBridge } from "../bridge";
-import { Activity, ChevronDown, Download, ExternalLink, Monitor } from "lucide-react";
+import { Activity, ChevronDown, Download, ExternalLink } from "lucide-react";
 import { errorText, gamePathKey, sameExecutable } from "../domain";
 import { Select } from "../components";
 import { SlidingPill } from "../SlidingPill";
@@ -34,7 +34,8 @@ export function PerformanceMonitor({games,dir,onGame,target,onTarget,active,refr
   const exe = explicit ? exes.find(item=>sameExecutable(item.path,explicit)) :
     exes.find(item=>sameExecutable(item.rel,details?.installedExe,item.path)) || exes.find(item=>sameExecutable(item.path,details?.exePath)) || exes[0];
   const api = exe && effective(exe,exe.apiOverride || "auto");
-  const previewOnly = !!exe && (exe.launcherProtected ?? details?.launcherProtected) === true;
+  const previewOnly = !!exe && ((exe.launcherProtected ?? details?.launcherProtected) === true ||
+    !!api && supportsPerformanceMonitor(api) && !platformAllowsRoute(!!details?.linux, api.api, "hud"));
   const draftKey = exe ? JSON.stringify([gamePathKey(dir),gamePathKey(exe.path),previewOnly]) : "";
   const changeDraft = (draft:MonitorDraft) => setDrafts(previous => {
     const next = {...previous};
@@ -51,7 +52,6 @@ export function PerformanceMonitor({games,dir,onGame,target,onTarget,active,refr
       if (!exe || !api || !supportsPerformanceMonitor(api)) issue = "当前程序或渲染 API 不支持 F7 性能监控。";
       else if (exe.installIssue) issue = exe.installIssue;
       else if (details.protonRequired) issue = "请在 Steam 中用 Proton 启动一次并确认兼容环境。";
-      else if (!platformAllowsRoute(!!details.linux,api.api,"hud")) issue = "此方案不支持 Proton 下的 Vulkan。可以选择游戏支持的 DirectX 模式。";
       else if (details.installedExe && (!sameExecutable(details.installedExe,exe.rel,exe.path) || details.installedApi && details.installedApi !== api.api))
         issue = "请为当前已部署的游戏程序和渲染 API 配置性能监控。";
     }
@@ -78,7 +78,9 @@ export function PerformanceMonitor({games,dir,onGame,target,onTarget,active,refr
         {!!exes.length && <label><span>{t("可执行文件")}</span><Select label={t("可执行文件")} value={exe?.path || explicit || ""} disabled={!!exe && exes.length < 2}
           options={exes.map(item=>[item.path,item.rel])} onChange={path=>onTarget({dir,path})}/></label>}
       </div>
-      {issue ? <p className="monitor-issue" role="status">{t(issue)} {read?.error && <button onClick={()=>setRetry(v=>v+1)}>{t("重试")}</button>}</p>
+      {issue ? (read?.error
+        ? <p className="error" role="alert">{t(issue)} <button type="button" onClick={()=>setRetry(v=>v+1)}>{t("重试")}</button></p>
+        : <p className="monitor-issue" role="status">{t(issue)}</p>)
         : exe && <MonitorSettings key={draftKey} draft={drafts[draftKey] || {}} setDraft={changeDraft} exe={exe} dir={dir} run={previewOnly ? undefined : run}/>}
     </fieldset>
     <dl className="monitor-compat">
@@ -116,31 +118,29 @@ function MonitorSettings({exe,dir,run,draft,setDraft}:{exe:GameExecutable;dir:st
       performanceMonitor:patch},token))) setDraft({});
   };
   return <div className="monitor-editor">
-    <div className="monitor-controls">
+    <div className="monitor-controls-row">
       <fieldset className="monitor-modes"><legend>{t("监控显示模式")}</legend>
         <div>
-          <SlidingPill activeSelector='label[data-active="true"]' activeKey={String(mode)} kind="tab"/>
-          {["隐藏","精简","详细"].map((label,index)=><label key={label} data-active={mode === index || undefined}>
+          <SlidingPill activeSelector="input:checked" activeKey={String(mode)} dragAxis="horizontal"/>
+          {["隐藏","精简","详细"].map((label,index)=><label key={label}>
             <input type="radio" name={`mode-${exe.path}`} checked={mode === index} onChange={()=>setDraft({...draft,mode:index === defaultMode ? undefined : index})}/>
             <span>{t(label)}</span>
           </label>)}
         </div>
       </fieldset>
-      {run ? <div className="monitor-actions">
-        <p className="monitor-keys"><kbd>F7</kbd>{t("切换显示模式")}<kbd>Home</kbd>{t("调整浮窗位置")}</p>
-        <button className="primary" disabled={saved?.installed && !changed} onClick={()=>void apply()}>{t(saved?.installed ? "预览监控设置" : "预览安装并应用设置")}</button>
-      </div> : <p className="monitor-issue">{t("独立加载路线暂不支持游戏内 F7。可在这里预览显示模式和浮窗位置。")}</p>}
+      <fieldset className="monitor-modes monitor-position" data-hidden={mode === 0 || undefined}>
+        <legend>{t("浮窗位置")}{mode === 0 && <small className="monitor-hidden-tag">· {t("浮窗已隐藏")}</small>}</legend>
+        <div>
+          <SlidingPill activeSelector="input:checked" activeKey={String(corner)} dragAxis="horizontal"/>
+          {["左上","右上","左下","右下"].map((label,index)=><label key={label}>
+            <input type="radio" name={`corner-${exe.path}`} checked={corner === index} onChange={()=>setDraft({...draft,corner:index === defaultCorner ? undefined : index})}/>
+            <span>{t(label)}</span>
+          </label>)}
+        </div>
+      </fieldset>
+      {run && <button className="primary monitor-apply" disabled={saved?.installed && !changed} onClick={()=>void apply()}>{t(saved?.installed ? "预览监控设置" : "预览安装并应用设置")}</button>}
     </div>
-    <fieldset className="monitor-position"><legend>{t("浮窗位置")}</legend>
-      <div className="monitor-screen" data-hidden={mode === 0 || undefined}>
-        <span className="monitor-screen-center" aria-hidden="true"><Monitor size={14}/>{t(mode === 0 ? "浮窗已隐藏" : "位置预览")}</span>
-        {["左上","右上","左下","右下"].map((label,index)=><label key={label}>
-          <input type="radio" aria-label={t(label)} name={`corner-${exe.path}`} checked={corner === index} onChange={()=>setDraft({...draft,corner:index === defaultCorner ? undefined : index})}/>
-          <span className="monitor-anchor"><span>{t(label)}</span>
-            {mode !== 0 && corner === index && <small aria-hidden="true">FPS · VRAM{mode === 2 && <><br/>1% Low · ms</>}</small>}
-          </span>
-        </label>)}
-      </div>
-    </fieldset>
+    {run ? <p className="monitor-keys"><kbd>F7</kbd>{t("切换显示模式")}<kbd>Home</kbd>{t("调整浮窗位置")}</p>
+      : <p className="monitor-issue">{t("当前路线仅支持预览 F7 显示模式和浮窗位置。")}</p>}
   </div>;
 }

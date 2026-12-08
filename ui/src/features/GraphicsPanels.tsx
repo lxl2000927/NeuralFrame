@@ -2,9 +2,10 @@ import { TriangleAlert } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { getBridge } from "../bridge";
 import { navigateRadioGroup, Select } from "../components";
+import { SlidingPill } from "../SlidingPill";
 import { defaultStack, errorText, formatRuntimeStack, mfgGpuReason, modelArchitectureLimit, neuralChoice, neuralGpuReason, neuralModeForModel, otherRunningExecutable, recommendedNeuralModelId, resolveDraftResourceTier, sameExecutable } from "../domain";
 import { dateTime, t } from "../i18n";
-import type { Draft, Model, ResourcePreset, Runtime, Status } from "../types";
+import type { Draft, MfgAdvanced, Model, ResourcePreset, Runtime, Status } from "../types";
 import { StandaloneStatus } from "./StandaloneStatus";
 import { frameModeLabel, PendingSetting } from "./PendingSetting";
 import { describeRouteSharedRuntimes } from "./setupSummary";
@@ -96,6 +97,7 @@ export function Modes({ label, value, options, onChange, disabledValues = [] }: 
 }) {
   const focusId = options.some(([id]) => id === value && !disabledValues.includes(id)) ? value : options.find(([id]) => !disabledValues.includes(id))?.[0];
   return <div className="module-modes" role="radiogroup" aria-label={t(label)} onKeyDown={navigateRadioGroup}>
+      <SlidingPill activeSelector='[role="radio"][aria-checked="true"]' activeKey={`${value}:${options.length}`} dragAxis="grid" />
       {options.map(([id, title, hint]) => <button key={id} type="button" role="radio" disabled={disabledValues.includes(id)}
         aria-checked={id === value} tabIndex={id === focusId ? 0 : -1} onClick={() => onChange(id)}>
         <strong>{title}</strong><small>{t(hint)}</small>
@@ -103,7 +105,7 @@ export function Modes({ label, value, options, onChange, disabledValues = [] }: 
   </div>;
 }
 
-export function GraphicsPanels({ status, exePath, base, draft, onChange, onApply, gameDir, active = true, onRuntime, neuralAdvanced, engineControl, selectedEngineName, alternative, onResetTuning, resetPending, mfgSupported = true, mfgIssue, neuralApplyIssue, mfgApplyIssue, noNativeDlss = false, nrRoute, setupPending = false, hostStack = false, modelOverrideNote }: {
+export function GraphicsPanels({ status, exePath, base, draft, onChange, onApply, gameDir, active = true, onRuntime, neuralAdvanced, advancedDraft, engineControl, selectedEngineName, alternative, onResetTuning, resetPending, mfgSupported = true, mfgIssue, neuralApplyIssue, mfgApplyIssue, noNativeDlss = false, nrRoute, setupPending = false, hostStack = false, modelOverrideNote }: {
   status: Status; exePath?: string; base?: Draft | null; draft: Draft;
   onChange: (patch: Partial<Draft>) => void;
   onApply: (scope: "neural" | "mfg") => void;
@@ -113,8 +115,9 @@ export function GraphicsPanels({ status, exePath, base, draft, onChange, onApply
   active?: boolean;
   onRuntime?: (value: Runtime | null) => void;
   neuralAdvanced?:ReactNode; engineControl?:ReactNode; onResetTuning?:()=>void; resetPending?:boolean;
+  advancedDraft?: MfgAdvanced;
   selectedEngineName?:string; mfgSupported?:boolean; mfgIssue?:string|null; noNativeDlss?:boolean; nrRoute?:string; setupPending?:boolean; hostStack?:boolean;
-  alternative?:{ fields:ReactNode; neuralControl?:ReactNode; supportedModes:string; blocked:boolean };
+  alternative?:{ fields:ReactNode; neuralControl?:ReactNode; supportedModes:string; blocked:boolean; blockedReason?:string };
   modelOverrideNote?: { current: string; pinned: boolean; pending?: string; willReplace?: boolean; onOpenComponents: () => void; onClearPending: () => void };
 }) {
   const nr = status.neural, mfg = status.mfg;
@@ -127,6 +130,17 @@ export function GraphicsPanels({ status, exePath, base, draft, onChange, onApply
   const blackwell = mfg?.gpuSupport?.nativeX3X4 === true;
   const autoTier = resolveDraftResourceTier(status, "auto");
   const effectiveTier = resolveDraftResourceTier(status, draft.resourcePreset);
+  const profile = status.standaloneProfile;
+  const target = {...(resetPending ? profile?.defaults ?? profile?.target : profile?.target)};
+  if (resetPending || draft.resourcePreset !== (base?.resourcePreset ?? status.resourcePreset)) {
+    target.dlss5ResolutionScale = effectiveTier === "full" ? 100 : 75;
+    target.dlss5ResolutionScaleAuto = false;
+  }
+  for (const [field, setting] of Object.entries({model:"dlss5Model", structure:"dlss5StructureIntensity",
+    tone:"dlss5ToneIntensity", characterMask:"dlss5CharacterMask", character:"dlss5CharacterIntensity"} as const)) {
+    const value = advancedDraft?.[field as keyof MfgAdvanced];
+    if (value !== undefined) target[setting] = value;
+  }
   const singlePassResource = Boolean(protectedGame || onResetTuning);
   const resourceTierSummary = effectiveTier === "full"
     ? (protectedGame ? t("100% 工作分辨率") : t("100% 工作分辨率 · 8 工作集"))
@@ -337,7 +351,10 @@ export function GraphicsPanels({ status, exePath, base, draft, onChange, onApply
         </section>}
       </div>
       <div className="module-actions">
-        <button className="module-command" title={neuralApplyIssue ? t(neuralApplyIssue) : undefined} disabled={!!neuralApplyIssue || (noNativeDlss && setupPending) || (!!neuralUnavailable && draft.neuralMode !== "off")} onClick={() => onApply("neural")}>{t("仅应用神经渲染设置")}</button>
+        <button className="module-command"
+          title={neuralApplyIssue ? t(neuralApplyIssue) : noNativeDlss && setupPending ? t("请先预览并应用安装方式，再应用该路线的参数。") : undefined}
+          disabled={!!neuralApplyIssue || (noNativeDlss && setupPending) || (!!neuralUnavailable && draft.neuralMode !== "off")}
+          onClick={() => onApply("neural")}>{t("仅应用神经渲染设置")}</button>
         {noNativeDlss && setupPending && <small>{t("请先预览并应用安装方式，再应用该路线的参数。")}</small>}
       </div>
       </>}
@@ -350,7 +367,7 @@ export function GraphicsPanels({ status, exePath, base, draft, onChange, onApply
       <p className="manager-description">{t("RTX 50 使用原生多帧生成控制，无需解锁；RTX 20 / 30 / 40 使用对应社区方案，支持范围以组件、游戏与运行库要求为准。")}</p>
       {targetInspected && <Facts rows={mfgFacts}/>}
       {alternative ? <><div className="module-fields">{alternative.fields}</div>
-        <div className="module-actions"><button disabled={alternative.blocked} className="module-command" onClick={()=>onApply("mfg")}>{t("预览帧生成设置")}</button></div></> : !showMfgControls ? <p className="module-note">{t(noNvidia ? mfgGpuReason : mfgIssue || "多帧生成需要 64 位 DirectX 12 或 Vulkan 游戏。")}</p> : <>
+        <div className="module-actions"><button disabled={alternative.blocked} title={alternative.blockedReason} className="module-command" onClick={()=>onApply("mfg")}>{t("预览帧生成设置")}</button></div></> : !showMfgControls ? <p className="module-note">{t(noNvidia ? mfgGpuReason : mfgIssue || "多帧生成需要 64 位 DirectX 12 或 Vulkan 游戏。")}</p> : <>
       <div className="module-fields">
         {engineControl}
         <div className="module-field"><span className="mode-caption">{t("补帧倍率")}
@@ -371,7 +388,11 @@ export function GraphicsPanels({ status, exePath, base, draft, onChange, onApply
         </>}
       </div>
       <div className="module-actions">
-        <button className="module-command" title={mfgApplyIssue ? t(mfgApplyIssue) : undefined} disabled={!!mfgApplyIssue || (noNativeDlss && setupPending) || ((!mfgSupported || noNvidia) && draft.mfgMode !== "off")} onClick={() => onApply("mfg")}>{t("仅应用补帧设置")}</button>
+        <button className="module-command"
+          title={mfgApplyIssue ? t(mfgApplyIssue) : noNativeDlss && setupPending ? t("请先预览并应用安装方式，再应用该路线的参数。") : undefined}
+          disabled={!!mfgApplyIssue || (noNativeDlss && setupPending) || ((!mfgSupported || noNvidia) && draft.mfgMode !== "off")}
+          onClick={() => onApply("mfg")}>{t("仅应用补帧设置")}</button>
+        {noNativeDlss && setupPending && <small>{t("请先预览并应用安装方式，再应用该路线的参数。")}</small>}
       </div>
       </>}
     </section>
@@ -420,7 +441,7 @@ export function GraphicsPanels({ status, exePath, base, draft, onChange, onApply
       </div>
     </section>}
     {protectedGame && status.standaloneProfile && <StandaloneStatus key={gameDir} dir={gameDir} exePath={exePath}
-      profile={{ ...status.standaloneProfile, target: { ...status.standaloneProfile.target, dlss5ResolutionScale: effectiveTier === "full" ? 100 : 75 } }}
+      profile={{ ...status.standaloneProfile, target }}
       enabled={draft.neuralMode !== 'off'} active={active} onRuntime={onRuntime} />}
   </div>;
 }

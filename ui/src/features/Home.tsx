@@ -1,70 +1,63 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ChevronLeft, ChevronRight, FolderOpen } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { ArrowRight, Clock3, FolderOpen, Plus, Star } from "lucide-react";
 import { Artwork, Loading } from "../components";
+import { GlassButton } from "../liquid-glass/controls";
+import { LibrarySearch } from "../GlassControls";
+import { SlidingSegments } from "../SlidingSegments";
+import { coverTint } from "../coverTint";
 import { getBridge } from "../bridge";
 import { useWindowReturn } from "../useWindowReturn";
-import { errorText, gamePathKey } from "../domain";
-import { dateTime, t } from "../i18n";
-import type { Game, MessageFn } from "../types";
+import { errorText, gamePathKey, gameRouteLabels, launcherLabel } from "../domain";
+import { dateTime, locale, t } from "../i18n";
+import type { Game, MessageFn, RecentGame } from "../types";
+import * as filters from "../../../src/renderer/game-filters.js";
 
-type Message = MessageFn;
-export function HomeShelf({ label, count, children }: { label: string; count: number; children: ReactNode }) {
-  const row = useRef<HTMLDivElement>(null);
-  const [edges, setEdges] = useState({ previous: false, next: false });
-  useEffect(() => {
-    const element = row.current;
-    if (!element) return;
-    const update = () => {
-      const previous = element.scrollLeft > 1;
-      const next = element.scrollLeft + element.clientWidth < element.scrollWidth - 1;
-      setEdges(old => old.previous === previous && old.next === next ? old : { previous, next });
-    };
-    const observer = new ResizeObserver(update);
-    observer.observe(element);
-    element.addEventListener("scroll", update, { passive: true });
-    update();
-    return () => { observer.disconnect(); element.removeEventListener("scroll", update); };
-  }, [count]);
-  const scroll = (direction: number) => {
-    const element = row.current;
-    const card = element?.firstElementChild;
-    if (!element || !card) return;
-    const gap = parseFloat(getComputedStyle(element).columnGap);
-    const step = card.getBoundingClientRect().width + gap;
-    const pageSize = Math.max(1, Math.round((element.clientWidth + gap) / step));
-    const reduced=matchMedia("(prefers-reduced-motion: reduce)").matches||document.documentElement.dataset.safeGraphics==="true";
-    element.scrollBy({ left: direction * step * pageSize, behavior: reduced ? "instant" : "smooth" });
-  };
-  const overflow = edges.previous || edges.next;
-  return <div className="home-shelf" role="group" aria-label={label}>
-    {overflow && <button className="shelf-previous" disabled={!edges.previous} aria-label={t("向前浏览游戏")} onClick={() => scroll(-1)}><ChevronLeft size={20} /></button>}
-    <div className="home-games" ref={row}>{children}</div>
-    {overflow && <button className="shelf-next" disabled={!edges.next} aria-label={t("向后浏览游戏")} onClick={() => scroll(1)}><ChevronRight size={20} /></button>}
-  </div>;
+function gameTitle(game: Game) {
+  const han = /\p{Script=Han}/u;
+  return locale() === "zh-CN" && !han.test(game.name)
+    ? game.searchAliases?.find(alias => han.test(alias)) || game.name
+    : game.name;
 }
 
-export function HomeIntake({
-  games, active, refreshToken, loading, disabled, browse, drop, select, message,
+type Panel = "recent" | "favorites";
+const panels = ["recent", "favorites"] as const;
+const compactQuery = "(max-width: 1050px)";
+
+export function HomeDashboard({
+  games, active, refreshToken, loading, disabled, browse, drop, select, viewAll, message, renderFavorite,
 }: {
   games: Game[]; active: boolean; refreshToken: number; loading: boolean; disabled: boolean;
-  browse: () => void; drop: (dir: string) => Promise<void>; select: (dir: string) => void; message: Message;
+  browse: () => void; drop: (dir: string) => Promise<void>; select: (dir: string) => void;
+  viewAll: () => void; message: MessageFn; renderFavorite: (game: Game, title: string) => ReactNode;
 }) {
-  const [recent, setRecent] = useState<{ dir: string; at: number }[]>([]);
-  const returnRevision = useWindowReturn(active, disabled);
+  const [recent, setRecent] = useState<RecentGame[]>([]);
+  const [query, setQuery] = useState("");
+  const [panel, setPanel] = useState<Panel>("recent");
+  const [compact, setCompact] = useState(() => matchMedia(compactQuery).matches);
   const [over, setOver] = useState(false);
+  const [heroTint, setHeroTint] = useState<string>();
+  const input = useRef<HTMLInputElement>(null);
+  const resultRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const returnRevision = useWindowReturn(active, disabled);
+  const onHeroReady = useCallback((image: HTMLImageElement | null) => {
+    setHeroTint(image ? coverTint(image) : undefined);
+  }, []);
+  const hasGames = games.length > 0;
   useEffect(() => {
-    if (!active) return;
+    const media = matchMedia(compactQuery);
+    const update = () => setCompact(media.matches);
+    media.addEventListener("change", update);
+    update();
+    return () => media.removeEventListener("change", update);
+  }, []);
+  useEffect(() => {
+    if (!active || !hasGames) return;
     let current = true;
     getBridge().recents().then(rows => { if (current) setRecent(rows); })
       .catch(e => { if (current) message(errorText(e), "error"); });
     return () => { current = false; };
-  }, [active, refreshToken, message, returnRevision]);
-  const byDir = new Map(games.map(game => [gamePathKey(game.dir), game]));
-  const matches = recent.flatMap(entry => {
-    const game = byDir.get(gamePathKey(entry.dir));
-    return game ? [{ game, at: entry.at }] : [];
-  }).slice(0, 8);
-  if(loading&&!games.length)return <div className="home-intake home-loading"><Loading text={t("正在读取游戏库…")} skeleton="rows"/></div>;
+  }, [active, hasGames, refreshToken, message, returnRevision]);
+  if (loading && !hasGames) return <Loading text={t("正在读取游戏库…")} skeleton="rows"/>;
   const dropZone=<div
     className={`home-drop ${over ? "drag-over" : ""}`}
     onDragOver={e=>{
@@ -83,10 +76,99 @@ export function HomeIntake({
   if(!games.length)return <div className="home-intake home-intake-empty"><section className="home-empty">
     <h2>{t("从添加一款游戏开始")}</h2><p>{t("添加后即可检查神经渲染与帧生成路线。")}</p>{dropZone}
   </section></div>;
-  if(!matches.length)return null;
-  return <div className="home-intake home-intake-compact">
-    <section className="home-recents"><h2>{t("最近配置的游戏")}</h2><div className="recent-list">
-      {matches.map(({game,at})=><button key={game.key} onClick={()=>select(game.dir)}><Artwork game={game}/><span><strong>{game.name}</strong><small>{dateTime(at)}</small></span></button>)}
-    </div></section>
-  </div>;
+
+  const byDir = new Map(games.map(game => [gamePathKey(game.dir), game]));
+  const [latest, ...others] = recent.flatMap(row => {
+    const game = byDir.get(gamePathKey(row.dir));
+    return game ? [{ ...row, game }] : [];
+  }).slice(0, 9);
+  const favorites = games.filter(game => game.favorite);
+  const searching = Boolean(query.trim());
+  const results = searching ? games.filter(game => filters.matchesQuery(game, query, t(launcherLabel(game.launcher)))) : [];
+  const choose = (game: Game) => { setQuery(""); select(game.dir); };
+  const labels = { recent: t("最近配置"), favorites: t("收藏") };
+  const counts = { recent: others.length, favorites: favorites.length };
+  const scheme = latest?.route ? t(gameRouteLabels[latest.route] || latest.route)
+    : latest?.managed === undefined ? "" : t(latest.managed ? "已部署" : "尚未部署");
+  const latestAliasSubtitle = latest && gameTitle(latest.game) !== latest.game.name ? latest.game.name : "";
+
+  return <>
+    <div className="home-tools">
+      <LibrarySearch input={input} label={t("搜索游戏")} placeholder={t("搜索游戏名称或别名")}
+        value={query} change={setQuery} onKeyDown={event => {
+          if (event.key === "Enter" && results[0]) choose(results[0]);
+          if (event.key === "ArrowDown" && results.length) {
+            event.preventDefault();
+            resultRefs.current[0]?.focus();
+          }
+        }}/>
+      <GlassButton onClick={browse} disabled={disabled} title={t("选择或直接将游戏文件夹拖入窗口")} icon={<Plus/>}>{t("添加游戏")}</GlassButton>
+      <GlassButton onClick={() => { setQuery(""); viewAll(); }}>{t("查看全部游戏（{0}）", [games.length])}</GlassButton>
+    </div>
+    {searching && <section className="home-panel home-results" aria-label={t("搜索结果")}>
+      <h2>{t("搜索结果")} <small>{results.length}</small></h2>
+      <div className="home-panel-scroll">
+        {results.map((game, index) => <button type="button" ref={el => { resultRefs.current[index] = el; }} className="home-row" key={game.key} onClick={() => choose(game)}
+          onKeyDown={e => {
+            if (e.key === "Escape") { e.preventDefault(); setQuery(""); input.current?.focus(); return; }
+            if (e.key === "ArrowDown") { e.preventDefault(); resultRefs.current[Math.min(results.length - 1, index + 1)]?.focus(); return; }
+            if (e.key === "ArrowUp") {
+              e.preventDefault();
+              if (index === 0) input.current?.focus();
+              else resultRefs.current[index - 1]?.focus();
+              return;
+            }
+            if (e.key === "Home") { e.preventDefault(); resultRefs.current[0]?.focus(); }
+            if (e.key === "End") { e.preventDefault(); resultRefs.current[results.length - 1]?.focus(); }
+          }}>
+          <Artwork game={game}/><span><strong>{gameTitle(game)}</strong><small>{game.dir}</small></span><ArrowRight size={16} aria-hidden="true"/>
+        </button>)}
+        {!results.length && <p>{t("没有匹配的游戏")}</p>}
+      </div>
+    </section>}
+    <div className="home-dashboard" hidden={searching}>
+      {latest ? <section className="home-continue" aria-label={t("继续配置")}
+        style={heroTint ? ({ "--cover-tint": heroTint } as CSSProperties) : undefined}>
+        <Artwork game={latest.game} layout="cover" onImageReady={onHeroReady}/>
+        <div className="home-continue-copy">
+          <small className="home-continue-eyebrow">{t("上次配置")}</small>
+          <h2>{gameTitle(latest.game)}</h2>
+          <div className="home-continue-meta">
+            {latestAliasSubtitle && <span>{latestAliasSubtitle}</span>}
+            {scheme && <span className="home-route-pill" data-managed={latest.managed === false ? "false" : "true"}>{scheme}</span>}
+            <time>{dateTime(latest.at)}</time>
+          </div>
+        </div>
+        <GlassButton variant="tinted" onClick={() => choose(latest.game)}>{t("继续配置")}</GlassButton>
+      </section> : <section className="home-continue">
+        <div className="home-continue-copy"><h2>{t("选择游戏开始配置")}</h2>
+          <span>{t("应用配置后，可以在这里继续。")}</span></div>
+        <GlassButton variant="tinted" onClick={viewAll}>{t("选择游戏")}</GlassButton>
+      </section>}
+      {compact && <SlidingSegments className="home-segments" label={t("首页")} value={panel}
+        items={panels.map(id => ({value:id, label:labels[id] + " " + counts[id]}))}
+        onChange={setPanel}/>}
+      <div className="home-panels">
+        {panels.map(id => <section key={id} className="home-panel" id={"home-" + id}
+          hidden={compact && panel !== id} role="region" aria-label={labels[id]}>
+          {!compact && <h2>{id === "recent" ? <Clock3 size={17} aria-hidden="true"/> : <Star size={17} aria-hidden="true"/>} {labels[id]} <small>{counts[id]}</small></h2>}
+          <div className={"home-panel-scroll home-" + id} tabIndex={0} aria-label={labels[id]}>
+            {id === "recent" ? others.map(({game, at, route}) => {
+              const rowRoute = route ? t(gameRouteLabels[route] || route) : "";
+              return <button type="button" className="home-row" key={game.key} onClick={() => choose(game)}>
+                <Artwork game={game}/><span><strong>{gameTitle(game)}</strong>
+                  <small className="home-row-sub">
+                    <span>{t(launcherLabel(game.launcher))}</span>
+                    {rowRoute && <><span>·</span><span className="home-row-route">{rowRoute}</span></>}
+                  </small>
+                </span>
+                <time>{dateTime(at)}</time>
+              </button>;
+            }) : favorites.map(game => renderFavorite(game, gameTitle(game)))}
+            {!counts[id] && <p>{id === "recent" ? t("配置过的其他游戏会显示在这里。") : t("在游戏页点击星标，即可在这里快速打开。")}</p>}
+          </div>
+        </section>)}
+      </div>
+    </div>
+  </>;
 }

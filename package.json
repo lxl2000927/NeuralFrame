@@ -1,6 +1,6 @@
 {
   "name": "neuralframe",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "distribution": {
     "userDataDirectory": "NeuralFrame",
     "channel": "independent",
@@ -13,10 +13,10 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test --test-concurrency=1 test/*.test.js test/*.test.mjs",
-    "test:ci": "node --test --test-concurrency=2 test/*.test.mjs test/user-profile.test.js test/single-instance.test.js test/feature-i18n.test.js test/localization-zh.test.js test/component-availability.test.js test/component-update-additions.test.js test/component-evidence.test.js test/component-review*.test.js test/overlay-bridge-takeover.test.js test/overlay-ipc-mutation.test.js test/overlay-preferences.test.js test/overlay-protocol-feed.test.js test/overlay-update.test.js",
+    "test:ci": "node --test --test-concurrency=2 test/*.test.mjs test/user-profile.test.js test/single-instance.test.js test/window-state.test.js test/feature-i18n.test.js test/localization-zh.test.js test/component-availability.test.js test/component-update-additions.test.js test/component-evidence.test.js test/component-review*.test.js test/overlay-bridge-takeover.test.js test/overlay-ipc-mutation.test.js test/overlay-preferences.test.js test/overlay-protocol-feed.test.js test/overlay-update.test.js",
     "test:ui": "electron scripts/test-game-filters-ui.js && npm run test:workflow",
     "pretest:workflow": "npm run build:ui",
-    "test:workflow": "node scripts/qa-workflow.cjs && node scripts/qa-overlay-drafts.cjs && node scripts/qa-graphics-evidence.cjs && node scripts/qa-xemfg.cjs && node scripts/qa-setup-guards.cjs && node scripts/qa-engine-versions.cjs && node scripts/qa-component-status.cjs && node scripts/qa-component-sources.cjs && node scripts/qa-component-updates.cjs && node scripts/qa-component-panel.cjs && node scripts/qa-alignment.cjs",
+    "test:workflow": "node scripts/qa-workflow.cjs && node scripts/qa-game-drafts.cjs && node scripts/qa-overlay-drafts.cjs && node scripts/qa-graphics-evidence.cjs && node scripts/qa-xemfg.cjs && node scripts/qa-setup-guards.cjs && node scripts/qa-engine-versions.cjs && node scripts/qa-component-status.cjs && node scripts/qa-component-sources.cjs && node scripts/qa-component-updates.cjs && node scripts/qa-component-panel.cjs && node scripts/qa-alignment.cjs && node scripts/qa-liquid-glass.cjs",
     "test:payload": "node scripts/test-feeder-payload.js",
     "test:optiscaler": "node scripts/test-optiscaler-payload.js",
     "payload": "node scripts/collect-payload.js",
@@ -85,7 +85,6 @@
       "src/shared/**/*",
       "src/ui-dist/**/*",
       "!src/{core,shared}/**/*.d.ts",
-      "src/renderer/{style.css,overlay-panel.html,overlay-panel.js,overlay-live.js,overlay-*.css}",
       "assets/**/*",
       "!assets/neuralframe/{app.ico,mark.png}",
       "package.json"

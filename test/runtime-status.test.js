@@ -143,6 +143,10 @@ test('module paths distinguish selected DLL from another same-name copy; resourc
   assert.equal(moduleState(r,file).state,'loaded');
   assert.equal(moduleState(r,path.resolve('b/nvngx_dlssnr.dll')).state,'other_path');
   assert.equal(moduleState(r,path.resolve('a/ReShade.ini')).state,'resource');
+  for (const ext of ['addon', 'addon32', 'addon64']) {
+    const name = 'filter.' + ext, addon = path.resolve('a', name);
+    assert.equal(moduleState({...r,modules:[{name,path:addon}]},addon).state, 'loaded');
+  }
   assert.equal(moduleState({...r,modules:[],process:{...proc,moduleError:'denied'}},file).state,'unreadable');
   assert.equal(moduleState({...r,modules:[],processState:'stopped'},file).state,'stopped');
 });

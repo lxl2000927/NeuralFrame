@@ -6,12 +6,11 @@ import {
   FolderOpen,
   Trash2,
   ChevronRight,
-  Search,
-  X,
 } from "lucide-react";
 import { getBridge } from "../bridge";
 import { useWindowReturn } from "../useWindowReturn";
 import { Empty, Loading, RecordSummary, Select } from "../components";
+import { LibrarySearch } from "../GlassControls";
 import { errorText, frameRouteLabels, gamePathKey, profiles, resourcePresets } from "../domain";
 import type { Game, HistoryRow, MessageFn } from "../types";
 
@@ -166,45 +165,28 @@ export function History({
                   const r = await getBridge().clearHistory();
                   if (!r.ok) throw Error(r.message || t("清除失败"));
                   await load();
+                  message(t("已清除操作历史"), "ok");
                 } catch (e) {
                   message(errorText(e), "error");
                 }
               })();
             }}
           >
-            <Trash2 size={16} />
+            <Trash2 size={16} aria-hidden="true" />
             {t("清除历史")}
           </button>
         </div>
       </div>
       <div className="history-filters">
-        <div className="search-box">
-          <label className="search-field">
-            <Search size={16} aria-hidden="true" />
-            <input
-              ref={searchInput}
-              aria-label={t("搜索历史")}
-              placeholder={t("搜索游戏、目录或程序…")}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape" && query && !e.nativeEvent.isComposing) {
-                  e.stopPropagation();
-                  setQuery("");
-                }
-              }}
-            />
-          </label>
-          {query && (
-            <button type="button" className="search-clear" aria-label={t("清除搜索")} title={t("清除搜索")}
-              onClick={() => {
-                setQuery("");
-                searchInput.current?.focus();
-              }}>
-              <X size={14} aria-hidden="true" />
-            </button>
-          )}
-        </div>
+        <LibrarySearch
+          input={searchInput}
+          size="md"
+          inputType="text"
+          label={t("搜索历史")}
+          placeholder={t("搜索游戏、目录或程序…")}
+          value={query}
+          change={setQuery}
+        />
         <Select
           label={t("历史操作类型")}
           value={action}
@@ -218,28 +200,39 @@ export function History({
             ["recovery", t("故障恢复")],
           ]}
         />
-        <small>
-          {filtered?.length || 0}
-          {t("条记录")}
-        </small>
+        {rows && (
+          <small className="history-count">
+            {t("{0} 条记录", [filtered?.length || 0])}
+          </small>
+        )}
       </div>
-      {error && <p className="error">{t(error)} <button onClick={() => void load()}>{t("重试")}</button></p>}
+      {error && <p className="error" role="alert">{t(error)} <button type="button" onClick={() => void load()}>{t("重试")}</button></p>}
       {warning && <p className="error" role="alert">{t("部分历史记录无法读取。")}</p>}
       {!rows ? (
         !error && <Loading skeleton="rows" />
       ) : !filtered?.length ? (
         <Empty>
-          {rows.length ? t("没有匹配的记录。") : t("暂无操作记录。")}
+          <p>{rows.length ? t("没有匹配的记录。") : t("暂无操作记录。")}</p>
+          {rows.length > 0 && (query || action) && (
+            <button type="button" onClick={() => { setQuery(""); setAction(""); searchInput.current?.focus(); }}>
+              {t("清空筛选")}
+            </button>
+          )}
         </Empty>
       ) : (
         <div className="history-list">
-          {filtered.map((r) => (
+          {filtered.map((r) => {
+            const actionTone = r.action === "install" ? "ok"
+              : r.action === "component-update" ? "neural"
+              : r.action === "component-rollback" || r.action === "recovery" ? "warn"
+              : r.action === "restore" ? "muted" : undefined;
+            return (
             <details className="history-entry" key={r.id}>
               <RecordSummary>
                 <ChevronRight size={15} aria-hidden="true" />
                 <strong className="history-name" title={r.name || r.dir}>{r.name || r.dir}</strong>
                 <time dateTime={r.date}>{dateTime(r.date)}</time>
-                <span className="history-action">
+                <span className="history-action" data-tone={actionTone}>
                   {t(actionNames[r.action] || r.action)}
                 </span>
               </RecordSummary>
@@ -273,7 +266,7 @@ export function History({
                 </dl>
                 {r.files?.length ? (
                   <div className="table-wrap">
-                    <table>
+                    <table className="history-table">
                       <thead>
                         <tr>
                           <th>{t("文件")}</th>
@@ -341,7 +334,8 @@ export function History({
                 </div>
               </div>
             </details>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

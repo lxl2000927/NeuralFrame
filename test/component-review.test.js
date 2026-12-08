@@ -331,9 +331,19 @@ test('per-game persisted version lock blocks changes/additions/drift, allows tun
   const f = fixture(t);
   let p = (await f.review.run(f.game, f.request, f.install)).preview;
   await f.review.run(f.game, f.request, f.install, p.token);
+  const addon = path.join(f.game, 'custom.addon');
+  const addPlugin = async () => {
+    await preview.fs.promises.copyFile(path.join(f.payload,'nvngx_dlssnr.dll'), addon);
+    return {ok:true};
+  };
+  const pluginRequest = {kind:'enhanced'};
+  p = (await f.review.run(f.game,pluginRequest,addPlugin)).preview;
+  assert.equal(p.impact.entries.find(entry => entry.file === 'custom.addon').role, 'plugin');
+  await f.review.run(f.game,pluginRequest,addPlugin,p.token);
   await f.review.setLock(f.game, true);
   const reloaded = new ComponentReview(path.join(f.root, 'profile'));
-  assert.ok((await reloaded.inventory(f.game)).lock);
+  const locked = await reloaded.inventory(f.game);
+  assert.ok(locked.lock.files['custom.addon'].sha256);
   const tune = async () => {
     await journal.transaction(f.game, async () => { const m = core.beginManifest(f.game, f.config.exePath, 'dxgi'); await core.writeTracked(m, f.game, path.join(f.game,'ReShade.ini'), '[RenoDX.MFGUnlock]\nMultiplier=3\n'); });
     return {ok:true};
@@ -341,13 +351,19 @@ test('per-game persisted version lock blocks changes/additions/drift, allows tun
   p = (await reloaded.run(f.game, {kind:'enhanced'}, tune)).preview;
   assert.deepEqual(p.conflicts, []);
   assert.equal((await reloaded.run(f.game, {kind:'enhanced'}, tune, p.token)).ok, true);
-  const change = async () => { await preview.fs.promises.copyFile(path.join(f.payload,'nvngx_dlssnr.dll'), path.join(f.game,'extra.addon64')); return {ok:true}; };
-  p = (await reloaded.run(f.game, {kind:'enhanced'}, change)).preview;
-  assert.ok(p.conflicts.length);
-  await assert.rejects(reloaded.run(f.game, {kind:'enhanced'}, change, p.token), {code:'errVersionLocked'});
-  assert.equal(fs.existsSync(path.join(f.game,'extra.addon64')), false);
+  for (const name of ['extra.addon', 'extra.addon32', 'extra.addon64']) {
+    const target = path.join(f.game, name);
+    const change = async () => { await preview.fs.promises.copyFile(path.join(f.payload,'nvngx_dlssnr.dll'), target); return {ok:true}; };
+    p = (await reloaded.run(f.game, {kind:'enhanced'}, change)).preview;
+    assert.ok(p.conflicts.length, name);
+    await assert.rejects(reloaded.run(f.game, {kind:'enhanced'}, change, p.token), {code:'errVersionLocked'});
+    assert.equal(fs.existsSync(target), false);
+  }
   fs.appendFileSync(path.join(f.game,'nvngx_dlss.dll'), 'external change');
-  assert.equal((await reloaded.inventory(f.game)).rows.find(r => r.rel === 'nvngx_dlss.dll').lockState, 'drift');
+  fs.appendFileSync(addon, 'changed plugin');
+  const drift = await reloaded.inventory(f.game);
+  for (const rel of ['custom.addon','nvngx_dlss.dll'])
+    assert.equal(drift.rows.find(r => r.rel === rel).lockState, 'drift');
   p = (await reloaded.run(f.game, {kind:'enhanced'}, tune)).preview;
   assert.ok(p.conflicts.some(x => x.includes('偏离')));
   await reloaded.setLock(f.game, false);

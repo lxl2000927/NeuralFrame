@@ -4,8 +4,15 @@
 const fs = require('./core/preview-fs').fs;
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { pathKey } = require('./core/path-key');
 const digest = data => crypto.createHash('sha256').update(data).digest('hex');
 const MAX_ADDON_BYTES = 64 * 1024 * 1024;
+
+function installationId(directory, hash, platform = process.platform) {
+  // Keep the original Windows IDs. A namespace on Linux also disambiguates a
+  // lowercase directory from a mixed-case sibling's historical folded ID.
+  return digest(platform === 'win32' ? directory.toLowerCase() + hash : 'posix\0' + directory + '\0' + hash);
+}
 
 function readAt(fd, length, position) {
   const data = Buffer.alloc(length);
@@ -49,14 +56,14 @@ function readNative(file, addon = true, includeBytes = addon) {
   }
 }
 
-function createOverlayLibrary(root, builtinFile, forbiddenRoots = []) {
+function createOverlayLibrary(root, builtinFile, forbiddenRoots = [], platform = process.platform) {
   const base = path.resolve(root);
   const entries = path.join(base, 'entries');
   const records = path.join(base, 'installs');
   const inside = (parent, child) => { const rel = path.relative(parent, child); return !rel || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
   function directory(dir) {
     fs.mkdirSync(dir, { recursive: true });
-    if (fs.lstatSync(dir).isSymbolicLink() || path.resolve(fs.realpathSync(dir)).toLowerCase() !== path.resolve(dir).toLowerCase()) throw Error('Linked library directories are not allowed.');
+    if (fs.lstatSync(dir).isSymbolicLink() || pathKey(fs.realpathSync(dir)) !== pathKey(dir)) throw Error('Linked library directories are not allowed.');
   }
   function idCheck(id) { if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) throw Error('Invalid overlay ID.'); }
   function readJson(file) {
@@ -90,11 +97,33 @@ function createOverlayLibrary(root, builtinFile, forbiddenRoots = []) {
     }
   }
   function resolve(id) { return id === 'builtin' ? builtin() : verifyCustom(customEntry(id)); }
+  // Proton reads this non-secret pointer beside its own module. The token
+  // stays in the desktop profile, even with independent Steam/XDG settings.
+  const profile = path.dirname(base);
+  const profileLocator = (id, file) => platform === 'linux' && id === 'builtin' ? file + '.profile' : null;
+  const sameTarget = (a, b) => platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+  function locatorExists(file) {
+    let stat;
+    try { stat = fs.lstatSync(file); }
+    catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+    if (!stat.isFile() || stat.size !== Buffer.byteLength(profile) || fs.readFileSync(file, 'utf8') !== profile)
+      throw Error('The installed overlay profile pointer belongs to another profile or was modified.');
+    return true;
+  }
+  function trackedLocator(record) {
+    const locator = record.protonProfile && profileLocator('builtin', record.file);
+    return locator && locatorExists(locator) ? locator : null;
+  }
+  function removeLocator(record) {
+    const locator = trackedLocator(record);
+    if (locator) fs.unlinkSync(locator);
+  }
   function installation(recordId) {
     idCheck(recordId);
     const record = readJson(path.join(records, `${recordId}.json`));
     idCheck(record.sha256);
-    if (!path.isAbsolute(record.directory) || ![32, 64].includes(record.architecture) || recordId !== digest(record.directory.toLowerCase() + record.sha256)) throw Error('Invalid installation record.');
+    if (!path.isAbsolute(record.directory) || ![32, 64].includes(record.architecture) ||
+        (recordId !== installationId(record.directory, record.sha256, platform) && recordId !== digest(record.directory.toLowerCase() + record.sha256))) throw Error('Invalid installation record.');
     const filename = `dlss5-lab-overlay-${record.sha256.slice(0, 16)}.addon${record.architecture}`;
     return { ...record, id: recordId, file: path.join(record.directory, filename) };
   }
@@ -193,31 +222,49 @@ function createOverlayLibrary(root, builtinFile, forbiddenRoots = []) {
     if (binary.architecture !== targetArchitecture) throw Error('Overlay and executable architectures do not match.');
     const targetDir = fs.realpathSync(path.dirname(exe));
     for (const forbidden of forbiddenRoots) if (inside(path.resolve(forbidden), targetDir)) throw Error('The main app and toolchain directories cannot be overlay targets.');
-    if (list().installations.some(record => record.overlayId === id && record.directory.toLowerCase() === targetDir.toLowerCase() && record.sha256 !== binary.sha256 && fs.existsSync(record.file))) throw Error('Remove the previous test overlay before installing a new build.');
-    const recordId = digest(targetDir.toLowerCase() + binary.sha256);
+    const sameDirectory = list().installations.filter(record => sameTarget(record.directory, targetDir));
+    if (sameDirectory.some(record => record.overlayId === id && record.sha256 !== binary.sha256 && fs.existsSync(record.file))) throw Error('Remove the previous test overlay before installing a new build.');
+    const existing = sameDirectory.find(record => record.sha256 === binary.sha256);
+    const recordId = existing?.id || installationId(targetDir, binary.sha256, platform);
     directory(base); directory(records);
     const recordFile = path.join(records, `${recordId}.json`);
+    if (!existing && fs.existsSync(recordFile)) throw Error('Invalid installation record.');
     const destination = path.join(targetDir, `dlss5-lab-overlay-${binary.sha256.slice(0, 16)}.addon${binary.architecture}`);
-    if (fs.existsSync(recordFile)) {
-      const record = installation(recordId);
-      if (!fs.existsSync(record.file)) {
-        fs.writeFileSync(record.file, binary.data, { flag:'wx' });
-        return record;
+    const record = existing ? readJson(recordFile) : { overlayId: id, name: entry.name, directory: targetDir, architecture: binary.architecture, sha256: binary.sha256 };
+    const locator = profileLocator(record.protonProfile ? 'builtin' : id, destination);
+    const newLocator = locator && !record.protonProfile;
+    const writeLocator = newLocator || (locator && !locatorExists(locator));
+    const writeAddon = !existing || !fs.existsSync(destination);
+    if (!writeAddon && readNative(destination).sha256 !== binary.sha256) throw Error('Installed overlay was modified. Nothing was overwritten.');
+    if (locator) record.protonProfile = true;
+    const register = () => {
+      if (!existing) return fs.writeFileSync(recordFile, JSON.stringify(record), {flag:'wx'});
+      // Preserve a legacy receipt's public ID when adding its first locator.
+      const temp = path.join(records, crypto.randomUUID()+'.tmp');
+      try {
+        fs.writeFileSync(temp, JSON.stringify(record), {flag:'wx'});
+        fs.renameSync(temp, recordFile);
+      } finally { if (fs.existsSync(temp)) fs.unlinkSync(temp); }
+    };
+    let createdAddon = false, createdLocator = false;
+    try {
+      if (writeAddon) {
+        fs.writeFileSync(destination, binary.data, {flag:'wx'});
+        createdAddon = true;
       }
-      if (readNative(record.file).sha256 !== binary.sha256) throw Error('Installed overlay was modified. Nothing was overwritten.');
-      return record;
+      if (writeLocator) {
+        fs.writeFileSync(locator, profile, {flag:'wx', mode:0o600});
+        createdLocator = true;
+      }
+      if (!existing || newLocator) {
+        if (deferRegistration) deferRegistration(register); else register();
+      }
+    } catch (error) {
+      if (createdLocator) fs.unlinkSync(locator);
+      if (createdAddon && readNative(destination).sha256 === binary.sha256) fs.unlinkSync(destination);
+      throw error;
     }
-    const record = { overlayId: id, name: entry.name, directory: targetDir, architecture: binary.architecture, sha256: binary.sha256 };
-    // Exclusive creation: never overwrite any game file, including another managed copy.
-    fs.writeFileSync(destination, binary.data, { flag: 'wx' });
-    const register = () => fs.writeFileSync(recordFile, JSON.stringify(record), { flag: 'wx' });
-    if (deferRegistration) {
-      deferRegistration(register);
-      return { ...record, id: recordId, file: destination };
-    }
-    try { register(); }
-    catch (error) { if (readNative(destination).sha256 === binary.sha256) fs.unlinkSync(destination); throw error; }
-    return installation(recordId);
+    return {...record, id:recordId, file:destination};
   }
   function uninstall(recordId) {
     const record = installation(recordId);
@@ -227,11 +274,12 @@ function createOverlayLibrary(root, builtinFile, forbiddenRoots = []) {
       fs.unlinkSync(path.join(records, `${recordId}.json`));
       return;
     }
-    if (directory !== record.directory) throw Error('Installation directory changed. Nothing was removed.');
+    if (pathKey(directory) !== pathKey(record.directory)) throw Error('Installation directory changed. Nothing was removed.');
     if (fs.existsSync(record.file)) {
       if (readNative(record.file).sha256 !== record.sha256) throw Error('Overlay was modified. Nothing was removed.');
-      fs.unlinkSync(record.file);
     }
+    removeLocator(record);
+    if (fs.existsSync(record.file)) fs.unlinkSync(record.file);
     fs.unlinkSync(path.join(records, `${recordId}.json`));
   }
   function forgetMissing(recordId) {
@@ -240,9 +288,13 @@ function createOverlayLibrary(root, builtinFile, forbiddenRoots = []) {
     const record = installation(recordId);
     try { fs.lstatSync(record.file); } catch (error) {
       if (error.code !== 'ENOENT') throw error;
+      if (fs.existsSync(record.directory)) {
+        if (pathKey(fs.realpathSync(record.directory)) !== pathKey(record.directory)) throw Error('Installation directory changed.');
+        removeLocator(record);
+      }
       fs.unlinkSync(path.join(records, `${recordId}.json`));
     }
   }
-  return { list, installedRecords, add, remove, resolve, install, uninstall, forgetMissing, builtinStatus: () => builtin(false) };
+  return { list, installedRecords, add, remove, resolve, install, uninstall, forgetMissing, profileLocator, trackedLocator, builtinStatus: () => builtin(false) };
 }
-module.exports = { readNative, createOverlayLibrary };
+module.exports = { readNative, createOverlayLibrary, installationId };

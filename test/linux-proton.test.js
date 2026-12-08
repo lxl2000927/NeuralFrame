@@ -84,6 +84,18 @@ test('Linux Steam discovery keeps a secondary-library prefix separate from the S
     '9.0-204', path.join(secondaryTool, 'files', 'share', 'fonts'), path.join(secondaryTool, 'files', 'lib'), '1'
   ].join('\n'));
   assert.equal(module.exports.contextForSteamGame(games[0]).proton, path.join(secondaryTool, 'proton'));
+  for (const owner of [root, toolsLibrary]) {
+    const ge = path.join(owner, 'compatibilitytools.d', 'GE-Proton10-3');
+    fs.mkdirSync(ge, {recursive:true});
+    fs.writeFileSync(path.join(ge, 'proton'), 'fixture');
+    fs.writeFileSync(path.join(path.dirname(prefix), 'config_info'), path.join(ge, 'files', 'lib'));
+    assert.equal(module.exports.contextForSteamGame(games[0]).proton, path.join(ge, 'proton'));
+  }
+  const outside = path.join(home, 'GE-Proton99-1');
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, 'proton'), 'fixture');
+  fs.writeFileSync(path.join(path.dirname(prefix), 'config_info'), path.join(outside, 'proton'));
+  assert.ok(!protonCandidates(root, prefix).includes(path.join(outside, 'proton')));
 });
 
 test('Linux game setup and hardware profiles both read the native NVIDIA driver utility', async () => {
@@ -123,4 +135,39 @@ test('configured Proton tool is preferred for a Steam prefix', (t) => {
   fs.mkdirSync(prefix, { recursive: true });
   fs.writeFileSync(path.join(path.dirname(prefix), 'config_info'), 'Proton 9.0');
   assert.equal(protonCandidates(root, prefix)[0], path.join(root, 'steamapps', 'common', 'Proton 9.0', 'proton'));
+});
+
+test('GE-Proton-only setup uses the discovered command and the selected game prefix', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ge-proton-'));
+  t.after(() => fs.rmSync(root, {recursive:true,force:true}));
+  const tool = path.join(root, 'compatibilitytools.d', 'GE-Proton9-27', 'proton');
+  const prefix = path.join(root, 'steamapps', 'compatdata', '123', 'pfx');
+  fs.mkdirSync(path.dirname(tool), {recursive:true});
+  fs.mkdirSync(prefix, {recursive:true});
+  fs.writeFileSync(tool, 'fixture');
+  const file = require.resolve('../src/core/proton'), original = createRequire(file);
+  const module = {exports:{}}, calls = [];
+  const spawn = (...args) => {
+    calls.push(args);
+    const {EventEmitter} = require('node:events');
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    process.nextTick(() => child.emit('close', 0));
+    return child;
+  };
+  vm.runInNewContext(fs.readFileSync(file,'utf8'), {module, setTimeout, clearTimeout,
+    require:id => id === 'child_process' ? {spawn} : original(id), process:{platform:'linux',env:{}}}, {filename:file});
+  const ctx = module.exports.contextForSteamGame({steamRoot:root,protonPrefix:prefix,id:'123'});
+  const command = module.exports.createSetupRunner(ctx);
+  const game = path.join(root,'Game.exe'), setup = path.join(root,'ReShade Setup.exe');
+  assert.equal((await command(setup, [game, '--api', 'dxgi'], () => {})).code, 0);
+  assert.equal(calls.length, 1);
+  const [executable,args,options] = calls[0];
+  assert.equal(executable, tool);
+  assert.deepEqual(Array.from(args), ['run',setup,game,'--api','dxgi']);
+  assert.equal(options.env.WINEPREFIX, prefix);
+  assert.equal(options.env.STEAM_COMPAT_DATA_PATH, path.dirname(prefix));
+  assert.equal(options.env.STEAM_COMPAT_CLIENT_INSTALL_PATH, root);
+  assert.equal(options.env.STEAM_COMPAT_APP_ID, '123');
 });

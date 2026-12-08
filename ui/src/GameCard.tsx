@@ -68,6 +68,7 @@ export function gameMenuEvents(game: Game, openMenu: GameMenuHandler) {
 
 export function GameCard({
   game,
+  title = game.name,
   busy,
   scanning,
   onSelect,
@@ -75,6 +76,7 @@ export function GameCard({
   openMenu,
 }: {
   game: Game;
+  title?: string;
   busy: boolean;
   scanning: boolean;
   onSelect: (dir: string) => void;
@@ -92,21 +94,21 @@ export function GameCard({
   return (
     <article
       className="home-game-card"
-      aria-label={game.name}
+      aria-label={title}
       {...gameMenuEvents(game, openMenu)}
     >
       <div className="card-face">
         <button
           className="card-main"
-          title={game.name}
-          aria-label={game.name}
+          title={title}
+          aria-label={title}
           aria-describedby={statusId}
           onClick={() => onSelect(game.dir)}
         >
           <span className="card-cover">
             <Artwork game={game} layout="cover" />
           </span>
-          <strong className="card-title">{game.name}</strong>
+          <strong className="card-title">{title}</strong>
           <span className="card-status" id={statusId}>
             {scan?.ok ? (
               <>
@@ -131,12 +133,12 @@ export function GameCard({
           <div
             className="card-actions"
             role="group"
-            aria-label={t("{0} 操作", [game.name])}
+            aria-label={t("{0} 操作", [title])}
           >
             <button
               disabled={busy}
               title={t("更换封面")}
-              aria-label={t("更换封面：{0}", [game.name])}
+              aria-label={t("更换封面：{0}", [title])}
               onClick={() => onAction(game, "poster")}
             >
               <ImagePlus size={16} />
@@ -144,7 +146,7 @@ export function GameCard({
             <button
               disabled={busy}
               title={t("打开游戏目录")}
-              aria-label={t("打开目录：{0}", [game.name])}
+              aria-label={t("打开目录：{0}", [title])}
               onClick={() => onAction(game, "open")}
             >
               <FolderOpen size={16} />
@@ -152,7 +154,7 @@ export function GameCard({
             <button
               disabled={busy}
               title={t("隐藏游戏（可在设置中恢复）")}
-              aria-label={t("隐藏游戏：{0}", [game.name])}
+              aria-label={t("隐藏游戏：{0}", [title])}
               onClick={() => onAction(game, "hide")}
             >
               <EyeOff size={16} />
@@ -165,7 +167,7 @@ export function GameCard({
             aria-busy={scanning || undefined}
             aria-disabled={scanning || undefined}
             title={scanning ? t("正在检测…") : t("{0} · 点击重新检测", [api || "尚未识别图形 API"])}
-            aria-label={t("检测图形 API：{0}", [game.name])}
+            aria-label={t("检测图形 API：{0}", [title])}
             onClick={() => { if (!scanning) onAction(game, "scan"); }}
           >
             {apiLabel}

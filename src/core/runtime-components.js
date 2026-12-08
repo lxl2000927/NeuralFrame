@@ -77,7 +77,17 @@ const LUMENITE = {
 };
 
 function digest(file) {
-  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  const hash = crypto.createHash('sha256');
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buffer = Buffer.allocUnsafe(Math.max(1, Math.min(1024 * 1024, fs.fstatSync(fd).size)));
+    let position = 0, count;
+    while ((count = fs.readSync(fd, buffer, 0, buffer.length, position)) > 0) {
+      hash.update(buffer.subarray(0, count));
+      position += count;
+    }
+    return hash.digest('hex');
+  } finally { fs.closeSync(fd); }
 }
 
 // A cached component counts only when it is still on disk and still the pinned

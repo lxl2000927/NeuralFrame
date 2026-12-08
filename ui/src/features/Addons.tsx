@@ -9,10 +9,12 @@ import type { AddonPick, AddonRow, MessageFn } from "../types";
 
 export function Addons({
   message,
+  ask,
   active = true,
   refreshToken = 0,
 }: {
   message: MessageFn;
+  ask?: (title: string, body: string, confirm?: string) => Promise<boolean>;
   active?: boolean;
   refreshToken?: number;
 }) {
@@ -108,12 +110,16 @@ export function Addons({
                 <p className="muted path" title={row.path}>
                   {row.missing ? row.path : <>{row.file} · {row.version || t("无版本信息")} · {size(row.size ?? 0)}</>}
                 </p>
-                {row.missing && <small className="addon-tag error">{t("源文件缺失")}</small>}
-                {row.replaces && <small>{t("替换同名内置插件")}</small>}
-                {row.warn && <span className="addon-tag">{row.custom ? row.warn : t(row.warn)}</span>}
+                {(row.missing || row.replaces || row.warn) && (
+                  <div className="addon-meta-tags">
+                    {row.missing && <small className="addon-tag error">{t("源文件缺失")}</small>}
+                    {row.replaces && <span className="addon-tag">{t("替换同名内置插件")}</span>}
+                    {row.warn && <span className="addon-tag">{row.custom ? row.warn : t(row.warn)}</span>}
+                  </div>
+                )}
                 {row.caution && <p className="error">{t(row.caution)}</p>}
                 {!!row.notes?.length && (
-                  <details>
+                  <details className="addon-details">
                     <summary>{t("组件说明与提示")}</summary>
                     <ul>
                       {row.notes.map((note, i) => (
@@ -150,12 +156,22 @@ export function Addons({
                 </label>
                 {row.custom && (
                   <button
+                    type="button"
                     className="icon-button danger"
                     aria-label={t("移除 {0}", [row.label])}
                     title={t("从列表移除")}
                     disabled={busy}
                     onClick={() =>
                       void run(async () => {
+                        if (
+                          ask &&
+                          !(await ask(
+                            t("移除附加组件"),
+                            t("从列表中移除“{0}”？不会删除原始文件。", [row.label]),
+                            t("移除"),
+                          ))
+                        )
+                          return;
                         if (!(await getBridge().addonRemove(row.path)))
                           throw Error(t("操作未完成"));
                         await load();
@@ -163,7 +179,7 @@ export function Addons({
                       })
                     }
                   >
-                    <Trash2 size={15} />
+                    <Trash2 size={15} aria-hidden="true" />
                   </button>
                 )}
               </div>
@@ -182,49 +198,57 @@ export function Addons({
       {pending && (
         <Modal
           title={t("添加附加组件")}
+          closeDisabled={busy}
           onClose={() => {
             if (!busy) setPending(null);
           }}
           footer={
             <>
-              <button disabled={busy} onClick={() => setPending(null)}>
+              <button type="button" disabled={busy} onClick={() => setPending(null)}>
                 {t("取消")}
               </button>
               <button
+                type="submit"
+                form="addon-add-form"
                 className="primary"
-                disabled={busy}
-                onClick={() =>
-                  void run(async () => {
-                    setSaveError("");
-                    try {
-                      if (
-                        !(await getBridge().addonSave({
-                          path: pending.path,
-                          name,
-                          description,
-                          tag,
-                        }))
-                      )
-                        throw Error(t("保存失败"));
-                      setPending(null);
-                      await load();
-                      message(t("已添加组件文件"), "ok");
-                    } catch (e) {
-                      setSaveError(errorText(e));
-                    }
-                  })
-                }
+                disabled={busy || !name.trim()}
               >
                 {t("保存")}
               </button>
             </>
           }
         >
-          <p className="path">{pending.path}</p>
+          <p className="path" data-copyable title={pending.path}>{pending.path}</p>
           <p className="muted">
             {pending.version || t("无版本信息")} · {size(pending.size)}
           </p>
-          <div className="form-stack">
+          <form
+            id="addon-add-form"
+            className="form-stack"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (busy || !name.trim()) return;
+              void run(async () => {
+                setSaveError("");
+                try {
+                  if (
+                    !(await getBridge().addonSave({
+                      path: pending.path,
+                      name: name.trim(),
+                      description,
+                      tag,
+                    }))
+                  )
+                    throw Error(t("保存失败"));
+                  setPending(null);
+                  await load();
+                  message(t("已添加组件文件"), "ok");
+                } catch (err) {
+                  setSaveError(errorText(err));
+                }
+              });
+            }}
+          >
             <label>
               {t("组件名称")}
               <input
@@ -253,7 +277,7 @@ export function Addons({
                 disabled={busy}
               />
             </label>
-          </div>
+          </form>
           <p className="muted">
             {t(
               "保存后加入列表，启用状态需要单独选择。移除列表项不会删除原始文件。",

@@ -22,7 +22,7 @@ if ($LASTEXITCODE -ne 0) { throw 'ImGui ABI adapter compilation failed.' }
 $arguments = @('c++', '-target', 'x86_64-windows-gnu', '-std=c++17', '-O2', '-shared', '-static', '-fms-extensions', '-DWIN32_LEAN_AND_MEAN', '-DNOMINMAX', $profileDefine, '-I', $sdk, (Join-Path $appRoot 'overlay/overlay.cpp'), '-o', (Join-Path $output 'dlss5-lab-overlay.addon64'))
 if ($Smoke) { $arguments += '-DLAB_OVERLAY_SMOKE' }
 if ($RenoDxProbe) { $arguments += @('-DLAB_RENODX_PROBE', '-ladvapi32') }
-$arguments += @($abiObject, '-ladvapi32')
+$arguments += @($abiObject, '-ladvapi32', '-lws2_32')
 & $zig @arguments
 if ($LASTEXITCODE -ne 0) { throw 'Overlay compilation failed.' }
 Copy-Item -LiteralPath (Join-Path $sdk 'LICENSE-ReShade.md'), (Join-Path $sdk 'LICENSE-ImGui.txt') -Destination $output

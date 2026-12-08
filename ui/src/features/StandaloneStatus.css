@@ -32,7 +32,6 @@
   @media (prefers-reduced-transparency: no-preference) and (forced-colors: none) {
     :root:not([data-safe-graphics="true"]) .standalone-status {
       background: var(--panel-fill), var(--glass-l2);
-      backdrop-filter: var(--glass-blur-l2);
     }
   }
 }

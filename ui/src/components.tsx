@@ -1,3 +1,4 @@
+export { Checkbox, Switch } from "./liquid-glass/controls";
 import { t } from "./i18n";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Gamepad2, X, LoaderCircle } from "lucide-react";
@@ -132,29 +133,6 @@ export function Row({
     </div>
   );
 }
-export function Switch({
-  checked,
-  disabled = false,
-  onChange,
-  "aria-label": ariaLabel,
-}: {
-  checked: boolean;
-  disabled?: boolean;
-  onChange: (checked: boolean) => void;
-  "aria-label"?: string;
-}) {
-  return (
-    <input
-      type="checkbox"
-      role="switch"
-      className="toggle-switch"
-      aria-label={ariaLabel}
-      checked={checked}
-      disabled={disabled}
-      onChange={(e) => onChange(e.target.checked)}
-    />
-  );
-}
 export function Empty({ children }: { children: ReactNode }) {
   return <div className="empty-state">{children}</div>;
 }
@@ -203,6 +181,19 @@ export function Loading({
     </div>
   );
 }
+const openModals: HTMLDialogElement[] = [];
+const modalListeners = new Set<() => void>();
+const notifyModals = () => { modalListeners.forEach(fn => fn()); };
+export function useTopModal(): HTMLDialogElement | null {
+  const [top, setTop] = useState<HTMLDialogElement | null>(() => openModals[openModals.length - 1] ?? null);
+  useEffect(() => {
+    const sync = () => setTop(openModals[openModals.length - 1] ?? null);
+    sync();
+    modalListeners.add(sync);
+    return () => { modalListeners.delete(sync); };
+  }, []);
+  return top;
+}
 export function Modal({
   title,
   children,
@@ -211,6 +202,7 @@ export function Modal({
   onCancel = onClose,
   className = "",
   dismissOnBackdrop = false,
+  closeDisabled = false,
 }: {
   title: string;
   children: ReactNode;
@@ -219,6 +211,7 @@ export function Modal({
   onCancel?: () => void;
   className?: string;
   dismissOnBackdrop?: boolean;
+  closeDisabled?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const backdropPress = useRef(false);
@@ -227,7 +220,12 @@ export function Modal({
     const dialog = ref.current!;
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     dialog.showModal();
+    openModals.push(dialog);
+    notifyModals();
     return () => {
+      const idx = openModals.lastIndexOf(dialog);
+      if (idx >= 0) openModals.splice(idx, 1);
+      notifyModals();
       dialog.close();
       if (previousFocus?.isConnected) previousFocus.focus({preventScroll: true});
     };
@@ -257,11 +255,13 @@ export function Modal({
       <header>
         <h2 id={titleId}>{t(title)}</h2>
         <button
+          type="button"
           className="icon-button"
           aria-label={t("关闭对话框")}
+          disabled={closeDisabled}
           onClick={onClose}
         >
-          <X />
+          <X aria-hidden="true" />
         </button>
       </header>
       <div className="modal-body">{children}</div>

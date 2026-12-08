@@ -66,37 +66,60 @@ async function isStaged(asset, currentImage) {
     throw error;
   }
 }
-async function download(asset,currentImage,{fetchImpl,onProgress=()=>{},signal}={}){
+async function download(asset,currentImage,{fetchImpl,onProgress=()=>{},signal,idleTimeoutMs=60_000}={}){
   const current=path.resolve(currentImage),directory=path.join(path.dirname(current),'.neuralframe-update');
   await fs.promises.mkdir(directory,{recursive:true});
   const staged=stagedPath(asset,current),partial=staged+'.part';
   await fs.promises.rm(partial,{force:true});
-  const response=await fetchImpl(asset.url,{headers:{Accept:'application/octet-stream'},signal});
-  if(!response.ok)throw Error(`AppImage 下载失败（${response.status}）`);
-  const length=Number(response.headers.get('content-length'));
-  if(Number.isFinite(length)&&length>0&&length!==asset.size)throw Error('下载服务器返回了不同的 AppImage 大小');
-  if(!response.body?.getReader)throw Error('更新通道不支持流式下载');
-  const reader=response.body.getReader(),hash=crypto.createHash('sha512');let received=0, output;
+  const timeout = new AbortController();
+  const active = signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal;
+  let timer, reader, output, received = 0;
+  const hash = crypto.createHash('sha512');
+  const cancelReader = () => { void reader?.cancel(active.reason).catch(()=>{}); };
+  const resetTimeout = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => timeout.abort(Error('AppImage 下载超时，请重试。')), idleTimeoutMs);
+  };
   try{
+    active.throwIfAborted();
+    resetTimeout();
+    const response=await fetchImpl(asset.url,{headers:{Accept:'application/octet-stream'},signal:active});
+    reader=response.body?.getReader();
+    active.addEventListener('abort',cancelReader,{once:true});
+    active.throwIfAborted();
+    if(!response.ok)throw Error(`AppImage 下载失败（${response.status}）`);
+    const length=Number(response.headers.get('content-length'));
+    if(Number.isFinite(length)&&length>0&&length!==asset.size)throw Error('下载服务器返回了不同的 AppImage 大小');
+    if(!reader)throw Error('更新通道不支持流式下载');
     output=await fs.promises.open(partial,'wx',0o755);
     while(true){
-      const{done,value}=await reader.read();if(done)break;
+      const{done,value}=await reader.read();
+      active.throwIfAborted();
+      if(done)break;
       const chunk=Buffer.from(value);received+=chunk.length;
+      if(chunk.length)resetTimeout();
       if(received>asset.size)throw Error('AppImage 超出发布大小，已停止下载');
       await output.writeFile(chunk);
       hash.update(chunk);
       onProgress({phase:'download',received,total:asset.size});
     }
     if(received!==asset.size||hash.digest('base64')!==asset.sha512)throw Error('AppImage 大小或 SHA-512 校验失败');
+    clearTimeout(timer);
     await output.close(); output=undefined;
-    await fs.promises.chmod(partial,0o755);await fs.promises.rename(partial,staged);
+    await fs.promises.chmod(partial,0o755);
+    active.throwIfAborted();
+    await fs.promises.rename(partial,staged);
     onProgress({phase:'verified',received,total:asset.size});return{staged};
   }catch(error){
-    void reader.cancel(error).catch(()=>{});
+    void reader?.cancel(error).catch(()=>{});
     if(output)await output.close().catch(()=>{});
     await fs.promises.rm(partial,{force:true}).catch(()=>{});
-    throw error;
-  }finally{reader.releaseLock();}
+    throw active.aborted ? active.reason : error;
+  }finally{
+    clearTimeout(timer);
+    active.removeEventListener('abort', cancelReader);
+    reader?.releaseLock();
+  }
 }
 async function syncPath(file) {
   if (process.platform !== 'linux') return;

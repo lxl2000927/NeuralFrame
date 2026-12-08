@@ -22,4 +22,8 @@ test('captured keys and combinations are accepted by the actual overlay preferen
 test('reserved keys, modifier-only events and unsupported keys cannot be saved', () => {
   for (const code of ['Home', 'Escape', 'Tab', 'ControlLeft', 'ShiftLeft', 'AltLeft', 'MetaLeft', 'Enter', 'F0', 'F25', 'Numpad1', 'Unidentified']) assert.equal(keyFromEvent(event(code)), null, code);
   assert.equal(keyFromEvent(event('KeyO', { metaKey: true })), null);
+  for (const ctrlKey of [true, false]) {
+    assert.equal(keyFromEvent(event('F7', {ctrlKey})), null);
+    assert.throws(() => validate({...defaults(), hotkey:{key:118,mods:Number(ctrlKey)}}), /F7/);
+  }
 });

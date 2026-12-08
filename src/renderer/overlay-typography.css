@@ -5,4 +5,4 @@ body, button, input, select, textarea, [data-overlay-theme] .ol-panel.ol-compact
 body { font-size: 14px; line-height: 1.55; }
 :root[data-theme="light"] { --muted: #566574; --dim: #647282; }
 :root[data-theme="dark"] { --muted: #b1bdcc; --dim: #9ba9ba; }
-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+button:focus-visible { outline: 2px solid var(--ol-accent, var(--accent)); outline-offset: 3px; }

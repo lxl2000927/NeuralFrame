@@ -4,7 +4,8 @@ const { expect } = require('@playwright/test');
 
 async function checkPill(target, axis) {
   const sample = await target.evaluate(async (button, axis) => {
-    const pill = button.closest('[data-pill-ready]').querySelector('.sliding-pill');
+    const track = button.closest('.sliding-segments, [data-pill-ready]');
+    const pill = track.querySelector(':scope > :is(.sliding-pill, .segment-thumb)');
     const coordinate = () => new DOMMatrixReadOnly(getComputedStyle(pill).transform)[axis];
     const frame = () => new Promise(requestAnimationFrame);
     await Promise.allSettled(pill.getAnimations().map(a => a.finished));
@@ -112,8 +113,8 @@ module.exports = async function verifySurfaceMotion(app, page, output) {
     await page.evaluate(safe=>{document.documentElement.dataset.safeGraphics=String(safe);},safe);
     if (safe) {
       await checkGlow(apply,false);
-      const thumb=page.locator('input.toggle-switch').first();
-      assert.equal(await thumb.evaluate(el=>getComputedStyle(el,'::before').transitionDuration),'0s');
+      const thumb=page.locator('button[role="switch"] .liquid-thumb').first();
+      assert.equal(await thumb.evaluate(el=>getComputedStyle(el).transitionDuration),'0s');
       await details.locator('summary').press('Enter');
       assert.ok(await details.evaluate(el=>el.open && el.getAnimations({subtree:true}).length===0));
       await details.locator('summary').press('Enter');
@@ -129,7 +130,7 @@ module.exports = async function verifySurfaceMotion(app, page, output) {
     await page.mouse.move(1,1);
     await page.mouse.up();
   }
-  await page.evaluate(()=>delete document.documentElement.dataset.safeGraphics);
+  await page.evaluate(()=>{document.documentElement.dataset.safeGraphics="false";});
   await page.emulateMedia({reducedMotion:'reduce'});
   await checkGlow(apply,false);
   await details.locator('summary').press('Space');
@@ -139,4 +140,17 @@ module.exports = async function verifySurfaceMotion(app, page, output) {
   for (const [state,ratio] of Object.entries(contrasts)) assert.ok(ratio >= 4.5, state+' contrast '+ratio);
   console.log('Light primary contrast',Object.fromEntries(Object.entries(contrasts).map(([key,value])=>[key,Number(value.toFixed(2))])));
   if (output) await page.screenshot({path:path.join(output,'game-light-primary-1440.png'),animations:'disabled'});
+  await page.setViewportSize({width:960,height:640});
+  await nav.getByRole('button',{name:'Home',exact:true}).click();
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await checkPill(page.getByRole('radio',{name:/Favorites/}), 'm41');
+  await page.setViewportSize({width:420,height:640});
+  const home = page.getByRole('radiogroup',{name:'Home'});
+  assert.ok(await home.getByRole('radio').evaluateAll(buttons => buttons.every(button => {
+    const label = document.createRange();
+    label.selectNodeContents(button);
+    const text = label.getBoundingClientRect(), box = button.getBoundingClientRect();
+    return text.left >= box.left && text.right <= box.right && text.height <= box.height;
+  })), 'Compact home labels fit their segments at the largest English text size');
 };
+module.exports.buttonContrast = buttonContrast;

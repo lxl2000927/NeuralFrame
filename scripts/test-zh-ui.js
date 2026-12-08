@@ -10,7 +10,7 @@ const extra=`
  enhancedModels:async()=>({models:[],defaultModelId:'310.8.SF-v2'}),
  enhancedStatus:async()=>({hardwareProfile:'rtx40_laptop',neural:{mode:'latest_compatible'},mfg:{currentConfig:{installed:true,mode:'fixed',multiplier:3}},diagnostics:{},hardware:{gpu:{name:'NVIDIA GeForce RTX 4070 Laptop GPU'}}}),
  overlays:async()=>({ok:true,value:{overlays:[],installations:[],errors:[]}}),
- overlayPreferences:async()=>({ok:true,value:{enabled:true,theme:'green',hotkey:{key:119,mods:0}}}),
+ overlayPreferences:async()=>({ok:true,value:{enabled:true,theme:'blue',hotkey:{key:119,mods:0}}}),
  overlayState:async()=>({running:true,addonPresent:true}),
 `;
 let fixture=fs.readFileSync(path.join(root,'test/fixtures/game-filters-preload.js'),'utf8');

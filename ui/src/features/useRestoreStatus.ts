@@ -16,14 +16,19 @@ export function useRestoreStatus(
     error?: string;
   }>();
   useEffect(() => {
-    if (!active || !dir) return;
+    if (!active || !dir) {
+      setResult(undefined);
+      return;
+    }
     let current = true;
     const read = async () => {
       try {
         const { canRestore } = await getBridge().restoreStatus(dir);
-        if (current) setResult({ dir, revision, refreshToken, canRestore });
+        if (current) {
+          setResult({ dir, revision, refreshToken, canRestore });
+        }
       } catch (error) {
-        if (current)
+        if (current) {
           setResult({
             dir,
             revision,
@@ -31,6 +36,7 @@ export function useRestoreStatus(
             canRestore: false,
             error: errorText(error),
           });
+        }
       }
     };
     void read();

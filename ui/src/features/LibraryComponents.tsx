@@ -1,6 +1,7 @@
 import {
   memo,
   useCallback,
+  useDeferredValue,
   useEffect,
   useId,
   useLayoutEffect,
@@ -25,7 +26,8 @@ import {
 import { createPortal } from "react-dom";
 import { t, dateTime, useLanguage } from "../i18n";
 import { Modal, Select } from "../components";
-import { SlidingPill } from "../SlidingPill";
+import { LibrarySearch } from "../GlassControls";
+import { SlidingSegments } from "../SlidingSegments";
 import { LibraryHistoryRows } from "./LibraryHistoryRows";
 import { size } from "../domain";
 import { getBridge } from "../bridge";
@@ -34,7 +36,7 @@ import {
   applicationLabels,
   applicationVerdict,
   catalogAdditionResolver,
-  componentCategories,
+  libraryCategory,
   emptyFilters,
   filterLibrary,
   groupLibrary,
@@ -46,7 +48,7 @@ import {
   versionSources,
   versionProjectEvidence,
 } from "./libraryCatalog";
-import type { CatalogFilters, LibraryVersion } from "./libraryCatalog";
+import type { CatalogFilters, ComponentGroup, LibraryVersion } from "./libraryCatalog";
 import type { ComponentAddition, Library, Updates } from "../types";
 import "./Library.css";
 import "./LibraryAdditions.css";
@@ -65,6 +67,32 @@ const categories = [
   ["runtime", "运行库与加载"],
   ["internal", "软件内置"],
 ];
+const CategoryPicker = memo(function CategoryPicker({groups, data, category, onChange}: {
+  groups: ComponentGroup[]; data: Library; category: string; onChange: (value: string) => void;
+}) {
+  useLanguage();
+  const counts = new Map<string, number>([["all", groups.length]]);
+  for (const {component} of groups) {
+    const id = libraryCategory(component, data);
+    counts.set(id, (counts.get(id) || 0) + 1);
+  }
+  const options = categories.map(([value, label]) => {
+    const count = counts.get(value) || 0;
+    return {value, name:t(label), count, countLabel:t("{0} 类", [count])};
+  });
+  return <div className="component-category-picker">
+    <SlidingSegments className="component-category-segments" label={t("组件分类")} value={category}
+      items={options.map(({value, name, count, countLabel}) => ({
+        value, label:<span className="component-category-label">{name} <span className="component-category-count" aria-hidden="true">{count}</span>
+          <span className="component-count-description">{countLabel}</span></span>,
+      }))} onChange={onChange}/>
+    <div className="component-category-menu">
+      <span>{t("组件分类")}</span>
+      <Select label="组件分类" value={category} onChange={onChange}
+        options={options.map(({value, name, countLabel}) => [value, name + " · " + countLabel])}/>
+    </div>
+  </div>;
+});
 const purposes: Record<string, string> = {
   "dlss-nr": "神经渲染模型；不同来源和架构的版本分别保留。",
   "renodx-nr": "在 ReShade / RenoDX 路线中调用神经渲染模型。",
@@ -825,12 +853,16 @@ export function LibraryComponents({
     id: string;
   } | null>(null);
   const [located, setLocated] = useState<ComponentAddition | null>(null);
+  const [bypassFilters, setBypassFilters] = useState(false);
+  const [revealedComponent, setRevealedComponent] = useState<string | null>(null);
   const handledLocate = useRef<number | null>(null);
   const beforeLocate = useRef<{page:HTMLElement; top:number} | null>(null);
   useLayoutEffect(() => {
     if (!active) {
       setSelected(null);
       setLocated(null);
+      setBypassFilters(false);
+      setRevealedComponent(null);
       opener.current = null;
       beforeLocate.current = null;
     }
@@ -845,6 +877,8 @@ export function LibraryComponents({
     if (page && !beforeLocate.current) beforeLocate.current = {page, top:page.scrollTop};
     setSelected(null);
     setLocated(locateAddition.item);
+    setBypassFilters(true);
+    setRevealedComponent(locateAddition.item.component);
   }, [active, locateAddition]);
   const preserveScroll = useCallback((change: () => void) => {
     const page = catalog.current?.closest<HTMLElement>(".page-scroll");
@@ -871,6 +905,8 @@ export function LibraryComponents({
     const origin = beforeLocate.current;
     beforeLocate.current = null;
     setLocated(null);
+    setBypassFilters(false);
+    setRevealedComponent(null);
     if (!origin) {
       preserveScroll(() => setSelected(null));
       return;
@@ -893,6 +929,8 @@ export function LibraryComponents({
     () => groupLibrary(data, candidates),
     [data, candidates],
   );
+  const selectCategory = useCallback((category: string) =>
+    setFilters(current => current.category === category ? current : {...current, category}), []);
   const resolveAddition = useMemo(() => catalogAdditionResolver(groups), [groups]);
   const recent = useMemo(() => {
     const rows = new Map<LibraryVersion, ComponentAddition[]>();
@@ -908,8 +946,13 @@ export function LibraryComponents({
     return {rows, releases};
   }, [resolveAddition, recentAdditions]);
   const locatedRow = located && resolveAddition(located)?.row;
-  const filters = locatedRow ? emptyFilters : savedFilters;
-  const effectiveFilters = filters;
+  const bypassing = bypassFilters && (!!locatedRow || !!selected);
+  const filters = bypassing ? emptyFilters : savedFilters;
+  const deferredQuery = useDeferredValue(savedFilters.query);
+  const {category, local, application, source} = filters;
+  const resultQuery = bypassing ? "" : deferredQuery;
+  const effectiveFilters = useMemo(() => ({query:resultQuery, category, local, application, source}),
+    [resultQuery, category, local, application, source]);
   const filtering =
     !!effectiveFilters.query.trim() ||
     [
@@ -917,13 +960,13 @@ export function LibraryComponents({
       effectiveFilters.application,
       effectiveFilters.source,
     ].some((value) => value !== "all");
-  const historyFilterKey = JSON.stringify(effectiveFilters);
   const filtered = useMemo(() => filterLibrary(groups, data, effectiveFilters, actions.gpuSm, actions.nvidiaPresent),
     [groups, data, effectiveFilters, actions.gpuSm, actions.nvidiaPresent]);
   const visible = filtered.filter(
     (g) =>
       !data.definitions[g.component]?.internal ||
       g.component === located?.component ||
+      (bypassing && g.component === revealedComponent) ||
       showInternal ||
       filtering ||
       filters.category === "internal",
@@ -945,16 +988,17 @@ export function LibraryComponents({
   const paired = selectedGroup && selectedGroup.versions.find((v) => v.pack);
   const navigableRows = useMemo(() => {
     const items: { component: string; row: LibraryVersion }[] = [];
+    if (!selectedRow) return items;
     for (const { component, versions } of visible) {
       if (!versions.length) continue;
       items.push({ component, row: versions[0] });
-      const revealing = !!locatedRow && located?.component === component;
+      const revealing = (!!locatedRow && located?.component === component) || (bypassing && revealedComponent === component);
       if ((expanded.has(component) || revealing || filtering) && versions.length > 1) {
         for (const row of versions.slice(1)) items.push({ component, row });
       }
     }
     return items;
-  }, [visible, expanded, filtering, located, locatedRow]);
+  }, [visible, expanded, filtering, located, locatedRow, bypassing, revealedComponent, selectedRow]);
   const selectedIndex = selectedGroup && selectedRow
     ? navigableRows.findIndex((item) => item.component === selectedGroup.component && item.row.id === selectedRow.id)
     : -1;
@@ -967,6 +1011,7 @@ export function LibraryComponents({
     rowEl?.scrollIntoView({ block: "nearest", behavior: "instant" });
   }, [navigableRows]);
   const versionCount = visible.reduce((n, g) => n + g.versions.length, 0);
+  const totalVersions = useMemo(() => groups.reduce((n, g) => n + g.versions.length, 0), [groups]);
   const filterChips = [
     { key: "query" as const, value: filters.query.trim(), label: t("搜索") },
     {
@@ -994,83 +1039,33 @@ export function LibraryComponents({
   return (
     <div className="component-catalog" ref={catalog}>
       <div className="component-toolbar">
-        <div className="search-box">
-          <Search size={17} aria-hidden="true" />
-          <input
-            ref={searchInput}
-            aria-label={t("搜索组件")}
-            placeholder={t("搜索名称、版本、文件或来源…")}
-            value={filters.query}
-            onChange={(e) => patch({ query: e.target.value })}
-            onKeyDown={(e) => {
-              if (e.key === "Escape" && filters.query && !e.nativeEvent.isComposing) {
-                e.stopPropagation();
-                patch({ query: "" });
-              }
-            }}
-          />
-          {filters.query && (
-            <button
-              type="button"
-              className="search-clear"
-              aria-label={t("清除搜索")}
-              title={t("清除搜索")}
-              onClick={() => {
-                patch({ query: "" });
-                searchInput.current?.focus();
-              }}
-            >
-              <X size={14} aria-hidden="true" />
-            </button>
-          )}
-        </div>
+        <LibrarySearch input={searchInput} label={t("搜索组件")} placeholder={t("搜索名称、版本、文件或来源…")}
+          value={filters.query} change={query => patch({ query })}/>
         {toolbar}
       </div>
       <div className="component-navigation">
-        <div
-            className="component-tabs"
-            role="group"
-            aria-label={t("组件分类")}
-          >
-            <SlidingPill activeSelector='button[aria-pressed="true"]' activeKey={filters.category} />
-            {categories.map(([id, label]) => (
-              <button
-                key={id}
-                aria-pressed={filters.category === id}
-                onClick={() => patch({ category: id })}
-              >
-                {t(label)}
-                <small>
-                  {t("{0} 类", [
-                    groups.filter(
-                      (g) =>
-                        id === "all" ||
-                        (data.definitions[g.component]?.internal
-                          ? "internal"
-                          : componentCategories[g.component] || "runtime") ===
-                          id,
-                    ).length,
-                  ])}
-                </small>
-              </button>
-            ))}
-          </div>
+        <CategoryPicker groups={groups} data={data} category={filters.category} onChange={selectCategory}/>
         <button
+          type="button"
           className="component-filter-toggle"
           aria-expanded={filtersOpen}
           aria-controls={filterId}
           onClick={() => setFiltersOpen((value) => !value)}
         >
-          <SlidersHorizontal size={14} />
+          <SlidersHorizontal size={14} aria-hidden="true" />
           {t("筛选")}
-          {filterChips.length > 0 && <small>{filterChips.length}</small>}
+          {filterChips.filter((chip) => chip.key !== "query").length > 0 && (
+            <span className="managed-count">
+              {filterChips.filter((chip) => chip.key !== "query").length}
+            </span>
+          )}
         </button>
         <span
           className="component-result-count"
-          aria-live="polite"
+          data-measure={t("显示 {0} 类组件 · {1} 个版本", [groups.length, totalVersions])}
           title={t("版本数量包含折叠的历史版本与其他来源。")}
         >
-          {t("显示 {0} 类组件 · {1} 个版本", [visible.length, versionCount])}
+          <span aria-live="polite">{t("显示 {0} 类组件 · {1} 个版本", [visible.length, versionCount])}</span>
         </span>
       </div>
       <div id={filterId} className="component-filters" hidden={!filtersOpen}>
@@ -1117,10 +1112,11 @@ export function LibraryComponents({
           />
         </div>
       </div>
-      {(filtering || filters.category !== "all") && (
+      {filterChips.length > 0 && (
         <div className="component-filter-chips">
           {filterChips.map((chip) => (
             <button
+              type="button"
               key={chip.key}
               title={chip.value}
               aria-label={t("移除筛选：{0}", [chip.label])}
@@ -1131,10 +1127,11 @@ export function LibraryComponents({
               <span>
                 {chip.label} · {chip.value}
               </span>
-              <X size={12} />
+              <X size={12} aria-hidden="true" />
             </button>
           ))}
           <button
+            type="button"
             className="component-text-button"
             onClick={() => setFilters(emptyFilters)}
           >
@@ -1144,7 +1141,7 @@ export function LibraryComponents({
       )}
       <div className="component-workspace">
         <div className="component-list-area">
-          <div className="component-list">
+          <div className="component-list" aria-busy={resultQuery !== filters.query}>
             <table>
               <thead>
                 <tr>
@@ -1170,7 +1167,9 @@ export function LibraryComponents({
                       groupAdditions={versions.reduce((n,row) => n + (recent.rows.get(row)?.length || 0), 0)} recent={recent.rows.get(first)}
                       historyCount={filtering ? 0 : versions.length - 1} />
                     {(isExpanded || filtering) && versions.length > 1 && (
-                      <LibraryHistoryRows key={historyFilterKey} versions={versions} reveal={revealing ? locatedRow : undefined} renderRow={row => (
+                      <LibraryHistoryRows versions={versions}
+                        initialRows={filtering && visible.length > 1 && !isExpanded ? 1 : undefined}
+                        reveal={revealing ? locatedRow : undefined} renderRow={row => (
                         <CatalogVersionRow key={row.id} row={row} {...rowProps} history selected={selectedRow?.id === row.id} recent={recent.rows.get(row)} />
                       )} />
                     )}

@@ -18,6 +18,7 @@ function load(root) {
   const windowEvents = new Map();
   const appEvents = new Map();
   const built = [];
+  const quits = { attempts: 0, accepted: 0 };
   const win = {
     on: (name, fn) => windowEvents.set(name, fn),
     once() {}, loadFile() {}, show() {}, focus() {}, restore() {},
@@ -32,7 +33,12 @@ function load(root) {
   const stubs = {
     electron: {
       app: { setAppUserModelId() {}, whenReady: () => ({ then() {} }), on: (n, fn) => appEvents.set(n, fn),
-        getPath: () => root, requestSingleInstanceLock: () => true, quit() {} },
+        getPath: () => root, requestSingleInstanceLock: () => true, quit() {
+          quits.attempts++;
+          let prevented = false;
+          appEvents.get('before-quit')({ preventDefault() { prevented = true; } });
+          if (!prevented) quits.accepted++;
+        } },
       ipcMain: { handle: (name, fn) => handlers.set(name, fn), on() {} },
       BrowserWindow: function () { tray.madeWindow = true; return win; },
       Tray: function () { tray.made += 1; return tray; },
@@ -46,7 +52,7 @@ function load(root) {
   vm.runInContext(fs.readFileSync(main, 'utf8'), context, { filename: main });
   // createWindow is only called from whenReady, which the stub never resolves.
   vm.runInContext('createWindow();', context);
-  return { handlers, windowEvents, win, tray, built, context };
+  return { handlers, windowEvents, win, tray, built, context, quits };
 }
 
 test('closing the window hides it to the tray by default, and Quit is the only way out', async (t) => {
@@ -108,3 +114,42 @@ test('the tray menu speaks whatever language the renderer is showing', async (t)
   await app.handlers.get('set-tray-labels')({}, { show: 7 });
   assert.equal(app.built.at(-1)[0].label, 'فتح DLSS 5 Swapper', 'the last good labels stand');
 });
+
+for (const entry of ['close', 'tray']) {
+  test(entry + ' quit preserves the window until the current deployment settles', async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'swapper-quit-write-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const app = load(root);
+    const gate = Promise.withResolvers();
+    app.context.write = async () => {
+      await gate.promise;
+      if (entry === 'tray') throw Error('rolled back');
+      return {ok:true};
+    };
+    const pending = vm.runInContext('exclusiveMutation(write)', app.context);
+    const closeWindow = () => {
+      let stopped = false;
+      app.windowEvents.get('close')({preventDefault() { stopped = true; }});
+      return stopped;
+    };
+    if (entry === 'tray') {
+      assert.equal(closeWindow(), true);
+      assert.equal(app.win.hidden, true, 'ordinary close still parks a running deployment');
+      assert.equal(vm.runInContext('quitRequested', app.context), false);
+      app.built.at(-1)[2].click();
+    } else {
+      await app.handlers.get('set-close-to-tray')({}, false);
+    }
+    assert.equal(closeWindow(), true);
+    assert.equal(closeWindow(), true);
+    assert.equal(app.quits.accepted, 0);
+    assert.equal((await vm.runInContext('exclusiveMutation(() => { throw Error("unexpected write"); })', app.context)).code, 'errJobBusy');
+    const attempts = app.quits.attempts;
+    gate.resolve();
+    assert.equal((await pending).ok, entry === 'close');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(app.quits.attempts, attempts + 1);
+    assert.equal(app.quits.accepted, 1);
+    assert.equal(closeWindow(), false);
+  });
+}

@@ -33,7 +33,7 @@ const snapshot={root:'QA',warnings:[],definitions:{'mfg-renodx':{name:'MFG 解�
   await expect(save).toBeDisabled();
   if(process.env.NEURALFRAME_QA_OUT)await p.screenshot({path:path.join(process.env.NEURALFRAME_QA_OUT,'download-sources.png')});
   const catalog=p.locator('.component-catalog');
-  await catalog.getByRole('textbox',{name:'搜索组件'}).fill('mavismmg');
+  await catalog.getByRole('searchbox',{name:'搜索组件'}).fill('mavismmg');
   const cached=catalog.locator('[data-version-id="release:invalid"]');
   await expect(cached.getByRole('button',{name:'校验缓存',exact:true})).toBeEnabled();
   await p.evaluate(()=>window.qa.holdNextUpdateCheck());
@@ -181,7 +181,7 @@ const snapshot={root:'QA',warnings:[],definitions:{'mfg-renodx':{name:'MFG 解�
   const recentAdditions={checkedAt:new Date().toISOString(),items};
   const next={...snapshot,updates:{...snapshot.updates,candidates:[...snapshot.updates.candidates,...history],
     recentAdditions,freshAdditions:items}};
-  const search=catalog.getByRole('textbox',{name:'搜索组件'});
+  const search=catalog.getByRole('searchbox',{name:'搜索组件'});
   await search.fill('no matching component');
   await p.evaluate(value=>window.qa.setComponentStatusFixture(value),next);
   await catalog.getByRole('button',{name:'检查更新',exact:true}).click();

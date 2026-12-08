@@ -357,12 +357,14 @@ export const componentCategories: Record<string, string> = {
 };
 export type CatalogFilters = { query: string; category: string; local: string; application: string; source: string };
 export const emptyFilters: CatalogFilters = {query: "", category: "all", local: "all", application: "all", source: "all"};
+export function libraryCategory(component: string, data: Library) {
+  return data.definitions[component]?.internal ? "internal" : componentCategories[component] || "runtime";
+}
 export function filterLibrary(groups: ComponentGroup[], data: Library, filters: CatalogFilters, gpuSm: string | null, nvidiaPresent?: boolean | null): ComponentGroup[] {
   const terms = filters.query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   return groups.flatMap(group => {
     const def = data.definitions[group.component];
-    const category = def?.internal ? "internal" : componentCategories[group.component] || "runtime";
-    if (filters.category !== "all" && filters.category !== category) return [];
+    if (filters.category !== "all" && filters.category !== libraryCategory(group.component, data)) return [];
     const versions = group.versions.filter(row => {
       if (filters.local !== "all" && filters.local !== localState(row)) return false;
       if (filters.application !== "all" && filters.application !== applicationState(row, gpuSm, nvidiaPresent)) return false;
@@ -377,6 +379,7 @@ export function filterLibrary(groups: ComponentGroup[], data: Library, filters: 
         ...(row.pack?.files || []).map(f => f.path)].filter(Boolean).join(" ").toLocaleLowerCase();
       return terms.every(term => text.includes(term));
     });
-    return versions.length ? [{...group, versions}] : [];
+    if (!versions.length) return [];
+    return [versions.length === group.versions.length ? group : {...group, versions}];
   });
 }

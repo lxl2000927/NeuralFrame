@@ -26,7 +26,9 @@ if (process.argv.includes('--restart-debug')) {
   const until = Date.now() + 10000;
   for (;;) {
     try { await fetch(origin, { method: 'HEAD', signal: AbortSignal.timeout(500) }); }
-    catch { break; }
+    catch (error) {
+      if (error?.cause?.code === 'ECONNREFUSED' || error?.code === 'ECONNREFUSED') break;
+    }
     if (Date.now() >= until) throw Error('The current session still owns the development port. Finish its operation before restarting.');
     await delay(100);
   }
@@ -41,25 +43,37 @@ const server = await createServer({
     transformIndexHtml: {
       order: 'pre',
       handler(html) {
-        return html.replace("script-src 'self'", `script-src 'self' ${origin} 'nonce-${nonce}'`)
+        // Bundled dev combines the React Refresh preamble and the HTML entry.
+        // Defer the app's module graph until the preamble has run. Otherwise
+        // shared React chunks execute first as static imports of that bundle.
+        return html.replace('<script type="module" src="/src/main.tsx"></script>',
+          '<script type="module">import("/src/main.tsx")</script>')
+          .replace("script-src 'self'", `script-src 'self' ${origin} 'nonce-${nonce}'`)
           .replace("connect-src 'none'", `connect-src 'self' ${socket}`);
       },
     },
     generateBundle: {
       order: 'post',
       async handler(_options, bundle) {
-        const page = bundle['index.html'];
-        if (!page || page.type !== 'asset') return;
-        // Keep a file-origin document for local artwork. Its modules, styles
-        // and React refresh runtime resolve against this Vite instance.
-        const html = page.source.toString().replace('<head>', `<head><base href="${origin}/">`)
-          .replace("default-src 'self'", `default-src 'self' ${origin}`)
-          .replace("style-src 'self'", `style-src 'self' ${origin}`)
-          .replace("img-src 'self'", `img-src 'self' ${origin}`)
-          .replace("connect-src 'self'", `connect-src 'self' ${origin}`);
-        await mkdir(dir, { recursive: true });
-        await writeFile(new URL('index.html', dir), html);
-        ready.resolve();
+        try {
+          const entries = ['index.html', 'overlay-panel.html'];
+          if (!entries.every(name => bundle[name]?.type === 'asset')) return;
+          // Keep a file-origin document for local artwork. Its modules, styles
+          // and React refresh runtime resolve against this Vite instance.
+          await mkdir(dir, { recursive: true });
+          for (const name of entries) {
+            const html = bundle[name].source.toString().replace('<head>', `<head><base href="${origin}/">`)
+              .replace("default-src 'self'", `default-src 'self' ${origin}`)
+              .replace("style-src 'self'", `style-src 'self' ${origin}`)
+              .replace("img-src 'self'", `img-src 'self' ${origin}`)
+              .replace("connect-src 'self'", `connect-src 'self' ${origin}`);
+            await writeFile(new URL(name, dir), html);
+          }
+          ready.resolve();
+        } catch (error) {
+          ready.reject(error);
+          throw error;
+        }
       },
     },
     buildEnd(error) {
@@ -75,10 +89,18 @@ try {
   const desktop = spawn(electron, ['.', '--dev-ui', ...desktopArgs], {
     cwd: root, env, stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
   });
-  process.exitCode = await new Promise((resolve, reject) => {
-    desktop.once('error', reject);
-    desktop.once('exit', code => resolve(code ?? 1));
-  });
+  const stop = () => { if (!desktop.killed) desktop.kill(); };
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+  try {
+    process.exitCode = await new Promise((resolve, reject) => {
+      desktop.once('error', reject);
+      desktop.once('exit', code => resolve(code ?? 1));
+    });
+  } finally {
+    process.off('SIGINT', stop);
+    process.off('SIGTERM', stop);
+  }
 } finally {
   await server.close();
 }

@@ -62,6 +62,12 @@ test('a folder holding only a game, with nothing game-like inside, adds the fold
   const found = library.folder(game, 'My folders');
   assert.equal(found.length, 1);
   assert.equal(found[0].name, 'Old Game');
+  const personal = library.discover([game]).games.filter(g => g.dir === game);
+  assert.equal(personal.length, 1);
+  assert.equal(personal[0].name, 'Old Game');
+  assert.deepEqual(library.folder(game, 'Automatic shelf', true), []);
+  const nested = make(path.join(root, 'Game With Binaries'), ['Binaries/Win64/Title.exe']);
+  assert.deepEqual(library.folder(nested, 'My folders', true, true).map(g => g.dir), [nested]);
 });
 
 // A library root is not a game. D:\SteamLibrary holds only steamapps, which is

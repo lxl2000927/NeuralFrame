@@ -31,8 +31,12 @@ export function groupImpactEntries(entries: PreviewImpactEntry[]): ImpactGroup[]
     group.items.push(entry.version ? `${entry.file} ${entry.version}` : entry.file);
     group.files.push(entry.path);
   }
+  const roleOrder = (role: PreviewImpactEntry["role"]) => {
+    const index = IMPACT_ORDER.indexOf(role);
+    return index === -1 ? IMPACT_ORDER.length : index;
+  };
   return [...groups.values()].sort((a, b) =>
-    IMPACT_ORDER.indexOf(a.role) - IMPACT_ORDER.indexOf(b.role) ||
+    roleOrder(a.role) - roleOrder(b.role) ||
     (a.scope === b.scope ? 0 : a.scope === "game" ? -1 : 1) ||
     a.action.localeCompare(b.action));
 }

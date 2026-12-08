@@ -23,8 +23,8 @@ export function FrameSettingsReadout({ installed }: { installed: GraphicsRouteSt
 
 const inputNames:Record<string,string> = {dlss:"DLSS",xess:"XeSS",ffx:"FidelityFX",fsr2:"FSR 2",fsr3:"FSR 3"};
 
-export function FrameGenerationPanel({ installed, route, controls, optiFgInputs, draftMultiplier, blocked, issue, vulkan, nativeMode, change, apply }: {
-  installed?:GraphicsRouteStatus; draftMultiplier?:number; blocked:boolean;
+export function FrameGenerationPanel({ installed, route, controls, optiFgInputs, draftMultiplier, blocked, blockedReason, issue, vulkan, nativeMode, change, apply }: {
+  installed?:GraphicsRouteStatus; draftMultiplier?:number; blocked:boolean; blockedReason?:string;
   optiFgInputs?:string[]; controls?:import("react").ReactNode; nativeMode?:"auto"|"compatibility";
   issue?:string|null; vulkan:boolean; route:keyof typeof frameRouteLabels; change:(multiplier:number)=>void; apply:()=>void;
 }) {
@@ -74,6 +74,6 @@ export function FrameGenerationPanel({ installed, route, controls, optiFgInputs,
       </>}
       {controls}
     </div>
-    <div className="module-actions"><button className="module-command" disabled={blocked} onClick={apply}>{t("预览帧生成设置")}</button></div>
+    <div className="module-actions"><button className="module-command" disabled={blocked} title={blocked ? blockedReason : undefined} onClick={apply}>{t("预览帧生成设置")}</button></div>
   </section>;
 }

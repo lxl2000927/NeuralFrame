@@ -206,11 +206,21 @@ test('starting the game after a batch preview prevents the reviewed replacement'
   const f = fixture(t), updater = await deployedBatch(f, f.b);
   const preview = await updater.preview();
   assert.equal(preview.games[0].status,'ready');
-  t.mock.method(require('../src/core/install-guards'),'executableLocked',file => file === f.exe);
+  t.mock.method(require('../src/core/install-guards'),'gameImagesInUse',async (_dir,file) => file === f.exe);
   const result = await updater.apply(preview.token,[f.game]);
   assert.equal(result.updatedCount,0);
   assert.match(result.games[0].error,/游戏正在运行/);
   assert.deepEqual(fs.readFileSync(path.join(f.game,'nvngx_dlss.dll')),fs.readFileSync(f.a));
+});
+test('a closed read-only game can preview and apply a managed upgrade', async t => {
+  const f = fixture(t), updater = await deployedBatch(f, f.b);
+  fs.chmodSync(f.exe, 0o444);
+  try {
+    const plan = await updater.preview();
+    assert.equal(plan.games[0].status, 'ready');
+    assert.equal((await updater.apply(plan.token, [f.game])).updatedCount, 1);
+    assert.deepEqual(fs.readFileSync(path.join(f.game,'nvngx_dlss.dll')), fs.readFileSync(f.b));
+  } finally { fs.chmodSync(f.exe, 0o666); }
 });
 test('batch confirmation checks for newly installed anti-cheat before writing any game files', async t => {
   const f = fixture(t), target = path.join(f.game,'nvngx_dlss.dll');
@@ -1322,16 +1332,23 @@ test('cache cleanup removes only unreferenced redownloadable packages and tempor
   const partial = path.join(f.library.root, 'partial-downloads', 'partial');
   fs.mkdirSync(partial, {recursive:true});
   fs.writeFileSync(path.join(partial, '0000'), Buffer.alloc(32));
+  const runtimePartial = path.join(f.library.root, 'runtime', 'partial-downloads', 'pending');
+  fs.mkdirSync(runtimePartial, {recursive:true});
+  fs.writeFileSync(path.join(runtimePartial, '0000'), Buffer.alloc(48));
+  const filtered = await f.library.cleanCache({component:'mfg-renodx'});
+  assert.equal(filtered.removedBytes, 0);
+  assert.equal(fs.existsSync(runtimePartial), true);
   const info = f.library.cacheInfo();
   assert.equal(info.packages.find(row => row.id === orphan.id).removable, true);
   for (const id of [selected.id, manual.id, bundled.id])
     assert.equal(info.packages.find(row => row.id === id).removable, false);
-  assert.equal(info.partialBytes, 32);
-  assert.equal(info.totalBytes, info.packages.reduce((sum, row) => sum + row.size, 0) + 32);
+  assert.equal(info.partialBytes, 80);
+  assert.equal(info.totalBytes, info.packages.reduce((sum, row) => sum + row.size, 0) + 80);
   const result = await f.library.cleanCache();
   assert.equal(result.removedPackages, 1);
   assert.equal(fs.existsSync(f.library.directory(orphan)), false);
   assert.equal(fs.existsSync(partial), false);
+  assert.equal(fs.existsSync(runtimePartial), false);
   for (const id of [selected.id, manual.id, bundled.id])
     assert.equal(fs.existsSync(f.library.directory(f.library.package(id))), true);
   assert.deepEqual(f.library.profile(f.game).selected, {'dlss-sr':selected.id});

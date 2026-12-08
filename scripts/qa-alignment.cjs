@@ -98,6 +98,37 @@ async function verifyLargeType() {
   } finally {await close();}
 }
 
+async function verifySafeGraphics() {
+  const {app, close} = await launchFixture({env:{NEURALFRAME_QA_SAFE_GRAPHICS:'1'}});
+  try {
+    const page = await app.firstWindow();
+    await page.addInitScript(() => {
+      window.qaGLRequests = 0;
+      const getContext = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function(kind, ...args) {
+        if (kind === "webgl2" || kind === "webgl") window.qaGLRequests++;
+        return getContext.call(this, kind, ...args);
+      };
+    });
+    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].showInactive());
+    await page.reload();
+    await page.emulateMedia({reducedMotion:'no-preference'});
+    await page.setViewportSize({width:960,height:640});
+    const root = page.locator('html');
+    await expect(root).toHaveAttribute('data-safe-graphics','true');
+    const search = page.getByRole('searchbox',{name:'搜索游戏'});
+    await search.fill('Workflow');
+    await expect(page.locator('.library-search')).toHaveCSS('backdrop-filter','none');
+    await search.press('Escape');
+    await expect(search).toHaveValue('');
+    await expect(page.locator('.home-segments .segment-thumb')).toHaveCSS('transition-duration','0s');
+    await search.click();
+    await page.locator('.home-segments button').last().click();
+    await expect(page.locator('.liquid-canvas')).toHaveCount(0);
+    assert.equal(await page.evaluate(() => window.qaGLRequests), 0, "Compatibility mode never requests a GL context");
+  } finally { await close(); }
+}
+
 async function verifyHomeCards() {
   const { app, close } = await launchFixture({env:{NEURALFRAME_QA_PAUSE_LIBRARY:'1', NEURALFRAME_QA_PAUSE_SCANS:'1'}});
   try {
@@ -117,69 +148,77 @@ async function verifyHomeCards() {
         {poster:{url:cover(60,90), custom:true}},
         {tile:cover(160,90)},
       ];
-      const games = Array.from({length:9}, (_, i) => ({
+      const games = Array.from({length:126}, (_, i) => ({
         key:'card-' + i, name:'Card ' + i, dir:i ? 'D:\\QA\\Card' + i : 'D:\\QA\\Game', launcher:'Steam',
-        cached:{ok:true, api:'DX11'}, ...artwork[i % artwork.length],
+        favorite:i < 30, searchAliases:i === 125 ? ['别名测试'] : [], cached:{ok:true, api:'DX11'}, ...artwork[i % artwork.length],
       }));
-      window.qa.setLibraryGames([...games, {...games[0], key:'solo', name:'Solo game', dir:'D:\\QA\\Solo', launcher:'Solo'}]);
+      window.qa.setLibraryGames(games);
+      window.qa.setRecents(games.slice(0, 12).map((game, i) => ({dir:game.dir, at:Date.now() - i * 60000, route:'feeder'})));
       window.qa.finishLibrary();
     });
     const card = page.getByRole('article', {name:'Card 0', exact:true});
-    const shelf = page.getByRole('group', {name:'Steam', exact:true});
-    const row = shelf.locator('.home-games');
-    const next = shelf.getByRole('button', {name:'向后浏览游戏'});
-    const prev = shelf.getByRole('button', {name:'向前浏览游戏'});
-    const visibleCards = () => row.evaluate(el => {
-      const bounds = el.getBoundingClientRect();
-      return [...el.children].filter(card => {
-        const box = card.getBoundingClientRect();
-        return box.left >= bounds.left - 1 && box.right <= bounds.right + 1;
-      }).map(card => card.getAttribute('aria-label'));
-    });
-    for (const [width, count] of [[1440,4], [960,3], [540,2], [420,1]]) {
-      await page.setViewportSize({width, height:700});
-      await page.mouse.move(0, 0);
-      const actions = card.locator('.card-actions');
-      assert.ok(await actions.evaluate(el => Number(getComputedStyle(el).opacity) >= 0.75), 'Idle cover actions remain visible');
-      await actions.getByRole('button').first().focus();
-      await expect(actions).toHaveCSS('opacity', '1');
-      await actions.getByRole('button').first().blur();
-      await expect(card.locator('.card-actions button')).toHaveCount(3);
-      await expect(row).toHaveCSS('mask-image', 'none');
-      const names = Array.from({length:count}, (_, i) => 'Card ' + i);
-      await expect.poll(visibleCards).toEqual(names);
-      for (const name of names) {
-        const game = page.getByRole('article', {name, exact:true});
-        const layout = await game.evaluate(el => {
-          const box = sel => el.querySelector(sel).getBoundingClientRect();
-          const cover = box('.card-cover'), actions = box('.card-actions'), api = box('.card-api');
-          const hit = document.elementFromPoint((actions.right + api.left) / 2, cover.top + 12);
-          return {
-            corners: [actions.left - cover.left, actions.top - cover.top, cover.right - api.right, api.top - cover.top].map(Math.round),
-            middleOpensGame: el.querySelector('.card-main').contains(hit),
-            statusBelow: box('.card-status').top >= cover.bottom - 1,
-          };
-        });
-        assert.deepEqual(layout, {corners:[8,8,8,8], middleOpensGame:true, statusBelow:true}, name + ' cover controls');
-      }
-      const track = await row.boundingBox(), heading = await page.locator('.library-heading').boundingBox();
-      const single = await page.getByRole('article', {name:'Solo game', exact:true}).boundingBox();
-      const forward = await next.boundingBox();
-      assert.ok(Math.abs(track.x - heading.x) < 1 && Math.abs(single.x - heading.x) < 1, 'Every shelf starts at the library heading');
-      assert.ok(forward.x >= track.x + track.width - 1, 'The next arrow stays outside the covers');
-      await expect(prev).toBeHidden();
-      await next.click();
-      await expect.poll(visibleCards).toEqual(names.map((_, i) => 'Card ' + (count + i)));
-      const back = await prev.boundingBox(), paged = await row.boundingBox();
-      assert.ok(back.x + back.width <= paged.x + 1 && Math.abs(paged.x - heading.x) < 1, 'Paging must not introduce a left gutter');
-      await prev.click();
-      await expect.poll(visibleCards).toEqual(names);
+    const favorites = page.locator('.home-favorites');
+    const recent = page.locator('.home-recent');
+    const nav = page.getByRole('navigation');
+    const home = nav.getByRole('button', {name:'首页', exact:true});
+    const scroll = el => el.scrollTop;
+    await page.setViewportSize({width:1440, height:640});
+    await expect(favorites.getByRole('article')).toHaveCount(30);
+    await expect(recent.getByRole('button')).toHaveCount(8);
+    await expect(page.locator('.home-continue')).toContainText('Feeder + ReShade');
+    await expect(recent.getByText('Card 0', {exact:true})).toHaveCount(0);
+    await recent.evaluate(el => { el.scrollTop = 80; });
+    assert.ok(await recent.evaluate(scroll) > 0);
+    assert.equal(await favorites.evaluate(scroll), 0);
+    await page.setViewportSize({width:960,height:640});
+    const recentTab = page.getByRole('radio', {name:/最近配置/});
+    const favoriteTab = page.getByRole('radio', {name:/收藏/});
+    const from = await recentTab.boundingBox(), to = await favoriteTab.boundingBox();
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(to.x + to.width / 2, to.y + to.height / 2, {steps:12});
+    await page.mouse.up();
+    await expect(favoriteTab).toBeChecked();
+    await favorites.evaluate(el => { el.scrollTop = 104; });
+    await favoriteTab.press('ArrowLeft');
+    await expect(recentTab).toBeFocused();
+    await expect(recent).toBeVisible();
+    await favoriteTab.click();
+    assert.equal(await favorites.evaluate(scroll), 104);
+    for (const width of [540,420]) {
+      await page.setViewportSize({width,height:640});
+      assert.ok(await page.locator('.home-page').evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'Home fits at ' + width);
+      await expect(favoriteTab).toBeInViewport();
+      await expect(page.getByRole('searchbox',{name:'搜索游戏'})).toBeInViewport();
     }
-    await page.setViewportSize({width:1440, height:900});
-    await next.click();
-    const secondPage = ['Card 4','Card 5','Card 6','Card 7'];
-    await expect.poll(visibleCards).toEqual(secondPage);
-    const visibleImage = page.getByRole('article',{name:'Card 4',exact:true}).locator('img').last();
+    await page.setViewportSize({width:1440,height:900});
+    await favorites.evaluate(el => { el.scrollTop = 0; });
+    const search = page.getByRole('searchbox',{name:'搜索游戏'});
+    await search.click();
+    await expect(search.locator('..')).toHaveCSS('outline-style','none');
+    await search.fill('no game matches this');
+    await expect(page.getByText('没有匹配的游戏',{exact:true})).toBeVisible();
+    await search.press('Escape');
+    await page.getByRole('button',{name:'继续配置',exact:true}).click();
+    await expect(page.getByRole('heading',{name:'Card 0',exact:true})).toBeVisible();
+    await home.click();
+    await recent.getByRole('button',{name:/Card 8/}).click();
+    await expect(page.getByRole('heading',{name:'Card 8',exact:true})).toBeVisible();
+    await home.click();
+    await search.fill('别名测试');
+    await expect(page.locator('.home-results button')).toHaveCount(1);
+    await expect(page.locator('.home-results button')).toContainText('别名测试');
+    await search.dispatchEvent('keydown',{key:'Enter',code:'Enter',isComposing:true,keyCode:229});
+    await expect(page.locator('.home-results')).toBeVisible();
+    await expect(search).toBeFocused();
+    await search.press('Enter');
+    await expect(page.getByRole('heading',{name:'Card 125',exact:true})).toBeVisible();
+    await search.fill('Card 125');
+    await home.click();
+    await page.getByRole('button',{name:'查看全部游戏（126）'}).click();
+    await expect(page.locator('.game-list .list-count')).toHaveText('显示 126 / 126');
+    await home.click();
+    const visibleImage = card.locator('img').last();
     const beforeRefresh = await visibleImage.elementHandle();
     await page.evaluate(() => window.qa.holdLibraryRead());
     await page.getByRole('button',{name:'扫描游戏库',exact:true}).click();
@@ -187,10 +226,7 @@ async function verifyHomeCards() {
     await expect(visibleImage).toBeVisible();
     await page.evaluate(() => window.qa.finishLibrary());
     await expect(page.getByRole('button',{name:'扫描游戏库',exact:true})).toBeEnabled();
-    assert.ok(await visibleImage.evaluate((image, old) => image === old, beforeRefresh), 'Refreshing keeps the mounted cover');
-    await expect.poll(visibleCards).toEqual(secondPage);
-    await prev.click();
-    await expect.poll(visibleCards).toEqual(['Card 0','Card 1','Card 2','Card 3']);
+    assert.ok(await visibleImage.evaluate((image, old) => image === old, beforeRefresh), 'Refresh keeps the mounted cover');
     for (const index of [0,1,2]) {
       const cover = page.getByRole('article', {name:'Card ' + index, exact:true}).locator('.card-cover');
       await cover.locator('img').evaluate(img => img.decode());
@@ -242,24 +278,40 @@ async function verifyHomeCards() {
       }), name + ' should have a uniform border');
     }
     await verifyGameFooter(page);
+    await home.click();
+    await page.evaluate(async () => {
+      window.qa.setRecents([]);
+      window.qa.setLibraryGames((await window.lab.library()).map(game => ({...game, favorite:false})));
+    });
+    await page.getByRole('button',{name:'扫描游戏库',exact:true}).click();
+    await expect(page.getByRole('heading',{name:'选择游戏开始配置'})).toBeVisible();
+    await expect(recent.getByRole('button')).toHaveCount(0);
+    await page.getByRole('radio',{name:/收藏/}).click();
+    await expect(favorites.getByText('在游戏页点击星标，即可在这里快速打开。')).toBeVisible();
+    await page.evaluate(() => window.qa.setLibraryGames([]));
+    await page.getByRole('button',{name:'扫描游戏库',exact:true}).click();
+    await expect(page.getByText('将游戏文件夹拖到这里',{exact:true})).toBeVisible();
+    await expect(page.getByRole('button',{name:'添加游戏',exact:true})).toBeEnabled();
   } finally { await close(); }
 }
 
 async function verifyGameFooter(page) {
   const count = page.locator('.game-list .list-count');
   const footer = page.locator('.game-detail .apply-bar');
-  const search = page.getByRole('textbox', {name:'搜索游戏'});
+  const search = page.getByRole('searchbox', {name:'搜索游戏'});
   const aligned = async () => {
     const [left, right] = await Promise.all([count.boundingBox(), footer.boundingBox()]);
     assert.ok(Math.abs(left.y - right.y) < 1 && Math.abs(left.height - right.height) < 1,
       'The count and editor footer share both edges');
     assert.ok(await footer.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'All footer actions fit');
   };
-  await expect(count).toHaveText('显示 10 / 10');
+  await expect(count).toHaveText('显示 126 / 126');
   await aligned();
   await page.setViewportSize({width:540, height:700});
+  await search.click();
+  await expect(search.locator('..')).toHaveCSS('outline-style','none');
   await search.fill('Card 0');
-  await expect(count).toHaveText('显示 1 / 10');
+  await expect(count).toHaveText('显示 1 / 126');
   await aligned();
   const wrapped = await footer.boundingBox();
   await page.getByRole('tab', {name:'组件与版本', exact:true}).click();
@@ -335,6 +387,13 @@ async function verifyFilteredListKeyboard(page) {
   await expect(chips).toHaveCount(4);
   assert.ok(await chips.evaluateAll(items => items.at(-1).offsetTop > items[0].offsetTop), 'Active filters wrap onto a second line');
 
+  const search = list.getByRole('searchbox',{name:'搜索游戏'});
+  await search.fill('Game 30');
+  await search.press('ArrowDown');
+  await expect(list.getByRole('button',{name:/^Game 30\b/})).toBeFocused();
+  await search.press('Enter');
+  await expect(page.getByRole('heading',{name:'Game 30',exact:true})).toBeVisible();
+  await search.press('Escape');
   await list.getByRole('button', {name:/^Game 30\b/}).click();
   for (let index = 29; index >= 22; index--) {
     await page.keyboard.press('ArrowUp');
@@ -358,8 +417,26 @@ async function verifyFilteredListKeyboard(page) {
   await expect(log.getByText('other-game.dll', {exact:true})).toHaveCount(0);
 }
 
+async function verifyLinuxDownloadCancellation() {
+ const {app,close}=await launchFixture({env:{NEURALFRAME_QA_SOFTWARE_UPDATE:'linux'}});
+ try {
+  const page=await app.firstWindow();
+  await page.getByRole('button',{name:'发现新版本 0.1.4'}).click();
+  const modal=page.getByRole('dialog',{name:'软件更新'});
+  await modal.getByRole('button',{name:'下载更新'}).click();
+  await modal.getByRole('button',{name:'取消下载'}).click();
+  await expect(modal.getByRole('alert')).toContainText('已取消下载');
+  await modal.getByRole('button',{name:'下载更新'}).click();
+  await expect(modal.getByRole('progressbar')).toHaveAttribute('value','1048576');
+  await page.evaluate(()=>window.qa.finishSoftwareDownload());
+  await expect(modal.getByRole('button',{name:'安装并重启'})).toBeEnabled();
+ } finally { await close(); }
+}
+
 (async()=>{await verifyLargeType();
  if(process.argv.includes('--large-type-only')) return;
+ await verifyLinuxDownloadCancellation();
+ await verifySafeGraphics();
  await verifyHomeCards();
  const { app, close } = await launchFixture({ env: { NEURALFRAME_QA_SOFTWARE_UPDATE:'1', NEURALFRAME_QA_PAUSE_SCANS: '1', NEURALFRAME_QA_BATCH_MANUAL: '1' } });try{
  const p=await app.firstWindow();p.setDefaultTimeout(15000);const errors=[];p.on('pageerror',error=>errors.push(error.message));

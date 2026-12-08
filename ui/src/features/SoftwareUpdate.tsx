@@ -8,7 +8,7 @@ import {
 } from "lucide-react";
 import { getBridge } from "../bridge";
 import { Modal, Row } from "../components";
-import { errorText } from "../domain";
+import { errorText, size } from "../domain";
 import { t } from "../i18n";
 import type { MessageFn, UpdateInfo } from "../types";
 
@@ -109,7 +109,7 @@ export function SoftwareUpdate({
           ? bridge.applyUpdate()
           : bridge.rollbackUpdate());
         if (!answer.ok) {
-          onResult(await bridge.checkUpdate());
+          await bridge.checkUpdate().then(onResult).catch(() => {});
           throw Error(answer.message || t("更新失败"));
         }
         if (linux) message(t(answer.message || "正在重启"), "info");
@@ -134,15 +134,26 @@ export function SoftwareUpdate({
           label={"NeuralFrame " + version}
           copyLabel
           copyHint={!!result?.latest}
-          hint={result ? releaseText(result) : t("从发布源读取最新版本号。")}
+          hint={
+            task === "download" && !open
+              ? progress
+                ? t("正在后台下载更新：{0} / {1} MB", [
+                    (progress.received / 1048576).toFixed(1),
+                    (progress.total / 1048576).toFixed(1),
+                  ])
+                : t("正在后台下载更新…")
+              : result
+                ? releaseText(result)
+                : t("从发布源读取最新版本号。")
+          }
         >
           {(result?.newer || result?.notes) && (
             <button onClick={() => onOpen(true)}>
               {t(result.newer ? "查看更新" : "版本说明")}
             </button>
           )}
-          <button disabled={!!task} onClick={() => void act("check")}>
-            <RefreshCw size={15} />
+          <button type="button" disabled={!!task} onClick={() => void act("check")}>
+            <RefreshCw size={15} className={task === "check" ? "refresh-spinning" : undefined} aria-hidden="true" />
             {t(task === "check" ? "检查中…" : "检查更新")}
           </button>
         </Row>
@@ -151,8 +162,8 @@ export function SoftwareUpdate({
             label={t("恢复上一版本")}
             hint={t("使用更新前保留的 AppImage 备份并重启。")}
           >
-            <button disabled={!!task} onClick={() => void act("rollback")}>
-              <RotateCcw size={15} />
+            <button type="button" disabled={!!task} onClick={() => void act("rollback")}>
+              <RotateCcw size={15} aria-hidden="true" />
               {t("恢复并重启")}
             </button>
           </Row>
@@ -164,12 +175,12 @@ export function SoftwareUpdate({
         </p>
       )}
       <div className="settings-update-links">
-        <button onClick={() => void openProjectLink("github", message)}>
-          <ExternalLink size={14} />
+        <button type="button" onClick={() => void openProjectLink("github", message)}>
+          <ExternalLink size={14} aria-hidden="true" />
           GitHub
         </button>
-        <button onClick={() => void openProjectLink("releases", message)}>
-          <ExternalLink size={14} />
+        <button type="button" onClick={() => void openProjectLink("releases", message)}>
+          <ExternalLink size={14} aria-hidden="true" />
           {t("版本发布与更新说明")}
         </button>
       </div>
@@ -177,29 +188,49 @@ export function SoftwareUpdate({
         <Modal
           title={result.newer ? "软件更新" : "版本说明"}
           className="software-update"
-          onClose={() => onOpen(false)}
+          closeDisabled={task === "apply"}
+          onClose={() => {
+            if (task === "apply") return;
+            setError("");
+            onOpen(false);
+          }}
           footer={
             <>
-              <button onClick={() => onOpen(false)}>
+              <button
+                type="button"
+                disabled={task === "apply"}
+                onClick={() => {
+                  setError("");
+                  onOpen(false);
+                }}
+              >
                 {t(result.newer ? "稍后再说" : "关闭")}
               </button>
               {result.newer &&
+                linux && task === "download" && (
+                  <button type="button" onClick={() => void getBridge().cancelUpdateDownload().catch(cause => setError(errorText(cause)))}>
+                    {t("取消下载")}
+                  </button>
+                )}
+              {result.newer &&
                 (result.canInstall ? (
                   <button
+                    type="button"
                     className="primary"
                     disabled={!!task}
                     onClick={() =>
                       void act(result.staged ? "apply" : "download")
                     }
                   >
-                    <Download size={15} />
+                    <Download size={15} aria-hidden="true" />
                     {t(task === "download" ? "正在下载…" : action)}
                   </button>
                 ) : (
                   <button
+                    type="button"
                     onClick={() => void openProjectLink("releases", setError)}
                   >
-                    <ExternalLink size={15} />
+                    <ExternalLink size={15} aria-hidden="true" />
                     {t("打开发行页")}
                   </button>
                 ))}
@@ -217,8 +248,7 @@ export function SoftwareUpdate({
           </p>
           {result.assetName && (
             <p className="update-file" data-copyable>
-              {result.assetName} · {((result.size || 0) / 1048576).toFixed(1)}{" "}
-              MB
+              {result.assetName}{result.size ? ` · ${size(result.size)}` : ""}
             </p>
           )}
           {task === "download" && (

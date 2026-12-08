@@ -3,6 +3,32 @@ const test=require('node:test');const assert=require('node:assert/strict');
 const fs=require('node:fs');const os=require('node:os');const path=require('node:path');const http=require('node:http');const crypto=require('node:crypto');
 const update=require('../src/core/appimage-update');
 const sha=value=>crypto.createHash('sha512').update(value).digest('base64');
+test('idle and cancelled AppImage downloads release the image lock and discard partial bytes', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nf-update-interrupt-'));
+  t.after(() => fs.rmSync(root, {recursive:true,force:true}));
+  const current = path.join(root, 'Current.AppImage'), asset = {name:'Update.AppImage',size:3,sha512:sha('new')};
+  fs.writeFileSync(current,'old');
+  const staged = update.stagedPath(asset,current);
+  for (const cancel of [false,true]) {
+    const controller = new AbortController();
+    let stopped = false;
+    const result = update.download(asset, current, {
+      fetchImpl:async () => new Response(new ReadableStream({
+        start(stream) { stream.enqueue(Buffer.from('n')); },
+        cancel() { stopped = true; },
+      })),
+      idleTimeoutMs:cancel ? 60_000 : 150, signal:controller.signal,
+      onProgress() { if (cancel) controller.abort(Error('cancelled')); },
+    });
+    await assert.rejects(result,cancel ? /cancelled/ : /下载超时/);
+    assert.equal(stopped,true);
+    assert.equal(fs.existsSync(staged + '.part'),false);
+    assert.equal(fs.existsSync(staged),false);
+    assert.equal(fs.readFileSync(current,'utf8'),'old');
+  }
+  await update.download(asset,current,{fetchImpl:async () => new Response('new')});
+  assert.equal(fs.readFileSync(staged,'utf8'),'new');
+});
 test('AppImage selection is architecture-specific and requires signed-size metadata fields',()=>{
  const release={assets:[{name:'NeuralFrame-2.0.0-arm64.AppImage',size:12,browser_download_url:'https://github.com/acme/app/releases/download/v2/arm64.AppImage'},{name:'NeuralFrame-2.0.0-x86_64.AppImage',size:12,browser_download_url:'https://github.com/acme/app/releases/download/v2/x64.AppImage'}]};
  assert.equal(update.selectAsset(release,'x64').name,'NeuralFrame-2.0.0-x86_64.AppImage');

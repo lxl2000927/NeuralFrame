@@ -418,6 +418,8 @@ test('channels without Kuro resources support reviewed adjacent-only NR and FG i
   const control = path.join(f.bin,'RTXMFG-Universal.json');
   const settings = JSON.parse(fs.readFileSync(control));
   settings.customHotkey = 115;
+  settings.dlss5ResolutionScale = 65;
+  settings.dlss5CharacterMask = true;
   fs.writeFileSync(control,JSON.stringify(settings));
   const next = {kind:'enhanced',config:{mfgMode:'x4'}};
   const nextWork = () => f.configure(next.config);
@@ -429,6 +431,10 @@ test('channels without Kuro resources support reviewed adjacent-only NR and FG i
     detectedHardware:{gpu:{name:'NVIDIA GeForce RTX 4070 Laptop GPU',driver:'617.42'}},
     userDataDir:path.join(f.dir,'..','profile'),payloadDir:path.dirname(f.src)});
   assert.equal(status.nativeRuntimeStack.indexMissing,true);
+  assert.equal(status.standaloneProfile.target.dlss5ResolutionScale,65);
+  assert.equal(status.standaloneProfile.target.dlss5CharacterMask,true);
+  assert.equal(status.standaloneProfile.defaults.dlss5CharacterMask,false);
+  assert.equal(Object.hasOwn(status.standaloneProfile.target,'customHotkey'),false);
   assert.match(status.diagnostics.coExecution.dlssCompat.summary,/仅管理主程序旁/);
   const restore = () => apply.restore(f.dir);
   const removal = await f.review.run(f.dir,{kind:'restore'},restore);

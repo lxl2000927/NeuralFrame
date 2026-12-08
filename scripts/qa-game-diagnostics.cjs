@@ -10,6 +10,56 @@ async function rescanComponents(p) {
   await p.getByRole('button', {name:'重新检测文件', exact:true}).click();
 }
 
+async function gameSessionLogs(p) {
+  const log = p.getByRole('region',{name:'本次操作日志'});
+  const open = () => log.getByRole('button',{name:/本次操作日志/}).click();
+  const select = name => p.locator('.game-list').getByRole('button',{name}).click();
+  await p.evaluate(() => window.qa.emitJob({dir:'D:/QA/Game',code:'added',params:{rel:'first.dll'}}));
+  await select(/Unconfigured game/);
+  await p.evaluate(() => {
+    window.qa.emitJob({dir:'D:/QA/Game',code:'restored',params:{rel:'background.dll'}});
+    window.qa.emitJob({dir:'D:/QA/New',code:'added',params:{rel:'second.dll'}});
+  });
+  await open();
+  await expect(log).toContainText('second.dll');
+  await expect(log).not.toContainText('background.dll');
+  await log.getByRole('button',{name:'清空显示'}).click();
+  await select(/Workflow test/);
+  await open();
+  await expect(log).toContainText('first.dll');
+  await expect(log).toContainText('background.dll');
+  await expect(log).not.toContainText('second.dll');
+}
+
+async function nativeOnlyTargets(p) {
+  await p.evaluate(({game,sr}) => {
+    window.qa.setInventoryRows([{...sr,nativeRuntimeTarget:true},{...sr,rel:'mods/'+sr.name,nativeRuntimeTarget:false}]);
+    window.qa.setComponentSelection(game,{'dlss-sr':'qa-sr'});
+    window.qa.setComponentStatusFixture({definitions:{'dlss-sr':{name:'DLSS 超分辨率'}},packages:[
+      {id:'qa-sr',component:'dlss-sr',version:'3.7.10',present:true,compatibility:{ready:true,nativeOnly:true},
+        files:[{rel:sr.name,bitness:64,version:'3.7.10.0',sha256:'b'.repeat(64)}]}]});
+  },{game,sr});
+  await tab(p,'组件与版本');
+  await p.getByRole('button',{name:'2 个文件位置'}).click();
+  const rows = p.locator('.file-copy-subrow');
+  await expect(rows.nth(0).getByRole('cell').nth(2)).toHaveText('3.7.10.0');
+  await expect(rows.nth(1).getByRole('cell').nth(2)).toHaveText('未选择替换');
+}
+
+async function savedStandaloneTuning(p) {
+  await p.evaluate(()=>window.qa.setProxyState('custom'));
+  await p.locator('.game-list').getByRole('button',{name:/Wuthering Waves/}).click();
+  const panel=p.getByRole('region',{name:'独立加载参数与运行状态'});
+  await panel.getByText('档位参数对照',{exact:true}).click();
+  const scale=panel.getByRole('row',{name:/工作分辨率/});
+  await expect(scale.getByRole('cell')).toHaveText(['65%','65%','65%']);
+  await expect(panel.getByText(/组件回读与待应用参数不同/)).toHaveCount(0);
+  await p.getByRole('combobox',{name:'渲染资源开销'}).first().click();
+  await p.getByRole('option',{name:/原生满血/}).click();
+  await expect(scale.getByRole('cell')).toHaveText(['100%','65%','65%']);
+  await expect(panel.getByText(/组件回读与待应用参数不同/)).toBeVisible();
+}
+
 async function componentDraft(p) {
   await p.evaluate(row => window.qa.setInventoryRows([row]), sr);
   await tab(p, '组件与版本');
@@ -205,11 +255,12 @@ async function offlineRoute(p) {
 }
 
 async function deploymentVerification(p) {
-  const exe = game + '\\game.exe', path = game + '\\' + sr.rel;
+  const exe = game + '\\game.exe';
+  const plugin = 'renodx-example.addon', path = game + '\\' + plugin;
   const now = Date.now(), receipt = new Date(now - 60_000).toISOString();
-  const row = {...sr, sha256:'hash-A', receiptSha256:'hash-A'};
+  const row = {...sr, name:plugin, rel:plugin, sha256:'hash-A', receiptSha256:'hash-A'};
   const live = {processState:'running', process:{exe, startedAt:new Date(now - 20_000).toISOString()},
-    modules:[{name:sr.name,path}], nr:{state:'idle'},
+    modules:[{name:plugin,path}], nr:{state:'idle'},
     mfg:{state:'active',at:now, fpsAt:now, sourceFps:40, reportedOutputFps:80}};
   await p.evaluate(async ({dir,exe,row,receipt,live}) => {
     await window.lab.install(dir,exe,'native','auto','route-plan');
@@ -698,4 +749,4 @@ async function managedUpdateFlow(p) {
   await expect(dialog.getByRole('button',{name:'未选择游戏'})).toBeDisabled();
 }
 
-module.exports = {componentDraft, savedComponentPreview, lockedFiles, pipelineOwnership, nativeNeuralInventory, pipelineModulePaths, deploymentVerification, afterApply, summaryAndPreview, loadedModules, offlineLaunch, offlineRoute, backupRead, diagnosticsDisclosure, managedUpdateFlow};
+module.exports = {gameSessionLogs, nativeOnlyTargets, savedStandaloneTuning, componentDraft, savedComponentPreview, lockedFiles, pipelineOwnership, nativeNeuralInventory, pipelineModulePaths, deploymentVerification, afterApply, summaryAndPreview, loadedModules, offlineLaunch, offlineRoute, backupRead, diagnosticsDisclosure, managedUpdateFlow};

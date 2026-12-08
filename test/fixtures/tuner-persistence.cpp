@@ -9,6 +9,7 @@ extern "C" __declspec(dllexport) void ReShadeSetConfigValue(
 }
 int main(int argc, char **argv) {
     g_consumer_ini_w = L"ReShade.ini";
+    g_feed_cfg_w = L"dlss5-feed.cfg";
     g_tuner.is_host64 = true;
     if (argc > 1 && std::string(argv[1]) == "budget") {
         reload_tuner_from_disk();

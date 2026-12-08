@@ -1,0 +1,372 @@
+:root {
+  --control-round: 15px;
+  --menu-round: 21px;
+  --field-material: color-mix(in srgb, var(--surface) 82%, transparent);
+  --material-edge: inset 0 1px 0 rgb(255 255 255 / 17%), inset 0 -1px 0 rgb(0 0 0 / 13%);
+  --segment-fill: linear-gradient(180deg, color-mix(in srgb, var(--accent) 24%, var(--surface)), color-mix(in srgb, var(--accent) 11%, var(--surface)));
+  --menu-material: color-mix(in srgb, var(--surface) 94%, transparent);
+}
+:root[data-theme="light"] {
+  --field-material: rgb(251 253 255 / 84%);
+  --material-edge: inset 0 1px 0 rgb(255 255 255 / 95%), inset 0 -1px 0 rgb(27 65 94 / 7%);
+  --segment-fill: linear-gradient(180deg, white, color-mix(in srgb, var(--accent) 11%, white));
+}
+
+/* The face is always painted. WebGL adds refraction over it during a gesture. */
+@media (prefers-reduced-transparency: no-preference) and (forced-colors: none) {
+  :root:not([data-safe-graphics="true"]) {
+    --control-reflection: radial-gradient(ellipse 116% 114% at 12% -64%, rgb(246 252 255 / 44%) 42%, transparent 80%),
+      linear-gradient(142deg, rgb(232 246 255 / 9%) 0%, transparent 40% 66%, rgb(172 212 244 / 15%) 100%);
+    --control-rim: inset 1px 1px 1px rgb(244 252 255 / 38%), inset -1px -1px 1px rgb(180 218 246 / 24%),
+      inset 0 -3px 5px -3px rgb(211 236 255 / 34%), 0 2px 6px -3px rgb(0 0 0 / 50%);
+    --selected-glass: color-mix(in srgb, var(--accent) 16%, transparent);
+    --tinted-reflection: linear-gradient(180deg, rgb(255 255 255 / 18%) 0%, rgb(255 255 255 / 4%) 46%, rgb(4 22 48 / 14%) 100%);
+    --tinted-rim: inset 0 1px 0.5px rgb(240 250 255 / 34%), inset 0 -1px 0 rgb(4 22 46 / 34%),
+      0 3px 10px -3px rgb(24 126 226 / 44%), 0 1px 2px rgb(0 0 0 / 32%);
+  }
+  :root[data-theme="light"]:not([data-safe-graphics="true"]) {
+    --control-reflection: radial-gradient(ellipse 116% 114% at 12% -64%, rgb(255 255 255 / 94%) 42%, transparent 80%),
+      linear-gradient(142deg, rgb(255 255 255 / 38%) 0%, transparent 42% 64%, rgb(128 172 210 / 16%) 100%);
+    --control-rim: inset 1px 1px 1px rgb(255 255 255 / 98%), inset -1px -1px 1px rgb(106 144 176 / 34%),
+      inset 0 -3px 5px -3px rgb(255 255 255 / 98%), 0 2px 6px -3px rgb(32 62 92 / 34%);
+    --tinted-reflection: linear-gradient(180deg, rgb(255 255 255 / 15%) 0%, rgb(255 255 255 / 2%) 46%, rgb(4 26 56 / 12%) 100%);
+    --tinted-rim: inset 0 1px 0.5px rgb(255 255 255 / 32%), inset 0 -1px 0 rgb(4 28 58 / 22%),
+      0 3px 9px -3px rgb(20 96 168 / 42%), 0 1px 2px rgb(10 42 78 / 16%);
+    --selected-glass: color-mix(in srgb, var(--accent) 13%, rgb(255 255 255 / 42%));
+    --button-bg: rgb(250 253 255 / 52%);
+    --button-hover-bg: rgb(255 255 255 / 72%);
+    --button-active-bg: rgb(201 221 239 / 44%);
+  }
+  :root:not([data-safe-graphics="true"]) .sliding-pill,
+  :root:not([data-safe-graphics="true"]) .segment-thumb::before {
+    background: var(--control-reflection), var(--selected-glass);
+    box-shadow: var(--control-rim);
+  }
+}
+
+.liquid-canvas {
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: 0;
+  height: 0;
+  z-index: 2;
+  display: block;
+  border-radius: inherit;
+  pointer-events: none;
+  user-select: none;
+}
+/* Leave native text, icons and carets sharp. Only the travelling lens bends its whole footprint. */
+:where(button, .library-search, .version-picker, .select-popup, .action-menu-items, .batch-export-menu) > .liquid-canvas {
+  box-sizing: border-box;
+  /* clientWidth/clientHeight round to whole pixels; fit fractional device scales too. */
+  max-width: 100%;
+  max-height: 100%;
+  padding: 3px;
+  mask: linear-gradient(white 0 0) content-box, linear-gradient(white 0 0);
+  mask-composite: exclude;
+}
+:is(.select-popup, .action-menu-items, .batch-export-menu) > .liquid-canvas { padding: 5px; }
+.glass-button-icon, .glass-button .refresh-spinning { display: inline-flex; }
+.glass-button svg { width: 16px; height: 16px; }
+:is(.appbar .inline-actions, .section-toolbar .inline-actions, .overlay-appearance-actions, .component-toolbar, .apply-bar, .modal footer, .home-tools) button:not([role], .search-clear),
+button.glass-button, button.primary, button.select-trigger {
+  border-radius: var(--control-round);
+  box-shadow: var(--control-rim, var(--material-edge));
+}
+.library-search, .version-picker {
+  position: relative;
+  background: var(--field-material);
+}
+button.glass-button, button.select-trigger { position: relative; }
+button.select-trigger:enabled {
+  background: var(--control-reflection, none), var(--button-bg);
+  box-shadow: var(--control-rim, var(--material-edge));
+}
+button.select-trigger:hover:enabled { background-color: var(--button-hover-bg); }
+button.select-trigger:is(:active, [aria-expanded="true"]):enabled { background-color: var(--button-active-bg); }
+:root button.primary:enabled, :root button.primary:enabled:hover, :root button.primary:enabled:active {
+  color: white;
+  background: var(--tinted-reflection, none), var(--primary-solid);
+  border-color: color-mix(in srgb, var(--primary-solid) 72%, rgb(255 255 255 / 28%));
+  box-shadow: var(--tinted-rim, var(--material-edge));
+}
+:root[data-theme="light"] button.primary:enabled {
+  border-color: color-mix(in srgb, var(--primary-solid) 86%, black);
+  box-shadow: var(--tinted-rim, var(--material-edge));
+}
+:root button.primary:enabled:hover {
+  background-color: color-mix(in srgb, var(--primary-solid) 92%, white);
+  border-color: color-mix(in srgb, var(--primary-solid) 66%, rgb(255 255 255 / 38%));
+}
+:root button.primary:enabled:active {
+  background-color: color-mix(in srgb, var(--primary-solid) 88%, black);
+  box-shadow: inset 0 1px 2px rgb(0 0 0 / 26%), 0 1px 3px rgb(0 0 0 / 18%);
+}
+
+.glass-search-tools { display: flex; align-items: center; gap: 6px; }
+.glass-search-tools .library-search { flex: 1; }
+.library-search, .version-picker {
+  display: flex; align-items: center;
+  min-width: 0; max-width: 100%; height: var(--field-height, 38px);
+  border: 1px solid var(--control-border); border-radius: var(--control-round);
+  box-shadow: var(--material-edge); color: var(--text);
+}
+.library-search[data-size="md"] { --field-height: 32px; }
+.library-search[data-size="sm"] { --field-height: 28px; }
+.library-search { cursor: text; }
+.library-search > svg { position: absolute; left: 12px; pointer-events: none; color: var(--muted); }
+.library-search > input, .version-picker > input {
+  position: absolute; inset: 0; width: 100%; height: 100%; min-width: 0;
+  border: 0; border-radius: inherit; background: transparent; color: inherit;
+  caret-color: var(--accent-text); font: inherit; box-shadow: none; outline: none;
+}
+.library-search > input { padding: 0 12px 0 38px; }
+.library-search:has(.search-clear) > input { padding-inline-end: 36px; }
+.library-search input::-webkit-search-cancel-button { display: none; }
+.library-search > .search-clear, .version-picker > .version-toggle {
+  position: absolute; z-index: 1; right: 4px; min-width: 24px; min-height: 24px; padding: 3px;
+  border: 0; border-radius: 50%; background: transparent; color: var(--muted); box-shadow: none;
+}
+.version-picker { width: 100%; height: 34px; }
+.version-picker > input { padding: 0 30px 0 12px; text-overflow: ellipsis; }
+.version-picker:has(:disabled) { opacity: .55; }
+:root[data-focus-input="keyboard"] :is(.library-search, .version-picker):focus-within,
+.liquid-range:has(:focus-visible) {
+  outline: 2px solid var(--accent); outline-offset: -3px;
+}
+.liquid-checkbox:has(:focus-visible) .checkbox-box {
+  outline: 2px solid var(--accent); outline-offset: 2px;
+}
+.library-search > input:focus-visible, .version-picker > input:focus-visible { outline: none; box-shadow: none; }
+
+:root :is(.select-popup, .action-menu-items, .batch-export-menu) {
+  border: 1px solid var(--panel-edge); border-radius: var(--menu-round);
+  padding: 6px; background: var(--menu-material); color: var(--text);
+  box-shadow: var(--material-edge), 0 13px 42px -12px rgb(5 17 35 / 38%), 0 3px 10px -4px rgb(5 17 35 / 19%);
+  transform-origin: top center;
+}
+:root :is(.select-popup, .action-menu-items)[data-side="above"], :root .batch-export-menu { transform-origin: bottom center; }
+:root .select-option, :root :is(.action-menu-items, .batch-export-menu) button { border-radius: calc(var(--menu-round) - 6px); }
+.select-empty { color: var(--muted); padding: 8px 12px; }
+.sliding-pill, .segment-thumb::before { border-radius: var(--control-round); }
+.sliding-pill, .segment-thumb { overflow: clip; }
+.sliding-pill { will-change: auto; }
+[data-pill-axis] :is(button, label) { user-select: none; }
+:is([data-pill-axis="horizontal"], [data-pill-axis="grid"]) :is(button, input[type="radio"]) { touch-action: pan-y; }
+[data-pill-axis="vertical"] button { touch-action: pan-x; }
+[data-pill-axis] :is([aria-current="page"], [aria-selected="true"], [role="radio"][aria-checked="true"]:enabled, input[type="radio"]:checked:enabled) { cursor: grab; }
+[data-pill-axis][data-dragging], [data-pill-axis][data-dragging] :is(button, label, input[type="radio"]) { cursor: grabbing; }
+
+button.liquid-switch, .liquid-range {
+  --thumb-width: 21px; --thumb-height: 17px; --gutter: 3px;
+  position: relative; touch-action: pan-y; user-select: none;
+}
+button.liquid-switch {
+  --fraction: 0;
+  --switch-width: 40px; --switch-height: 18px;
+  --thumb-width: 21px; --thumb-height: 15px;
+  --gutter: calc((var(--switch-height) - var(--thumb-height)) / 2);
+  --switch-travel: calc(var(--switch-width) - 2 * var(--gutter) - var(--thumb-width));
+  --switch-off: #34353b; --switch-on: #3291ff;
+  --switch-fill: color-mix(in srgb, var(--switch-off), var(--switch-on) calc(100% * var(--drag-fraction, var(--fraction))));
+  --glass-surface: var(--surface);
+  flex: none; width: var(--switch-width); min-width: var(--switch-width);
+  height: calc(var(--switch-height) + 6px); min-height: 24px;
+  padding: 0; border: 0; border-radius: 999px;
+  overflow: clip; overflow-clip-margin: var(--switch-height);
+  background: transparent; box-shadow: none; transition: none;
+}
+:root[data-theme="light"] button.liquid-switch { --switch-off: #c6c5c9; }
+button.liquid-switch:enabled:is(:hover, :active) { background: transparent; box-shadow: none; }
+.switch-rail {
+  position: absolute; inset: calc(50% - var(--switch-height) / 2) 0 auto; height: var(--switch-height);
+  border-radius: inherit; background: var(--switch-fill); pointer-events: none;
+}
+.switch-lens {
+  position: absolute; z-index: 2; pointer-events: none;
+}
+button.liquid-switch[aria-checked="true"] { --fraction: 1; }
+.liquid-switch .liquid-thumb {
+  left: var(--gutter);
+  transform: translateX(calc(var(--switch-travel) * var(--drag-fraction, var(--fraction))));
+}
+.liquid-thumb {
+  position: absolute; z-index: 1; pointer-events: none;
+  width: var(--thumb-width); height: var(--thumb-height); top: calc(50% - var(--thumb-height) / 2);
+  left: calc(var(--gutter) + (100% - 2 * var(--gutter) - var(--thumb-width)) * var(--drag-fraction, var(--fraction)));
+  border-radius: 999px;
+}
+.liquid-thumb::before {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; background: #fff;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 26%), inset 0 -1px 0 rgb(0 0 0 / 8%);
+  transition: transform 150ms cubic-bezier(.2, .84, .24, 1.12), box-shadow 150ms ease;
+}
+.liquid-thumb[data-glass-drawn]::before { opacity: calc(1 - .78 * var(--lens-opacity, 0)); }
+.liquid-switch .liquid-thumb::before {
+  background: #fff;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 22%), inset 0 0 1px #e9ebef;
+}
+@media (hover: hover) {
+  :root:not([data-safe-graphics="true"]) :is(button.liquid-switch:enabled, .liquid-range:has(input:enabled)):hover .liquid-thumb::before {
+    transform: scale(1.06);
+    box-shadow: 0 2px 7px rgb(0 0 0 / 28%), inset 0 1px 1px #fff;
+  }
+}
+.liquid-switch:has(> .switch-lens[data-drawn]) .switch-rail,
+.liquid-switch:has(> .switch-lens[data-drawn]) .liquid-thumb::before,
+.liquid-range:has(> .slider-lens[data-drawn]) .range-rail,
+.liquid-range:has(> .slider-lens[data-drawn]) .liquid-thumb::before { opacity: 0; }
+.liquid-range {
+  --thumb-width: 25px; --thumb-height: 17px; --gutter: 0px;
+  --glass-surface: var(--surface);
+  height: 32px; border-radius: 999px;
+}
+.range-rail {
+  position: absolute; height: 6px; inset: calc(50% - 3px) calc(var(--thumb-width) / 2) auto;
+  background: color-mix(in srgb, var(--muted) 32%, var(--surface)); overflow: hidden; border-radius: 999px;
+}
+.range-fill { display: block; height: 100%; width: calc(100% * var(--fraction)); background: var(--primary-solid); }
+.liquid-range input[type="range"] {
+  appearance: none; position: absolute; z-index: 2; inset: 0; width: 100%; height: 100%; margin: 0;
+  padding: 0; border: 0; border-radius: inherit; opacity: 0; cursor: pointer; touch-action: pan-y;
+}
+.liquid-range input::-webkit-slider-thumb { appearance: none; width: var(--thumb-width); height: var(--thumb-height); }
+
+.liquid-checkbox {
+  --checkbox-size: 18px;
+  --checkbox-radius: 5.5px;
+  --checkbox-on: #3291ff;
+  --checkbox-bg: rgb(255 255 255 / 7%);
+  --checkbox-border: rgb(255 255 255 / 24%);
+  --checkbox-cap-reflection: radial-gradient(ellipse 130% 100% at 24% -28%, rgb(255 255 255 / 32%) 0%, transparent 66%),
+    linear-gradient(150deg, rgb(255 255 255 / 12%) 0%, transparent 48%, rgb(156 206 244 / 12%) 100%);
+  --checkbox-cap-rim: inset 1px 1px 1px rgb(255 255 255 / 30%), inset -1px -1px 1px rgb(0 0 0 / 24%),
+    0 1px 3px rgb(0 0 0 / 26%);
+  --checkbox-on-reflection: radial-gradient(ellipse 130% 100% at 24% -28%, rgb(255 255 255 / 44%) 0%, transparent 66%),
+    linear-gradient(155deg, rgb(255 255 255 / 16%) 0%, transparent 48%, rgb(4 36 86 / 14%) 100%);
+  --checkbox-on-rim: inset 1px 1px 1px rgb(255 255 255 / 50%), inset -1px -1px 1px rgb(255 255 255 / 16%),
+    0 2px 6px -2px rgb(50 145 255 / 55%);
+  --glass-surface: var(--surface);
+  position: relative; display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: var(--checkbox-size); height: var(--checkbox-size);
+  user-select: none; vertical-align: middle;
+}
+:root[data-theme="light"] .liquid-checkbox {
+  --checkbox-bg: rgb(255 255 255 / 80%);
+  --checkbox-border: rgb(28 52 78 / 26%);
+  --checkbox-cap-reflection: radial-gradient(ellipse 130% 100% at 24% -28%, rgb(255 255 255 / 96%) 0%, transparent 66%),
+    linear-gradient(150deg, rgb(255 255 255 / 46%) 0%, transparent 50%, rgb(120 166 208 / 14%) 100%);
+  --checkbox-cap-rim: inset 1px 1px 1px rgb(255 255 255 / 98%), inset -1px -1px 1px rgb(28 52 78 / 10%),
+    0 1px 3px rgb(24 46 70 / 16%);
+}
+.liquid-checkbox > input[type="checkbox"] {
+  position: absolute; z-index: 3; inset: -3px; width: calc(100% + 6px); height: calc(100% + 6px);
+  margin: 0; padding: 0; opacity: 0; cursor: pointer;
+}
+.liquid-checkbox[data-disabled] { opacity: .48; }
+.liquid-checkbox[data-disabled] > input[type="checkbox"] { cursor: not-allowed; }
+.checkbox-box {
+  position: relative; z-index: 1; display: inline-flex; align-items: center; justify-content: center;
+  width: 100%; height: 100%; border-radius: var(--checkbox-radius); pointer-events: none;
+  background: var(--checkbox-cap-reflection), var(--checkbox-bg);
+  border: 1px solid var(--checkbox-border);
+  box-shadow: var(--checkbox-cap-rim);
+  transition: transform 150ms cubic-bezier(.2, .84, .24, 1.12), background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
+}
+.liquid-checkbox[data-checked] .checkbox-box {
+  background: var(--checkbox-on-reflection), var(--checkbox-on);
+  border-color: color-mix(in srgb, var(--checkbox-on) 82%, white);
+  box-shadow: var(--checkbox-on-rim);
+}
+.checkbox-mark {
+  width: 100%; height: 100%; overflow: visible;
+}
+.checkbox-mark path {
+  stroke: #fff; stroke-width: 2.1; stroke-linecap: round; stroke-linejoin: round;
+  stroke-dasharray: 18; stroke-dashoffset: 18; opacity: 0;
+  transition: stroke-dashoffset 180ms cubic-bezier(.2, .84, .24, 1), opacity 100ms ease;
+}
+.liquid-checkbox[data-checked] .checkbox-mark path {
+  stroke-dashoffset: 0; opacity: 1;
+}
+@media (hover: hover) {
+  :root:not([data-safe-graphics="true"]) :is(.liquid-checkbox:not([data-disabled]):hover, label:has(.liquid-checkbox:not([data-disabled])):hover .liquid-checkbox:not([data-disabled])) .checkbox-box {
+    transform: scale(1.06);
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--checkbox-border));
+  }
+  :root:not([data-safe-graphics="true"]) :is(.liquid-checkbox[data-checked]:not([data-disabled]):hover, label:has(.liquid-checkbox[data-checked]:not([data-disabled])):hover .liquid-checkbox[data-checked]:not([data-disabled])) .checkbox-box {
+    border-color: color-mix(in srgb, var(--checkbox-on) 68%, white);
+    box-shadow: inset 1px 1px 1px rgb(255 255 255 / 62%), inset -1px -1px 1px rgb(255 255 255 / 22%), 0 3px 9px -2px rgb(50 145 255 / 68%);
+  }
+}
+.liquid-checkbox:has(> .checkbox-lens[data-drawn]) .checkbox-box { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-safe-graphics="true"]) .liquid-switch:not([data-dragging], :has(> .switch-lens)) .liquid-thumb {
+    transition: transform 200ms cubic-bezier(.2, .84, .24, 1.08);
+  }
+  :root:not([data-safe-graphics="true"]) .liquid-switch:not([data-dragging], :has(> .switch-lens)) .switch-rail {
+    transition: background-color 180ms ease;
+  }
+  :root:not([data-safe-graphics="true"]) :is(.select-popup, .action-menu-items, .batch-export-menu):not([inert]) {
+    transition: opacity 145ms ease-out, transform 270ms cubic-bezier(.2,.84,.24,1.12);
+    @starting-style { opacity: 0; transform: translateY(var(--menu-offset)) scale(.93); }
+  }
+}
+:root[data-safe-graphics="true"] {
+  --button-bg: var(--surface);
+  --button-hover-bg: color-mix(in srgb, var(--surface) 92%, var(--text));
+  --button-active-bg: var(--selected);
+  --field-material: var(--surface);
+  --material-edge: none;
+}
+:root[data-safe-graphics="true"] .sliding-pill,
+:root[data-safe-graphics="true"] .segment-thumb::before {
+  background: var(--selected); box-shadow: none;
+}
+:root[data-safe-graphics="true"] *, :root[data-safe-graphics="true"] *::before, :root[data-safe-graphics="true"] *::after {
+  backdrop-filter: none !important; transition: none !important; animation: none !important;
+}
+:root[data-safe-graphics="true"] :is(.select-trigger, .library-search, .version-picker, .select-popup, .action-menu-items, .batch-export-menu) {
+  background: var(--surface); box-shadow: none;
+}
+:root[data-safe-graphics="true"] button.glass-button:where(:not(.primary)) {
+  background-image: none; background-color: var(--button-bg); box-shadow: none;
+}
+:root[data-safe-graphics="true"] button.glass-button:where(:not(.primary)):enabled:hover { background-color: var(--button-hover-bg); }
+:root[data-safe-graphics="true"] button.glass-button:where(:not(.primary)):enabled:active { background-color: var(--button-active-bg); }
+:root[data-safe-graphics="true"] button.primary:enabled { background: var(--primary-solid); box-shadow: none; }
+:root[data-safe-graphics="true"] .checkbox-box {
+  background: var(--surface); border-color: var(--control-border); box-shadow: none;
+}
+:root[data-safe-graphics="true"] .liquid-checkbox[data-checked] .checkbox-box {
+  background: var(--primary-solid); border-color: var(--primary-solid); box-shadow: none;
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --field-material: var(--surface);
+    --menu-material: var(--surface);
+    --button-bg: var(--surface);
+  }
+  .checkbox-box { background: var(--surface); }
+  .liquid-checkbox[data-checked] .checkbox-box { background: var(--checkbox-on); }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root *, :root *::before, :root *::after { transition: none !important; animation: none !important; }
+}
+@media (forced-colors: active) {
+  .liquid-range { forced-color-adjust: none; }
+  .liquid-thumb::before { background: ButtonText; }
+  :root[data-theme] button.liquid-switch { --switch-off: Canvas; --switch-on: Highlight; forced-color-adjust: none; }
+  .liquid-switch .liquid-thumb::before { background: ButtonText; box-shadow: none; }
+  .liquid-switch[aria-checked="true"] .liquid-thumb::before { background: HighlightText; }
+  .range-fill, .liquid-switch[aria-checked="true"] .switch-rail { background: Highlight; }
+  .range-rail { background: Canvas; border: 1px solid ButtonText; }
+  .switch-rail { border: 1px solid ButtonText; }
+  :root[data-focus-input="keyboard"] :is(.library-search, .version-picker):focus-within,
+  .liquid-range:has(:focus-visible) { outline-color: Highlight; }
+  .liquid-checkbox { forced-color-adjust: none; }
+  .checkbox-box { background: Canvas; border-color: ButtonText; box-shadow: none; }
+  .liquid-checkbox[data-checked] .checkbox-box { background: Highlight; border-color: Highlight; }
+  .checkbox-mark path { stroke: HighlightText; }
+  .liquid-checkbox:has(:focus-visible) .checkbox-box { outline-color: Highlight; }
+}

@@ -1,10 +1,11 @@
 import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
-import {ArrowRight, ChevronDown, Download, Search, X} from "lucide-react";
+import {ArrowRight, ChevronDown, Download} from "lucide-react";
 import {getBridge} from "../bridge";
 import {t} from "../i18n";
 import {errorText,gamePathKey,gameRouteLabels} from "../domain";
 import type {BatchScanProgress,BatchScanTask,CompatibilityReport,Game,MessageFn} from "../types";
 import {Empty,Modal} from "../components";
+import {LibrarySearch} from "../GlassControls";
 import {moveMenuFocus,useMenuDisclosure} from "../menuFocus";
 import "./BatchScan.css";
 
@@ -220,15 +221,22 @@ export function BatchScan({games,onClose,onOpenGame,message}:{games:Game[];onClo
         </div>}
         {rows.length>0&&<div className="batch-toolbar">
           <div className="batch-query">
-            <div className="search-box batch-search">
-              <label className="search-field"><Search size={15} aria-hidden="true"/>
-                <input ref={searchInput} aria-label={t("搜索游戏、程序或路线")} placeholder={t("搜索游戏、程序或路线…")}
-                  value={query} onChange={event=>setQuery(event.target.value)}
-                  onKeyDown={event=>{if(event.key==="Escape"&&(needle||filtering)){event.preventDefault();event.stopPropagation();setQuery("");setStatus("all");}}}/>
-              </label>
-              {query&&<button type="button" className="search-clear" aria-label={t("清除搜索")} title={t("清除搜索")}
-                onClick={()=>{setQuery("");searchInput.current?.focus();}}><X size={14} aria-hidden="true"/></button>}
-            </div>
+            <LibrarySearch
+              input={searchInput}
+              size="md"
+              className="batch-search"
+              label={t("搜索游戏、程序或路线")}
+              placeholder={t("搜索游戏、程序或路线…")}
+              value={query}
+              change={setQuery}
+              onKeyDown={event => {
+                if (event.key === "Escape" && filtering) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setStatus("all");
+                }
+              }}
+            />
             {statusButtons}
           </div>
         </div>}

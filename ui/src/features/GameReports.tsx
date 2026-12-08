@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { t } from "../i18n";
 import { diagnosticChecks, diagnosticConflicts, vramEstimateLevel } from "../diagnostics";
+import { formatForeignInstall } from "./GameSetup";
 import type { StatusDiagnostics } from "../types";
 
 const checkIcons = [
@@ -56,7 +57,8 @@ export function DiagnosticsPanel({
   const budget = d.vramBudget;
   const budgetLevel = vramEstimateLevel(budget);
   const combinedTone = diagnostics.combinedStatus === "verified" ? "ok"
-    : ["experimental", "incompatible"].includes(diagnostics.combinedStatus || "") ? "warn" : "";
+    : diagnostics.combinedStatus === "incompatible" ? "danger"
+    : diagnostics.combinedStatus === "experimental" ? "warn" : "";
   const usagePct = Math.max(0, Number(budget?.usagePercent) || 0);
   const pct = Math.min(100, usagePct);
   const totalMb = Number(budget?.vramTotalMB) || 0;
@@ -87,7 +89,8 @@ export function DiagnosticsPanel({
     const el = evidenceRef.current;
     if (!el) return;
     el.open = true;
-    el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    const instant = document.documentElement.dataset.safeGraphics === "true" || matchMedia("(prefers-reduced-motion: reduce)").matches;
+    el.scrollIntoView({ behavior: instant ? "auto" : "smooth", block: "nearest" });
   };
   return (
     <section className="runtime-block checks-panel">
@@ -196,19 +199,7 @@ export function DiagnosticsPanel({
             <strong>{t("外部工具记录提示")}</strong>
             {foreignInstalls.map((item) => (
               <p key={`${item.id}-${item.route || ""}`}>
-                {item.id === "dlss5-master"
-                  ? item.route
-                    ? t("检测到 DLSS 5 Master 安装记录（路线：{0}，涉及 {1} 个文件）。", [item.route, item.filesCount ?? 0])
-                    : t("检测到 DLSS 5 Master 安装记录（涉及 {0} 个文件）。", [item.filesCount ?? 0])
-                  : item.id === "dlss5-manager"
-                    ? t("检测到 DLSS5Manager 安装记录（当前目录存在 {0} 个关联文件）。", [item.filesCount ?? 0])
-                    : item.id === "rhi"
-                      ? t("检测到 RHI 部署记录（{0}）。", [item.route || "Mod"])
-                      : item.id === "unrecorded-reshade"
-                        ? t("检测到非本软件记录的 ReShade（{0}），应用配置前建议核对备份预览。", [item.route || "ReShade"])
-                        : item.id === "unrecorded-optiscaler"
-                          ? t("检测到非本软件记录的 OptiScaler 配置文件（OptiScaler.ini）。")
-                          : item.summary}
+                {formatForeignInstall(item)}
               </p>
             ))}
           </div>

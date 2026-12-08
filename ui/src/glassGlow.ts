@@ -1,4 +1,6 @@
-const CARD_SELECTOR = ".card-face, .module-card, .addon-entry, .game-overview";
+import { onWindowVisibility, windowHidden } from "./windowVisibility";
+
+const CARD_SELECTOR = ".card-face, .module-card, .addon-entry, .game-overview, .home-continue, .graphics-module";
 
 export function installGlassSpecular() {
   if (typeof window === "undefined" || !window.matchMedia("(hover: hover)").matches) return;
@@ -19,7 +21,7 @@ export function installGlassSpecular() {
 
   const flush = () => {
     raf = 0;
-    if (reducedMotion.matches || document.documentElement.dataset.safeGraphics === "true") return;
+    if (windowHidden() || reducedMotion.matches || document.documentElement.dataset.safeGraphics === "true") return;
     // Read both bounds before either write, including for a button inside a glass card.
     const cardBounds = pendingCard?.isConnected ? pendingCard.getBoundingClientRect() : undefined;
     const buttonBounds = pendingButton?.isConnected ? pendingButton.getBoundingClientRect() : undefined;
@@ -31,7 +33,7 @@ export function installGlassSpecular() {
     "pointermove",
     (event) => {
       if (event.pointerType === "touch") return;
-      if (reducedMotion.matches || document.documentElement.dataset.safeGraphics === "true") return;
+      if (windowHidden() || reducedMotion.matches || document.documentElement.dataset.safeGraphics === "true") return;
       if (!(event.target instanceof Element)) return;
       pendingCard = event.target.closest<HTMLElement>(glass.matches ? CARD_SELECTOR : ".card-face");
       const button = event.target.closest<HTMLButtonElement>("button:enabled");
@@ -48,4 +50,10 @@ export function installGlassSpecular() {
     },
     { passive: true },
   );
+  onWindowVisibility(() => {
+    if (!windowHidden()) return;
+    cancelAnimationFrame(raf);
+    raf = 0;
+    lastButton = pendingButton = pendingCard = null;
+  });
 }

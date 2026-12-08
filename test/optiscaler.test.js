@@ -119,6 +119,42 @@ test('GPU requirements and process guards reject known unsupported/running targe
   await guards.assertGameClosed(root, game, async () => '[]');
 });
 
+test('Windows checks the process behind a read-only game image when WMI is unavailable', {skip:process.platform !== 'win32'}, async t => {
+  const {execFile, spawn} = require('node:child_process');
+  const exec = require('node:util').promisify(execFile);
+  const {once} = require('node:events');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opti-readonly-'));
+  const game = path.join(dir, '只读游戏-' + path.basename(dir) + '.exe');
+  fs.copyFileSync(path.join(process.env.SystemRoot, 'System32', 'cmd.exe'), game);
+  fs.chmodSync(game, 0o444);
+  let child;
+  t.after(async () => {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit');
+      child.kill();
+      await exited;
+    }
+    fs.chmodSync(game, 0o666);
+    fs.rmSync(dir, {recursive:true, force:true});
+  });
+  const unavailableWmi = (file, args) => args.at(-1).includes('Get-CimInstance')
+    ? Promise.reject(Error('WMI unavailable'))
+    : exec(file, args, {windowsHide:true}).then(result => result.stdout);
+  const unavailableShell = (file, args) => path.basename(file) === 'tasklist.exe'
+    ? exec(file, args, {windowsHide:true}).then(result => result.stdout)
+    : Promise.reject(Error('PowerShell unavailable'));
+  assert.equal(guards.executableLocked(game), false);
+  await guards.assertGameClosed(dir, game, unavailableWmi);
+  await guards.assertGameClosed(dir, game, unavailableShell);
+  child = spawn(game, ['/D', '/Q'], {windowsHide:true, stdio:'pipe'});
+  await once(child, 'spawn');
+  assert.equal(await guards.gameImagesInUse(dir, game), true);
+  await assert.rejects(guards.assertGameClosed(dir, game, unavailableWmi), {code:'errGameRunning'});
+  await assert.rejects(guards.assertGameClosed(dir, game, unavailableShell), {code:'errGameRunning'});
+  fs.chmodSync(game, 0o666);
+  assert.equal(guards.executableLocked(game), true);
+});
+
 test('unmanaged proxies and ASI loaders are refused; anti-cheat detection remains available for warnings', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opti-guard-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

@@ -48,15 +48,15 @@
   flex-shrink: 0;
 }
 .overlay-health [data-state="ready"] strong { color: var(--text); }
-.overlay-health [data-state="ready"] strong::before { background: var(--mfg-ink); }
-.overlay-health [data-state="connected"] strong { color: var(--accent-text); }
+.overlay-health [data-state="ready"] strong::before { background: var(--ready-ink); }
+.overlay-health [data-state="connected"] strong { color: var(--ready-ink); }
 .overlay-health [data-state="connected"] strong::before { background: currentColor; }
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-safe-graphics="true"]) .overlay-health [data-state="connected"] strong::before {
     animation: status-pulse 2.2s ease-out infinite;
   }
 }
-.overlay-health [data-state="error"] strong { color: var(--warning-text); }
+.overlay-health [data-state="error"] strong { color: var(--danger-text); }
 .overlay-health [data-state="error"] strong::before { background: currentColor; }
 .overlay-connection-hint {
   font-size: var(--text-xs);
@@ -71,7 +71,7 @@
   border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
   font-size: var(--text-xs);
 }
-.overlay-page h2 { margin: 0; font-size: var(--text-md); }
+.overlay-page h2 { margin: 0; font-size: var(--text-base); }
 .overlay-workbench {
   margin: 0 0 14px;
   border: 1px solid var(--panel-edge);
@@ -137,19 +137,19 @@
 .overlay-draft-badge {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
+  gap: 6px;
+  padding: 2px 9px;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: color-mix(in srgb, var(--surface) 48%, transparent);
-  font-size: var(--text-2xs);
+  font-size: var(--text-xs);
   color: var(--muted);
   transition: background-color var(--dur-fast) var(--ease-fluid), border-color var(--dur-fast) var(--ease-fluid), color var(--dur-fast) var(--ease-fluid);
 }
 .overlay-draft-badge::before {
   content: "";
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: currentColor;
 }
@@ -209,7 +209,7 @@
   display: grid;
   place-items: center;
   background: var(--theme-color);
-  color: var(--dot-ink, #101912);
+  color: var(--dot-ink, #0f1318);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 28%);
 }
 .overlay-appearance-footer {
@@ -329,11 +329,11 @@
 }
 .overlay-color-control input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
 .overlay-color-control input[type="color"]::-webkit-color-swatch {
-  border: 1px solid rgb(255 255 255 / 22%);
+  border: 1px solid var(--control-border);
   border-radius: 4px;
 }
 .overlay-hex-code {
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-family: var(--mono);
   font-size: var(--text-2xs);
   color: var(--text);
   letter-spacing: 0.03em;
@@ -356,7 +356,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  overflow: hidden;
+  overflow: auto;
 }
 .overlay-preview-modal footer {
   padding: 12px 18px;
@@ -405,8 +405,14 @@
 }
 .overlay-preview-color input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
 .overlay-preview-color input[type="color"]::-webkit-color-swatch {
-  border: 1px solid rgb(255 255 255 / 22%);
+  border: 1px solid var(--control-border);
   border-radius: 4px;
+}
+.overlay-preview-name {
+  width: 120px;
+  min-height: 29px;
+  padding: 2px 8px;
+  font-size: var(--text-xs);
 }
 .overlay-preview-note {
   color: var(--muted);
@@ -415,7 +421,7 @@
 .overlay-preview-canvas {
   position: relative;
   height: min(510px, calc(100vh - 246px));
-  min-height: 350px;
+  min-height: 260px;
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--panel-edge) 115%, transparent);
   border-radius: 12px;
@@ -511,14 +517,14 @@
   line-height: 1.5;
 }
 .overlay-meta-tag[data-tone="ok"] {
-  color: var(--accent-text);
-  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--ready-ink);
+  border-color: color-mix(in srgb, var(--ready-ink) 32%, var(--border));
+  background: color-mix(in srgb, var(--ready-ink) 10%, transparent);
 }
 .overlay-meta-tag[data-tone="error"] {
-  color: var(--warning-text);
-  border-color: color-mix(in srgb, var(--warning-text) 34%, var(--border));
-  background: color-mix(in srgb, var(--warning-text) 10%, transparent);
+  color: var(--danger-text);
+  border-color: color-mix(in srgb, var(--danger-text) 38%, var(--border));
+  background: color-mix(in srgb, var(--danger-text) 10%, transparent);
 }
 .overlay-entry p {
   margin: 4px 0;
@@ -619,6 +625,13 @@
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 8%, var(--bg));
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent), inset 0 1px 2px var(--inset-edge);
+}
+@media (forced-colors: active) {
+  .overlay-key-capture:focus,
+  .overlay-key-capture:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 .overlay-capture-badge {
   font-size: var(--text-2xs);

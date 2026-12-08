@@ -50,7 +50,7 @@ export function DeploymentVerification({dir, exe, route, inventory, runtime, app
 
   const disk = useMemo(() => {
     if (!inventory?.ok || !sameExecutable(inventory.exePath, exe)) return null;
-    const binaries = inventory.rows.filter(row => /\.(?:dll|asi|addon32|addon64)$/i.test(row.name));
+    const binaries = inventory.rows.filter(row => /\.(?:dll|asi|addon(?:32|64)?)$/i.test(row.name));
     const owned = binaries.filter(row => !row.externalOwner && (row.routeSha256 || row.receiptSha256 || row.scope === "shared"));
     const confirmed = owned.filter(row => row.present && row.sha256 && !row.featureMismatch && row.lockState !== "drift" &&
       (!row.routeSha256 || row.routeSha256 === row.sha256) && (!row.receiptSha256 || row.receiptSha256 === row.sha256));
@@ -124,6 +124,9 @@ export function DeploymentVerification({dir, exe, route, inventory, runtime, app
     if (currentSession && sessionSample(sample) && frames?.state === "off") return t("本次运行记录显示补帧已关闭。");
     return t("进入实际游戏场景后查看运行证据。");
   }
+  const fileTone = disk?.changed ? "warn" : disk?.paths.size ? "ok" : "muted";
+  const loadTone = restart || (running && runtime?.process?.moduleError) ? "warn" : loaded ? "ok" : "muted";
+  const outputTone = restart ? "warn" : activeOutput ? "ok" : activeNeural ? "neural" : "muted";
   return <section className="deployment-verification" aria-label={t("部署验证")}>
     {appliedAt && !activeOutput && !activeNeural && <div className="verification-next">
       <strong>{t("配置已写入")}</strong>
@@ -132,9 +135,9 @@ export function DeploymentVerification({dir, exe, route, inventory, runtime, app
         <button type="button" className="component-text-button" onClick={() => onRuntime("output")}>{t("运行诊断")}</button>}
     </div>}
     <span>{t("部署验证")}</span>
-    <button type="button" onClick={onFiles}>{t("文件")} · {fileLabel}</button>
-    <button type="button" onClick={() => onRuntime("modules")}>{t("加载")} · {loadLabel}</button>
-    <button type="button" onClick={() => onRuntime("output")}>{t("输出")} · {output}</button>
+    <button type="button" data-tone={fileTone} onClick={onFiles}>{t("文件")} · {fileLabel}</button>
+    <button type="button" data-tone={loadTone} onClick={() => onRuntime("modules")}>{t("加载")} · {loadLabel}</button>
+    <button type="button" data-tone={outputTone} onClick={() => onRuntime("output")}>{t("输出")} · {output}</button>
     {history.map(row => <small key={row.output || "legacy"}>{historyText(row)}</small>)}
   </section>;
 }

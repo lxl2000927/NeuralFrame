@@ -107,10 +107,10 @@ export function SessionLog({ rows, clear }: { rows: JobRow[]; clear: () => void 
           <ChevronRight size={14} aria-hidden="true" className="session-log-chevron" />
         </button>
         <div className="session-log-tools">
-          <button type="button" aria-label={t("复制日志")} title={feedback?.detail} data-copied={feedback?.ok}
+          <button type="button" title={feedback?.detail} data-copied={feedback?.ok}
             disabled={!rows.length} onClick={copy}>
             {feedback?.ok ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-            <span role="status">{t(feedback ? feedback.ok ? "日志已复制" : "复制失败" : "复制日志")}</span>
+            <span>{t(feedback ? feedback.ok ? "日志已复制" : "复制失败" : "复制日志")}</span>
           </button>
           <button type="button" disabled={!rows.length} onClick={() => { clear(); setFeedback(null); }}>
             <Eraser size={14} aria-hidden="true" />{t("清空显示")}

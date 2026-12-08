@@ -15,14 +15,15 @@ import {
   Check,
   RefreshCw,
   Star,
-  Search,
 } from "lucide-react";
 import { getBridge } from "../bridge";
 import { coverTint } from "../coverTint";
 import { useWindowReturn } from "../useWindowReturn";
-import { useJobLog } from "../useJobLog";
+import { windowHidden } from "../windowVisibility";
+import type { useJobLog } from "../useJobLog";
 import { SessionLog } from "./SessionLog";
-import { Artwork, Empty, Loading, Row, Select, Switch } from "../components";
+import { Artwork, Checkbox, Empty, Loading, Row, Select, Switch } from "../components";
+import { LibrarySearch } from "../GlassControls";
 import { SlidingPill } from "../SlidingPill";
 import { InstalledFiles } from "./InstalledFiles";
 import { DeploymentVerification, inventoryPath } from "./DeploymentVerification";
@@ -90,14 +91,16 @@ export type Run = (
 ) => Promise<boolean>;
 type DeploymentOperation = Parameters<Run>[0];
 type Props = {
+  gameLog: ReturnType<typeof useJobLog>;
+  browserRevision: number;
   onBrowseEngines: () => void;
   games: Game[];
   grouped: boolean;
   openMenu: GameMenuHandler;
   selected: string;
   onSelect: (dir: string) => void;
-  drafts: Record<string, Draft>;
-  setDraft: (dir: string, draft?: Draft) => void;
+  drafts: Record<string, Partial<Draft>>;
+  setDraft: (dir: string, draft?: Partial<Draft>) => void;
   draftReset?: { seq: number; dir?: string };
   busy: boolean;
   run: Run;
@@ -143,6 +146,14 @@ export function Games(props: Props) {
   const reportDirty = useCallback((dir: string, dirty: boolean) => {
     setDirtyByDir((previous) => (previous[dir] === dirty ? previous : { ...previous, [dir]: dirty }));
   }, []);
+  const clearDirty = useCallback((dir: string) => {
+    setDirtyByDir((previous) => {
+      if (!(dir in previous)) return previous;
+      const next = { ...previous };
+      delete next[dir];
+      return next;
+    });
+  }, []);
   useEffect(() => {
     if (!props.draftReset?.seq) return;
     const targetDir = props.draftReset.dir;
@@ -174,7 +185,7 @@ export function Games(props: Props) {
   }
   return (
     <div className="games-workspace">
-      <GameBrowser games={props.games} selected={props.selected} onSelect={props.onSelect} grouped={props.grouped}
+      <GameBrowser key={props.browserRevision} games={props.games} selected={props.selected} onSelect={props.onSelect} grouped={props.grouped}
         openMenu={props.openMenu} dirtyDirs={dirtyDirs} active={props.active} refreshToken={props.refreshToken} />
       {selected ? (
         <GameEditor key={selected.dir} {...props} game={selected}
@@ -183,6 +194,7 @@ export function Games(props: Props) {
           runtimeAutoRefresh={runtimeAutoRefresh}
           onRuntimeAutoRefreshChange={setRuntimeAutoRefresh}
           onDirtyChange={reportDirty}
+          onClearDirty={clearDirty}
           onEdit={patch => setEditorDrafts(previous => ({ ...previous,
             [selected.dir]: { ...(previous[selected.dir] || emptyEditorDraft),
               ...(patch.components !== undefined && {componentPreset:undefined}), ...patch },
@@ -194,6 +206,7 @@ export function Games(props: Props) {
   );
 }
 function GameEditor({
+  gameLog,
   onBrowseEngines,
   game,
   editorDraft,
@@ -202,13 +215,13 @@ function GameEditor({
   runtimeAutoRefresh,
   onRuntimeAutoRefreshChange,
   onDirtyChange,
+  onClearDirty,
   onEdit,
   drafts,
   setDraft,
   run,
   busy: operationBusy,
   message,
-  ask,
   onToggleFavorite,
   active = true,
   refreshToken = 0,
@@ -220,6 +233,7 @@ function GameEditor({
   runtimeAutoRefresh: boolean;
   onRuntimeAutoRefreshChange: (auto: boolean) => void;
   onDirtyChange?: (dir: string, dirty: boolean) => void;
+  onClearDirty?: (dir: string) => void;
   onEdit: (patch: Partial<EditorDraft>) => void;
 }) {
   const setupSelection = editorDraft.setup;
@@ -228,6 +242,7 @@ function GameEditor({
   const [tab, setTab] = useState("graphics"),
     [showAntiCheatNote, setShowAntiCheatNote] = useState(false),
     [presetOpen, setPresetOpen] = useState(false),
+    [undoing, setUndoing] = useState(false),
     [revision, setRevision] = useState(0),
     [runtime, setRuntime] = useState<Runtime | null>(null),
     [savedSelection, setSavedSelection] = useState<Record<string, string> | null>(null);
@@ -241,7 +256,7 @@ function GameEditor({
   }, [game.dir, active, tab, revision, refreshToken]);
   // Window return reads lists/telemetry only. Re-inspecting a game's files is
   // explicit, so focus changes never replace the configuration being edited.
-  const { rows: logRows, lines: activity, clear: clearActivity } = useJobLog(game.dir);
+  const { rows: logRows, lines: activity, clear: clearActivity } = gameLog;
   const panelId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const runtimeSummary = useRuntimeSummary(runtime);
@@ -299,7 +314,7 @@ function GameEditor({
     diagnostics.reshadeEarlyLoad?.needed || !!diagnostics.errorLogs?.length ||
     diagnostics.combinedStatus === "incompatible" || diagnosticChecks(diagnostics).some(check => check.state === "warn")
   ), [diagnostics]);
-  const busy = operationBusy || !!retained;
+  const busy = operationBusy || undoing || !!retained;
   const gpu = status?.hardware?.gpu;
   const noNvidia = gpu?.nvidiaPresent === false;
   const statusError = statusRead?.error || (status && !status.ok && (status.message || t("未识别到可配置的游戏程序，请核对游戏目录。")));
@@ -317,12 +332,11 @@ function GameEditor({
   const selectedExeKey = gamePathKey(selectedExePath, game.dir);
   const modelScope = JSON.stringify([selectedExeKey,route]);
   const modelChoice = editorDraft.modelReplacements?.[modelScope];
-  const replacement = modelChoice?.packageId ? modelChoice : undefined;
   const encoreSelected = !selectedProtected && selectedSetup?.route === "encore";
   const savedModel = savedSelection?.["dlss-nr"];
   const pendingModel = editorDraft.components["dlss-nr"];
   const modelChanged = pendingModel !== undefined && (savedSelection === null || pendingModel !== (savedModel || ""));
-  const engineLibrary = useEngineLibrary(active && tab === 'graphics' && (!!status?.launcherProtected || encoreSelected ||
+  const engineLibrary = useEngineLibrary(active && tab === 'graphics' && (presetOpen || !!status?.launcherProtected || encoreSelected ||
     ['sm86','sm86-delta','xemfg','xemfg-optiscaler'].includes(selectedSetup?.route || '') || !!savedModel || !!pendingModel),refreshToken + revision);
   function packageModel(id?: string) {
     const pkg = id ? engineLibrary.data?.packages.find(item => item.id === id && item.component === "dlss-nr") : undefined;
@@ -332,6 +346,10 @@ function GameEditor({
     return {pkg, model:model || undefined};
   }
   const pinnedModel = packageModel(savedModel).model;
+  const replacement = modelChoice?.modelId && savedModel &&
+    (modelChoice.packageId === savedModel || modelChoice.packageId === undefined) &&
+    modelChoice.modelId !== pinnedModel?.id
+    ? { packageId: savedModel, modelId: modelChoice.modelId } : undefined;
   const inspectedExe = status?.exePath || details?.exePath;
   const targetInspected = !selectedExePath || !inspectedExe || sameExecutable(selectedExePath,inspectedExe,game.dir);
   const base = status?.ok ? readDraft(status) : null;
@@ -339,7 +357,7 @@ function GameEditor({
     base.neuralModelId = pinnedModel?.id || recommendedNeuralModelId(status?.neural,gpu?.architecture?.sm);
     if (base.neuralMode !== "off") base.neuralMode = neuralModeForModel(base.neuralModelId);
   }
-  const previousDraft = drafts[game.dir] || base;
+  const previousDraft = base && { ...base, ...drafts[game.dir] };
   const scopedModelId = (replacement || !savedModel) && modelChoice?.modelId || base?.neuralModelId;
   const savedDraft = previousDraft && scopedModelId && previousDraft.neuralModelId !== scopedModelId ? {...previousDraft,neuralModelId:scopedModelId,
     neuralMode:previousDraft.neuralMode === "off" ? "off" : neuralModeForModel(scopedModelId)} : previousDraft;
@@ -391,7 +409,7 @@ function GameEditor({
     const saved = otherSetups[key];
     delete otherSetups[key];
     let route = saved?.route ?? setupSelection?.route ?? "";
-    if (!saved && usesFramePanel(route) && !resolveSetup(details,{exePath,route:""},status?.hardware).selectable.includes(route)) route = "";
+    if (!saved && route && route !== "encore" && !resolveSetup(details,{exePath,route:""},status?.hardware).selectable.includes(route)) route = "";
     onEdit({otherSetups,setup:{...saved,exePath,route}});
   }
   const currentGraphics = status?.graphicsRoute?.route === graphicsRoute && sameExecutable(status?.graphicsRoute?.exePath,selectedSetup?.exe?.path) ? status?.graphicsRoute : undefined;
@@ -420,12 +438,13 @@ function GameEditor({
   const anrNeuralIssue = graphicsRoute === 'anr' && status?.ok
     ? anrNeuralReason(selectedSetup?.exe, status.hardware?.gpu?.architecture?.sm) : null;
   const fixedXeMfg = currentGraphics?.enabled === true && currentGraphics.dynamic === false;
-  const nextGraphicsDrafts = (patch:GraphicsRouteSettings) => {
-    const next = {...graphicsDraft, ...patch};
+  const nextGraphicsDrafts = (patch:GraphicsRouteSettings, replace = false) => {
+    const next = replace ? {...patch} : {...graphicsDraft, ...patch};
     for (const key of ['buildId','mfgPackageId','intelPackageId','srMode','dlssQuality','xessQuality','rrMode'] as const) {
       if (next[key]===undefined || next[key]===currentGraphics?.[key]) delete next[key];
     }
     if (next.intelPackageId==="" && !currentGraphics?.intelPackageId) delete next.intelPackageId;
+    if (next.upgradeHost !== undefined && Boolean(next.upgradeHost) === Boolean(currentGraphics?.upgradeHost)) delete next.upgradeHost;
     if (patch.buildId === graphicsRoute) {
       delete next.dlssQuality; delete next.xessQuality; delete next.rrMode;
     }
@@ -455,11 +474,11 @@ function GameEditor({
   const targetApi = selectedSetup?.target?.api;
   const installedApi = details?.installedApi;
   const installedApiLabel = details?.installedApiLabel;
-  const classicApiChanged = !!selectedSetup?.installed && !!installedApi && !!targetApi && !graphicsRoute && !encoreSelected &&
+  const apiChanged = !!selectedSetup?.installed && !!installedApi && !!targetApi &&
     (installedApi !== targetApi || (targetApi === "dxgi" && !!installedApiLabel && selectedSetup.target?.apiLabel !== installedApiLabel));
   // Keep the selected executable across rescans, even when its installation already matches.
   const setupMatchesInstall = selectedSetup?.installed && selectedSetup.route === selectedSetup.installed &&
-    (!installedApi || targetApi === installedApi) && !classicApiChanged;
+    (!installedApi || targetApi === installedApi) && !apiChanged;
   const optiBuildChanged = setupMatchesInstall && selectedSetup?.route === "optiscaler" && !!details?.optiscaler?.version &&
     !!details.preferredOptiVersion && details.optiscaler.version !== details.preferredOptiVersion;
   const installedProxy = details?.installedReShadeProxy;
@@ -468,7 +487,7 @@ function GameEditor({
   const expectedProxy = requiresDxgi ? "dxgi" : selectedSetup?.exe?.reshadeProxy || "dxgi";
   const proxyChanged = setupMatchesInstall && installedProxy && selectableProxy &&
     ["native","renodx","feeder"].includes(selectedSetup.route) && expectedProxy !== installedProxy;
-  const setupPending = !!selectedSetup?.route && !selectedProtected && ((!!setupSelection && !setupMatchesInstall) || classicApiChanged || !!optiBuildChanged || !!proxyChanged);
+  const setupPending = !!selectedSetup?.route && !selectedProtected && ((!!setupSelection && !setupMatchesInstall) || apiChanged || !!optiBuildChanged || !!proxyChanged);
   const encoreKey = selectedExeKey;
   const statusExe = status?.encore?.exePath || status?.exePath || details?.exePath;
   const currentEncore = sameExecutable(selectedExePath, statusExe, game.dir) ? status?.encore : undefined;
@@ -477,34 +496,47 @@ function GameEditor({
   const encoreBase = {...(currentEncore?.installed ? currentEncore.settings : defaultEncore)};
   if (pinnedModel) encoreBase.neuralModelId = pinnedModel.id;
   else if (!currentEncore?.installed) encoreBase.neuralModelId = recommendedNeuralModelId(status?.neural,gpu?.architecture?.sm,true);
+  const normalizeEncore = (v: EncoreSettings) => ({
+    ...v,
+    dlssRenderScale: v.dlssRenderScale || "game",
+    dlssCustomScale: v.dlssRenderScale === "custom" ? v.dlssCustomScale : undefined,
+    spatialSharpness: Number.isNaN(v.spatialSharpness) ? undefined : v.spatialSharpness,
+    nrPass1Placement: v.nrPass1Placement || "inherit",
+    nrPass2Placement: v.nrPass2Placement || "inherit",
+    nrPass3Placement: v.nrPass3Placement || "inherit",
+    nrPass4Placement: v.nrPass4Placement || "inherit",
+    runtimeFiles: encoreRuntimeFiles(v),
+  });
+  const encoreEquals = (a: EncoreSettings, b?: EncoreSettings) =>
+    !!b && JSON.stringify(normalizeEncore(a)) === JSON.stringify(normalizeEncore(b));
   const savedEncore = editorDraft.encore?.[encoreKey];
   const encoreDraft = savedEncore && modelChoice && !replacement && savedModel
     ? {...savedEncore,neuralModelId:encoreBase.neuralModelId,neuralMode:savedEncore.neuralMode === "off" ? "off" : neuralModeForModel(encoreBase.neuralModelId)}
     : savedEncore || encoreBase;
   const nextEncoreDrafts = (encore?:EncoreSettings) => ({
     ...editorDraft.encore,
-    [encoreKey]: JSON.stringify(encoreBase) === JSON.stringify(encore) ? undefined : encore,
+    [encoreKey]: encoreEquals(encoreBase, encore) ? undefined : encore,
   });
   const encorePackageId = editorDraft.encoreEngines?.[encoreKey];
   const installedEncoreEngine = currentEncore?.installed ? currentEncore.engine : undefined;
   const nextReplacement = (modelId:string) => ({...editorDraft.modelReplacements,
     [modelScope]:modelId !== (encoreSelected ? encoreBase.neuralModelId : base?.neuralModelId)
-      ? {packageId:savedModel,modelId} : undefined});
+      ? {packageId:savedSelection === null ? undefined : (savedModel || ""),modelId} : undefined});
   function modelRequest(modelId?:string) {
     if (modelId && replacement?.modelId === modelId) {
       if (savedSelection && (!savedModel || pinnedModel?.id === modelId)) return {neuralModelId:modelId};
       return {neuralModelId:modelId,replaceComponentModel:true,expectedComponentModel:replacement.packageId};
     }
-    return {neuralModelId:savedModel ? pinnedModel?.id : modelId};
+    return {neuralModelId:savedModel && pinnedModel ? pinnedModel.id : modelId};
   }
   function modelLabel(id: string) {
     const {pkg,model} = packageModel(id);
     return model?.name || (pkg && [pkg.version, t(pkg.source)].filter(Boolean).join(" · ")) || id;
   }
-  const encoreEngine = selectedEngine(engineLibrary.data,'encore',encorePackageId,installedEncoreEngine);
+  const encoreEngine = selectedEngine(engineLibrary.data,'encore',encorePackageId,installedEncoreEngine) || currentEncore?.engine;
   const mfgEngine = selectedEngine(engineLibrary.data,'mfg-universal',editorDraft.mfgPackageId,status?.mfg?.engine);
-  const nextMfgAdvanced = (patch: MfgAdvanced, engine: EngineInfo | undefined, reset = editorDraft.resetNeuralTuning) => {
-    const next = {...editorDraft.mfgAdvanced, ...patch};
+  const nextMfgAdvanced = (patch: MfgAdvanced, engine: EngineInfo | undefined, reset = editorDraft.resetNeuralTuning, replace = false) => {
+    const next = replace ? {...patch} : {...editorDraft.mfgAdvanced, ...patch};
     if (!reset && status?.mfg?.advanced) {
       for (const key of Object.keys(next) as (keyof MfgAdvanced)[]) {
         if (next[key] === status.mfg.advanced[key]) delete next[key];
@@ -517,7 +549,7 @@ function GameEditor({
     const next = selectedEngine(engineLibrary.data,'mfg-universal',mfgPackageId,status?.mfg?.engine);
     onEdit({mfgPackageId,mfgAdvanced:nextMfgAdvanced({},next)});
   };
-  const encoreChanged = JSON.stringify(encoreBase) !== JSON.stringify(encoreDraft) || encorePackageId !== undefined;
+  const encoreChanged = !encoreEquals(encoreBase, encoreDraft) || encorePackageId !== undefined;
   const advancedChanges = Object.keys(editorDraft.mfgAdvanced || {}).length;
   const resetTuning = singlePassTuning && !!editorDraft.resetNeuralTuning;
   const extraChanges = advancedChanges + Number(editorDraft.mfgPackageId !== undefined) + Number(resetTuning);
@@ -534,22 +566,30 @@ function GameEditor({
     message(t("所选模型尚未入库，请前往左侧「组件」页导入本地 nvngx_dlssnr.dll。"), "info");
   };
 
-  const patchDraft = (patch: Partial<Draft>) => {
-    if (!savedDraft) return;
-    if (patch.neuralModelId && patch.neuralModelId !== savedDraft.neuralModelId) {
+  const patchDraft = (patch: Partial<Draft>, fromBase = false) => {
+    const origin = fromBase ? base : savedDraft;
+    if (!origin || !base) return;
+    const editPatch: Partial<EditorDraft> = {};
+    if (patch.neuralModelId && patch.neuralModelId !== origin.neuralModelId) {
       notifyMissingModel(patch.neuralModelId);
-      onEdit({modelReplacements:nextReplacement(patch.neuralModelId)});
+      editPatch.modelReplacements = nextReplacement(patch.neuralModelId);
+    } else if (fromBase && patch.neuralModelId === base?.neuralModelId && modelChoice) {
+      editPatch.modelReplacements = { ...editorDraft.modelReplacements, [modelScope]: undefined };
     }
-    const next = { ...savedDraft, ...patch };
+    if (patch.neuralMode === "off" && editorDraft.resetNeuralTuning) {
+      editPatch.resetNeuralTuning = undefined;
+    }
+    if (Object.keys(editPatch).length) onEdit(editPatch);
+    const next = { ...origin, ...patch };
     if (hostStack) {
-      next.runtimeStack = savedDraft.runtimeStack;
-      next.hdrCompatibility = savedDraft.hdrCompatibility;
+      next.runtimeStack = origin.runtimeStack;
+      next.hdrCompatibility = origin.hdrCompatibility;
     }
     if (selectedProtected && base) {
       next.hdrCompatibility = false;
       next.runtimeStack = base.runtimeStack;
     }
-    setDraft(game.dir, base && changedFields(base, next).length === 0 ? undefined : next);
+    setDraft(game.dir, Object.fromEntries(changedFields(base, next).map(key => [key, next[key]])));
   };
   const presetRoute = selectedProtected ? "wuwa-proxy" : selectedSetup?.route || "";
   const hostManaged = graphicsRoute === "optifg" || graphicsRoute === "xemfg-optiscaler";
@@ -558,7 +598,7 @@ function GameEditor({
   const presetModelId = encoreSelected ? (encoreRuntimeFiles(encoreDraft).includes("nr") && encoreDraft.neuralModelId)
     : !graphicsRoute && draft?.neuralModelId;
   const pendingPresetModel = pendingModel ? packageModel(pendingModel).model : undefined;
-  const presetReplacesModel = modelChoice && modelChoice.packageId === savedModel && modelChoice.modelId === presetModelId &&
+  const presetReplacesModel = replacement && replacement.modelId === presetModelId &&
     (!pendingModel || pendingPresetModel?.id !== presetModelId);
   const presetModel = (mode:string) => pendingModel && !presetReplacesModel ? {
     neuralModelId:pendingPresetModel?.id, neuralMode:mode !== "off" && pendingPresetModel ? neuralModeForModel(pendingPresetModel.id) : mode,
@@ -574,18 +614,19 @@ function GameEditor({
       const saved = currentGraphics?.filesPresent && !currentGraphics.error ? currentGraphics : undefined;
       const fallback = graphicsRoute.startsWith("anr") ? 6 : graphicsRoute.startsWith("sm86") ? 4 : 2;
       presetSettings.graphics = {
-        multiplier:graphicsDraft?.multiplier ?? saved?.multiplier ?? (currentGraphics ? undefined : fallback),
+        multiplier:graphicsDraft?.multiplier ?? (saved?.driverDefault ? 1 : saved?.multiplier) ?? (currentGraphics ? undefined : fallback),
         engine:graphicsDraft?.engine ?? saved?.engine ?? (!currentGraphics && graphicsRoute.startsWith("sm86") ? "DLSS" : undefined),
         sceneCut:graphicsDraft?.sceneCut ?? saved?.sceneCut ?? (!currentGraphics && graphicsRoute.startsWith("anr") ? true : undefined),
         neural:graphicsDraft?.neural ?? saved?.neural ?? (!currentGraphics && graphicsRoute==="anr" ? false : undefined),
-        xeMode:gameSwitch ? graphicsValues.xeMode : undefined,
+        xeMode:gameSwitch ? graphicsValues.xeMode ?? "auto" : undefined,
         nativeRuntimes:graphicsRoute.startsWith("sm86") ? graphicsValues.nativeRuntimes : undefined,
         ...(graphicsRoute.startsWith("sm86") && {buildId:graphicsValues.buildId,srMode:graphicsValues.srMode,
           dlssQuality:graphicsValues.dlssQuality,xessQuality:graphicsValues.xessQuality,rrMode:graphicsValues.rrMode}),
         ...(graphicsRoute==="xemfg" && {mfgPackageId:graphicsValues.mfgPackageId,intelPackageId:graphicsValues.intelPackageId}),
       };
-    } else if (graphicsRoute.startsWith("xemfg") && (graphicsValues.mfgPackageId !== undefined || graphicsValues.intelPackageId !== undefined))
-      presetSettings.graphics={mfgPackageId:graphicsValues.mfgPackageId,...(graphicsRoute==="xemfg" && {intelPackageId:graphicsValues.intelPackageId})};
+    } else if (graphicsRoute.startsWith("xemfg") && (gameSwitch || graphicsValues.mfgPackageId !== undefined || graphicsValues.intelPackageId !== undefined))
+      presetSettings.graphics={mfgPackageId:graphicsValues.mfgPackageId,...(gameSwitch && {xeMode:graphicsValues.xeMode ?? "auto"}),
+        ...(graphicsRoute==="xemfg" && {intelPackageId:graphicsValues.intelPackageId})};
   } else if (draft) {
     presetSettings.draft={...draft,...presetModel(draft.neuralMode)};
     presetSettings.resetNeuralTuning=editorDraft.resetNeuralTuning;
@@ -601,36 +642,45 @@ function GameEditor({
     if (encoreSelected) {
       if (settings.encore) {
         const saved = settings.encore as Partial<EncoreSettings>;
-        const next = {...encoreDraft,runtimeFiles:undefined,...saved};
+        const next: EncoreSettings = {...encoreBase,runtimeFiles:undefined,...saved};
+        if (selectedSetup?.exe?.hasNativeDlss === false) {
+          delete next.dlssRenderScale;
+          delete next.dlssCustomScale;
+        }
         if (presetPin && encoreRuntimeFiles(next).includes("nr")) {
           next.neuralModelId=presetPin.id;
           if (next.neuralMode !== "off") next.neuralMode=neuralModeForModel(presetPin.id);
         }
         replacingPinnedModel = !!savedModel && next.neuralModelId !== encoreBase.neuralModelId && encoreRuntimeFiles(next).includes("nr");
         patch.encore = nextEncoreDrafts(next);
-        if (next.neuralModelId !== encoreDraft.neuralModelId) patch.modelReplacements = nextReplacement(next.neuralModelId);
+        patch.modelReplacements = nextReplacement(next.neuralModelId);
       }
-      if (typeof settings.encorePackageId==="string") patch.encoreEngines={...editorDraft.encoreEngines,[encoreKey]:settings.encorePackageId};
+      if (typeof settings.encorePackageId==="string") {
+        const nextPkg = settings.encorePackageId === "" && installedEncoreEngine?.recommended ? undefined : settings.encorePackageId;
+        patch.encoreEngines={...editorDraft.encoreEngines,[encoreKey]:nextPkg};
+      }
     } else if (graphicsRoute) {
-      if (graphicsRoute!=="optifg" && settings.graphics) patch.graphics=nextGraphicsDrafts(settings.graphics as GraphicsRouteSettings);
+      if (graphicsRoute!=="optifg" && settings.graphics) patch.graphics=nextGraphicsDrafts(settings.graphics as GraphicsRouteSettings, true);
     } else {
-      if (draft && settings.draft) {
+      if (base && settings.draft) {
         const incoming = normalizePresetDraft(settings.draft as Record<string, unknown>,!!pinnedModelPackage);
         if (presetPin) {
           incoming.neuralModelId=presetPin.id;
           if (incoming.neuralMode && incoming.neuralMode !== "off") incoming.neuralMode=neuralModeForModel(presetPin.id);
         }
-        replacingPinnedModel = !!savedModel && !!incoming.neuralModelId && incoming.neuralModelId !== base?.neuralModelId;
-        patchDraft(incoming);
+        replacingPinnedModel = !!savedModel && !!incoming.neuralModelId && incoming.neuralModelId !== base.neuralModelId;
+        patchDraft(incoming, true);
       }
-      if (typeof settings.resetNeuralTuning==="boolean") patch.resetNeuralTuning=settings.resetNeuralTuning;
+      patch.resetNeuralTuning = typeof settings.resetNeuralTuning === "boolean" ? settings.resetNeuralTuning : undefined;
       if (selectedProtected) {
-        if (typeof settings.mfgPackageId==="string") patch.mfgPackageId=settings.mfgPackageId;
-        if (patch.mfgPackageId !== undefined || settings.mfgAdvanced) {
-          const engine = patch.mfgPackageId === undefined ? mfgEngine
-            : selectedEngine(engineLibrary.data,'mfg-universal',patch.mfgPackageId,status?.mfg?.engine);
-          patch.mfgAdvanced=nextMfgAdvanced((settings.mfgAdvanced || {}) as MfgAdvanced,engine,patch.resetNeuralTuning);
+        if (typeof settings.mfgPackageId==="string") {
+          patch.mfgPackageId = settings.mfgPackageId === "" && status?.mfg?.engine?.recommended ? undefined : settings.mfgPackageId;
+        } else {
+          patch.mfgPackageId = undefined;
         }
+        const engine = patch.mfgPackageId === undefined ? selectedEngine(engineLibrary.data,'mfg-universal',undefined,status?.mfg?.engine)
+          : selectedEngine(engineLibrary.data,'mfg-universal',patch.mfgPackageId,status?.mfg?.engine);
+        patch.mfgAdvanced = nextMfgAdvanced((settings.mfgAdvanced || {}) as MfgAdvanced,engine,patch.resetNeuralTuning,settings.mfgAdvanced !== undefined);
       }
     }
     if (settings.components) {
@@ -638,8 +688,12 @@ function GameEditor({
       patch.components = {...(!settings.componentsComplete && editorDraft.components), ...choices};
       // The graphics confirmation releases this package together with the model change.
       if (replacingPinnedModel && choices["dlss-nr"] === "") delete patch.components["dlss-nr"];
-      if (Object.keys(patch.components).length && (settings.componentsComplete || Object.keys(patch.components).every(key => Object.hasOwn(choices, key))))
+      const componentKeys = Object.keys(patch.components);
+      if (componentKeys.length && (settings.componentsComplete || componentKeys.every(key => Object.hasOwn(choices, key))))
         patch.componentPreset = name;
+      if (componentKeys.length && tab === "graphics") {
+        message(t("预设包含 {0} 项组件版本设置，请在「组件与版本」页预览并应用。", [componentKeys.length]), "info");
+      }
     }
     onEdit(patch);
   };
@@ -665,10 +719,17 @@ function GameEditor({
     const exe = selectedSetup?.exe;
     if (!exe || !status?.ok || encoreIssue) return;
     const {neuralMode,neuralModelId,mfgMode,...encore} = encoreDraft;
+    const modelReq = encoreRuntimeFiles(encoreDraft).includes("nr") ? modelRequest(neuralModelId) : {neuralModelId};
     if (await runDeployment(token=>getBridge().enhancedApply(game.dir,{
-      route:"encore",exePath:exe.path,apiOverride:exe.apiOverride || "auto",neuralMode,...(encoreRuntimeFiles(encoreDraft).includes("nr") ? modelRequest(neuralModelId) : {neuralModelId}),mfgMode,encore,encorePackageId,
+      route:"encore",exePath:exe.path,apiOverride:exe.apiOverride || "auto",neuralMode,...modelReq,mfgMode,encore,encorePackageId,
     },token), exe.path, "encore")) {
-      onEdit({setup:null,modelReplacements:{...editorDraft.modelReplacements,[modelScope]:undefined},encore:{...editorDraft.encore,[encoreKey]:undefined},encoreEngines:{...editorDraft.encoreEngines,[encoreKey]:undefined}});
+      const nextComponents = modelReq.replaceComponentModel && editorDraft.components["dlss-nr"] !== undefined
+        ? Object.fromEntries(Object.entries(editorDraft.components).filter(([k]) => k !== "dlss-nr")) : undefined;
+      onEdit({setup:null,
+        ...(nextComponents !== undefined && {components:nextComponents}),
+        modelReplacements:{...editorDraft.modelReplacements,[modelScope]:undefined},
+        encore:{...editorDraft.encore,[encoreKey]:undefined},encoreEngines:{...editorDraft.encoreEngines,[encoreKey]:undefined}});
+      onClearDirty?.(game.dir);
     }
   };
   const executeGraphics = async () => {
@@ -689,6 +750,7 @@ function GameEditor({
     if (await runDeployment(token => getBridge().enhancedApply(game.dir,{route:graphicsRoute,exePath:exe.path,
       apiOverride:exe.apiOverride || "auto",graphics},token), exe.path, graphicsRoute)) {
       onEdit({setup:null,graphics:{...editorDraft.graphics,[graphicsKey]:undefined}});
+      onClearDirty?.(game.dir);
     }
   };
   type ApplyScope = NonNullable<Parameters<typeof applyPatch>[2]>;
@@ -714,7 +776,7 @@ function GameEditor({
     const config = {
       ...requested,
       exePath: status?.exePath || details?.exePath || undefined,
-      ...(status?.launcherProtected && editorDraft.mfgPackageId !== undefined ? {mfgPackageId:editorDraft.mfgPackageId} : {}),
+      ...(status?.launcherProtected && scope !== "neural" && editorDraft.mfgPackageId !== undefined ? {mfgPackageId:editorDraft.mfgPackageId} : {}),
       ...(status?.launcherProtected && scope !== 'mfg' && advancedChanges ? {mfgAdvanced:editorDraft.mfgAdvanced} : {}),
       ...(scope !== 'mfg' && resetTuning ? {resetNeuralTuning:true} : {}),
       ...(requested.neuralModelId && modelRequest(requested.neuralModelId)),
@@ -764,10 +826,23 @@ function GameEditor({
       if (
         await runDeployment(token => getBridge().enhancedApply(game.dir, config, token), config.exePath, deployedRoute || route)
       ) {
-        const hiddenHostEdits = hostStack && savedChanges.some(key => key === "runtimeStack" || key === "hdrCompatibility");
-        if (!hiddenHostEdits && (scope === "both" || scope === "enableBoth" || scope === "changed")) setDraft(game.dir, undefined);
-        onEdit({mfgPackageId:undefined,...(scope !== 'mfg' ? {mfgAdvanced:undefined,resetNeuralTuning:undefined,
-          modelReplacements:{...editorDraft.modelReplacements,[modelScope]:undefined}} : {})});
+        // Submitted fields now come from the next status read, including shared settings.
+        const scoped = scope === "mfg" || scope === "neural";
+        const remaining = Object.entries(drafts[game.dir] || {}).filter(([key]) =>
+          scoped ? !Object.hasOwn(config, key) : hostStack && (key === "runtimeStack" || key === "hdrCompatibility"));
+        setDraft(game.dir, Object.fromEntries(remaining));
+        const nextComponents = "replaceComponentModel" in config && config.replaceComponentModel && editorDraft.components["dlss-nr"] !== undefined
+          ? Object.fromEntries(Object.entries(editorDraft.components).filter(([k]) => k !== "dlss-nr")) : undefined;
+        onEdit({
+          ...(scope !== "neural" ? { mfgPackageId: undefined } : {}),
+          ...(nextComponents !== undefined ? { components: nextComponents } : {}),
+          ...(scope !== "mfg" ? {
+            mfgAdvanced: undefined,
+            resetNeuralTuning: undefined,
+            modelReplacements: { ...editorDraft.modelReplacements, [modelScope]: undefined },
+          } : {}),
+        });
+        if (scope === "both" || scope === "enableBoth" || scope === "changed") onClearDirty?.(game.dir);
       }
     } catch (e) {
       message(errorText(e), "error");
@@ -777,64 +852,85 @@ function GameEditor({
     !!selectedSetup?.route && selectedSetup.route === selectedSetup.recommended && selectedSetup.selectable.includes(selectedSetup.route);
   const installSetup = async () => {
     if (encoreSelected) { await executeEncore(); return; }
-    if (!selectedSetup || (!setupPending && !previewRecommendedSetup)) return;
+    if (!status?.ok || !selectedSetup || (!setupPending && !previewRecommendedSetup)) return;
     const { exe, route, selectable } = selectedSetup;
     if (!exe || !selectable.includes(route)) return;
     if (await runDeployment(token => getBridge().install(game.dir, exe.path, route, exe.apiOverride || "auto", token), exe.path, route)) {
-      setSetupSelection(null);
+      onEdit({ setup: null });
+      onClearDirty?.(game.dir);
     }
   };
-  const undoGraphics = async () => {
-    if (classicApiChanged && selectedSetup?.exe) {
-      const exe = selectedSetup.exe;
-      const previous = setupSelection?.previousApi || "auto";
-      const effective = renderingApi.resolve(exe,previous);
-      const previousMatches = effective.api === installedApi && (!installedApiLabel || effective.label === installedApiLabel);
-      const restored = previousMatches ? previous : renderingApi.choices.find(item=>item.api===installedApi && item.label===installedApiLabel)?.value ||
-        (installedApi === "dxgi" ? selectedSetup.installed === "native" ? "d3d12" : "d3d11" : installedApi);
-      try {
+  const revertSetupPreferences = async () => {
+    if (undoing) return false;
+    setUndoing(true);
+    try {
+      if (apiChanged && selectedSetup?.exe) {
+        const exe = selectedSetup.exe;
+        const previous = setupSelection?.previousApi || "auto";
+        const effective = renderingApi.resolve(exe,previous);
+        const previousMatches = effective.api === installedApi && (!installedApiLabel || effective.label === installedApiLabel);
+        const restored = previousMatches ? previous : renderingApi.choices.find(item=>item.api===installedApi && item.label===installedApiLabel)?.value ||
+          (installedApi === "dxgi" ? selectedSetup.installed === "native" ? "d3d12" : "d3d11" : installedApi);
         const result = await getBridge().setApiOverride(game.dir,exe.path,restored);
         if (!result.ok) throw Error(result.message || result.code || t("保存失败"));
+        if (setupSelection?.previousApi) onEdit({ setup: { ...setupSelection, previousApi: undefined } });
         refresh();
-      } catch (error) {
-        message(errorText(error),"error");
-        return;
       }
-    } else if (proxyChanged && selectedSetup?.exe && installedProxy) {
-      try {
+      if (proxyChanged && selectedSetup?.exe && installedProxy) {
         const result = requiresDxgi
           ? await getBridge().setApiOverride(game.dir, selectedSetup.exe.path, selectedSetup.exe.apiLabel === "DirectX 11" ? "auto" : "d3d11")
           : await getBridge().setReshadeProxy(game.dir, selectedSetup.exe.path, installedProxy);
         if (!result.ok) throw Error(result.message || result.code || t("保存失败"));
         refresh();
-      } catch (error) {
-        message(errorText(error), "error");
-        return;
       }
-    }
-    if (optiBuildChanged && details?.optiscaler?.version) {
-      try {
+      if (optiBuildChanged && details?.optiscaler?.version) {
         const restored = await getBridge().setOptiscalerBuild(game.dir,details.optiscaler.version);
         if (restored !== details.optiscaler.version) throw Error(t("保存失败"));
         refresh();
-      } catch (error) {
-        message(errorText(error),"error");
-        return;
       }
+      return true;
+    } catch (error) {
+      message(errorText(error),"error");
+      return false;
+    } finally {
+      setUndoing(false);
     }
+  };
+  function setupAfterUndo(): Partial<EditorDraft> {
+    const defaultExe = details && resolveSetup(details, null, status?.hardware).exe?.path;
+    const key = defaultExe && gamePathKey(defaultExe, game.dir);
+    const saved = key && editorDraft.otherSetups?.[key];
+    if (!key || !saved) return {setup:null};
+    const otherSetups = {...editorDraft.otherSetups};
+    delete otherSetups[key];
+    return {setup:saved, otherSetups};
+  }
+  const undoGraphics = async () => {
+    if (!(await revertSetupPreferences())) return;
     setDraft(game.dir,undefined);
-    onEdit({setup:null,mfgPackageId:undefined,mfgAdvanced:undefined,resetNeuralTuning:undefined,modelReplacements:{...editorDraft.modelReplacements,[modelScope]:undefined}});
+    onEdit({...setupAfterUndo(),mfgPackageId:undefined,mfgAdvanced:undefined,resetNeuralTuning:undefined,modelReplacements:{...editorDraft.modelReplacements,[modelScope]:undefined}});
+  };
+  const undoRouteGraphics = async () => {
+    if (!(await revertSetupPreferences())) return;
+    onEdit({...setupAfterUndo(),graphics:{...editorDraft.graphics,[graphicsKey]:undefined}});
+  };
+  const undoEncore = async () => {
+    if (!(await revertSetupPreferences())) return;
+    onEdit({...setupAfterUndo(),modelReplacements:{...editorDraft.modelReplacements,[modelScope]:undefined},
+      encore:{...editorDraft.encore,[encoreKey]:undefined},encoreEngines:{...editorDraft.encoreEngines,[encoreKey]:undefined}});
   };
   const clearAfterRestore = () => {
     onApplied(null);
     setDraft(game.dir, undefined);
     onEdit({...emptyEditorDraft, otherSetups:undefined, graphics:undefined, encore:undefined, encoreEngines:undefined,modelReplacements:undefined,
       mfgPackageId:undefined, mfgAdvanced:undefined, resetNeuralTuning:undefined});
+    setComponentBar({ canPreview: false, hasRollback: false, overrides: 0 });
+    setSavedSelection(null);
+    onClearDirty?.(game.dir);
     setRuntime(null);
   };
   const restore = async () => {
-    if (!recovery?.canRestore || (ask && !(await ask(t("卸载并恢复游戏原始状态"),
-      t("将删除本次部署的文件，并从 _DLSS5_Backup 还原原始文件。游戏需要处于关闭状态。"), t("恢复"))))) return;
+    if (!recovery?.canRestore) return;
     if (await run(token => getBridge().restoreGame(game.dir, token))) clearAfterRestore();
   };
   const engineNames:Record<string,string> = {
@@ -844,10 +940,17 @@ function GameEditor({
   };
   const engineName = status?.launcherProtected ? t("鸣潮独立加载器") : t(engineNames[graphicsRoute || "nvidia"]);
   const graphicsBlocked = !!graphicsIssue || !selectedSetup?.exe || !status?.ok || !!(anrNeuralIssue && graphicsValues.neural);
+  const graphicsBlockedReason = graphicsBlocked
+    ? graphicsIssue ? t(graphicsIssue)
+      : !selectedSetup?.exe ? t("先选择安装方式或路线")
+        : !status?.ok ? t("读取游戏配置…")
+          : anrNeuralIssue && graphicsValues.neural ? t(anrNeuralIssue) : undefined
+    : undefined;
   const alternative = graphicsRoute && !frameRoute ? {
     supportedModes: graphicsRoute.startsWith("anr") ? t("2×–6× · 实验性") :
       graphicsValues.engine === "XeSS" ? "XeSS · 2×–4×" : "DLSS · 2×–6×",
     blocked: graphicsBlocked,
+    blockedReason: graphicsBlockedReason,
     neuralControl: graphicsRoute === 'anr' && (selectedSetup?.exe?.hasNativeDlss || graphicsValues.neural) && <label className="setup-field">
       <span>{t("同时启用 DLSS 神经渲染")}</span>
       <Select label={t("同时启用 DLSS 神经渲染")} value={String(graphicsValues.neural ?? false)} disabled={!status?.ok || !!(anrNeuralIssue && !graphicsValues.neural)}
@@ -896,8 +999,8 @@ function GameEditor({
         {(["sr","rr","fg","streamline"] as NativeRuntimeKind[]).map(kind=>{
           const selected=selectedKinds.includes(kind), available=nativeKinds.includes(kind);
           const labels={sr:"DLSS 超分辨率",rr:"DLSS 光线重建",fg:"DLSS 帧生成",streamline:"Streamline 插件"};
-          return <label key={kind}><input type="checkbox" checked={selected} disabled={!available && !selected}
-            onChange={event=>patchGraphics({nativeRuntimes:event.target.checked ? [...selectedKinds,kind] : selectedKinds.filter(k=>k!==kind)})}/>
+          return <label key={kind}><Checkbox checked={selected} disabled={!available && !selected}
+            onChange={checked=>patchGraphics({nativeRuntimes:checked ? [...selectedKinds,kind] : selectedKinds.filter(k=>k!==kind)})}/>
             <span>{t(labels[kind])}</span>{!available && <small>{t("未检测到")}</small>}</label>;
         })}
         <p className="footnote">{t("仅更新当前程序已识别的文件。取消勾选并应用可单独还原这一组。")}</p>
@@ -943,12 +1046,6 @@ function GameEditor({
       actions?.querySelector<HTMLButtonElement>("button:enabled");
     target?.focus({ preventScroll: true });
   }));
-  const graphicsBlockedReason = graphicsBlocked
-    ? graphicsIssue ? t(graphicsIssue)
-      : !selectedSetup?.exe ? t("先选择安装方式或路线")
-        : !status?.ok ? t("读取游戏配置…")
-          : anrNeuralIssue && graphicsValues.neural ? t(anrNeuralIssue) : undefined
-    : undefined;
   const [launchRevision, setLaunchRevision] = useState(0);
   const [launching, setLaunching] = useState(false);
   const appliedAt = lastApply && selectedSetup?.ownsInstall && !retained && !setupPending &&
@@ -964,8 +1061,13 @@ function GameEditor({
     // cache. Only recheck once if that result predates the confirmed change.
     const inspect = async (allowRetry: boolean) => {
       try {
-        const reading = await getBridge().componentRuntime(game.dir);
-        if (!alive || !reading.ok) return;
+        const [reading, inv] = await Promise.all([
+          getBridge().componentRuntime(game.dir),
+          getBridge().componentInventory(game.dir).catch(() => null),
+        ]);
+        if (!alive) return;
+        if (inv?.ok) receiveInventory(inv);
+        if (!reading.ok) return;
         if (reading.checkedAt < appliedAt && allowRetry) {
           retry = window.setTimeout(() => void inspect(false), 2500);
         } else {
@@ -975,7 +1077,7 @@ function GameEditor({
     };
     void inspect(true);
     return () => { alive = false; window.clearTimeout(retry); };
-  }, [active, appliedAt, game.dir, tab, returnRevision]);
+  }, [active, appliedAt, game.dir, tab, returnRevision, receiveInventory]);
   async function launchSelectedGame() {
     if (launching) return false;
     setLaunching(true);
@@ -1009,7 +1111,7 @@ function GameEditor({
     title={!status?.ok ? t("读取游戏配置…") : !presetRoute ? t("先选择安装方式或路线") : undefined}
     onClick={() => setPresetOpen(true)}>{t("配置预设")}</button>;
   const menuPreset = compactFooter && !protectedSubtarget ? presetButton : null;
-  const [componentBar, setComponentBar] = useState<{ canPreview: boolean; hasRollback: boolean; overrides: number }>({
+  const [componentBar, setComponentBar] = useState<{ canPreview: boolean; blockedReason?: string; hasRollback: boolean; overrides: number }>({
     canPreview: false,
     hasRollback: false,
     overrides: 0,
@@ -1018,11 +1120,12 @@ function GameEditor({
   const handleComponentActionState = useCallback((next: ComponentActionState) => {
     componentActionsRef.current = { preview: next.preview, rollback: next.rollback };
     setComponentBar((prev) =>
-      prev.canPreview === next.canPreview && prev.hasRollback === next.hasRollback && prev.overrides === next.overrides
+      prev.canPreview === next.canPreview && prev.blockedReason === next.blockedReason && prev.hasRollback === next.hasRollback && prev.overrides === next.overrides
         ? prev
-        : { canPreview: next.canPreview, hasRollback: next.hasRollback, overrides: next.overrides },
+        : { canPreview: next.canPreview, blockedReason: next.blockedReason, hasRollback: next.hasRollback, overrides: next.overrides },
     );
   }, []);
+  const savedOverrideCount = componentBar.overrides || Object.values(savedSelection || {}).filter(Boolean).length;
   const footerStatus = operationBusy ? t("正在处理…") : retained ? t("读取游戏配置…") : tab === "graphics"
     ? graphicsRoute ? t(setupPending || graphicsDraft ? "配置待应用" : "配置已读取") : encoreSelected ? t(encoreChanged || setupPending ? "Encore 配置待应用" : "Encore 配置已读取") : setupPending ? (pendingCount ? t("先应用安装方式，再确认 {0} 项画质与补帧修改", [pendingCount]) : t("安装方式待应用")) : pendingCount
       ? (pendingCount === 1 ? t("1 项待应用修改") : t("{0} 项待应用修改", [pendingCount]))
@@ -1152,7 +1255,7 @@ function GameEditor({
         tabs[next].click();
       }}>
         <div className="tabs-capsule" role="presentation">
-          <SlidingPill activeSelector='[role="tab"][aria-selected="true"]' activeKey={verificationTarget ?? tab} revealInline />
+          <SlidingPill activeSelector='[role="tab"][aria-selected="true"]' activeKey={verificationTarget ?? tab} dragAxis="horizontal" revealInline />
           {[
             {
               id: "graphics",
@@ -1164,7 +1267,7 @@ function GameEditor({
               id: "components",
               label: t("组件与版本"),
               icon: Package,
-              dot: componentPendingCount > 0 || componentBar.overrides > 0 ? "accent" : undefined,
+              dot: componentPendingCount > 0 || savedOverrideCount > 0 ? "accent" : undefined,
             },
             {
               id: "checks",
@@ -1223,7 +1326,8 @@ function GameEditor({
             <GameSetup dir={game.dir} details={details} status={status} busy={busy} componentRevision={refreshToken}
               summaryContext={{setupPending, graphics:graphicsRoute ? graphicsDraft : undefined,
                 encore:encoreSelected ? encoreDraft : undefined,
-                draft:!graphicsRoute && !encoreSelected && changes.length ? draft : undefined}}
+                draft:!graphicsRoute && !encoreSelected && changes.length ? draft : undefined,
+                hasOtherDrafts: graphicsRoute ? Boolean(graphicsDraft) : encoreSelected ? encoreChanged : Boolean(changes.length || extraChanges)}}
               selection={setupSelection} onChange={setSetupSelection} onSelectExe={selectExecutable} onViewFrameRoute={selection=>{
                 focusFrameEngine.current = true; setSetupSelection(selection);
               }} message={message} onUpdated={refresh} />
@@ -1244,8 +1348,19 @@ function GameEditor({
           {status?.ok && !protectedSubtarget && tab === "graphics" && route && draft && (
             <fieldset disabled={busy}>
               {encoreSelected ? <EncorePanel value={encoreDraft} baseline={encoreBase} status={encoreStatus || status} engine={encoreEngine} hasNativeDlss={selectedSetup?.exe?.hasNativeDlss} issue={encoreIssue}
-                pin={savedModel ? {name:modelLabel(savedModel),onOpen:openModelVersion,
-                  willReplace:replacement?.packageId === savedModel && replacement.modelId === encoreDraft.neuralModelId && encoreRuntimeFiles(encoreDraft).includes("nr")} : undefined}
+                changed={encoreChanged || setupPending || !currentEncore?.installed || !currentEncore.filesPresent || !!currentEncore.error}
+                pin={savedModel || modelChanged ? {
+                  name: savedSelection === null ? t("尚未读取") : savedModel ? modelLabel(savedModel) : t("跟随推荐组合"),
+                  pinned: !!savedModel,
+                  pending: modelChanged ? (pendingModel ? modelLabel(pendingModel) : t("跟随推荐组合")) : undefined,
+                  onOpen: openModelVersion,
+                  onClearPending: () => {
+                    const next = { ...editorDraft.components };
+                    delete next["dlss-nr"];
+                    onEdit({ components: next });
+                  },
+                  willReplace: !!savedModel && replacement?.packageId === savedModel && replacement.modelId === encoreDraft.neuralModelId && encoreRuntimeFiles(encoreDraft).includes("nr"),
+                } : undefined}
                 engineControl={<EngineVersion component="encore" library={engineLibrary.data} current={installedEncoreEngine} value={encorePackageId}
                   onChange={value=>onEdit({encoreEngines:{...editorDraft.encoreEngines,[encoreKey]:value}})} onBrowse={onBrowseEngines}
                   error={engineLibrary.error} onRetry={engineLibrary.retry}/>}
@@ -1270,14 +1385,14 @@ function GameEditor({
                     onChange={value=>patchGraphics({xeMode:value as "auto"|"compatibility"})}/></label> :
                   frameRoute === "xemfg-optiscaler" && selectedSetup?.exe?.xeMfgHostCurrent && !currentGraphics?.upgradeHost ?
                   <p className="footnote">{t("当前宿主已是 1.7.2 配套版本。")}</p> :
-                  frameRoute === "xemfg-optiscaler" ? <label className="setup-field"><span><input type="checkbox" checked={!!graphicsValues.upgradeHost}
-                    disabled={currentGraphics?.upgradeHost} onChange={event=>patchGraphics({upgradeHost:event.target.checked})}/> {t("同步更新已识别的 OptiScaler 宿主")}</span>
+                  frameRoute === "xemfg-optiscaler" ? <label className="setup-field"><span><Checkbox checked={!!graphicsValues.upgradeHost}
+                    disabled={currentGraphics?.upgradeHost} onChange={upgradeHost=>patchGraphics({upgradeHost})}/> {t("同步更新已识别的 OptiScaler 宿主")}</span>
                     <small>{t("原宿主随部署备份，还原时恢复。")}</small></label> : undefined}</>}
-                draftMultiplier={graphicsDraft?.multiplier} issue={graphicsIssue} blocked={graphicsBlocked} vulkan={selectedSetup?.target?.api === "vulkan"}
+                draftMultiplier={graphicsDraft?.multiplier} issue={graphicsIssue} blocked={graphicsBlocked} blockedReason={graphicsBlockedReason} vulkan={selectedSetup?.target?.api === "vulkan"}
                 change={multiplier=>patchGraphics({multiplier})} apply={()=>void executeGraphics()}/> :
                 displayedStatus && <GraphicsPanels active={active} onRuntime={setRuntime} gameDir={game.dir} status={displayedStatus}
                 exePath={selectedSetup?.exe?.path || displayedStatus.exePath} base={base} draft={graphicsRoute && base ? base : draft} onChange={patchDraft}
-                alternative={alternative} selectedEngineName={engineName}
+                alternative={alternative} selectedEngineName={engineName} advancedDraft={editorDraft.mfgAdvanced}
                 noNativeDlss={selectedSetup?.exe?.hasNativeDlss === false && !selectedProtected}
                 nrRoute={selectedSetup?.route} setupPending={setupPending} hostStack={hostStack}
                 mfgSupported={status.launcherProtected ? !standaloneIssue : !selectedSetup?.target || (supportsMfg(selectedSetup.target) && !selectedSetup.target.classicMfgIssue)}
@@ -1419,8 +1534,7 @@ function GameEditor({
             <>
               {hasUnappliedGraphics && (
                 <button disabled={busy} onClick={() => {
-                  onEdit({setup:null,graphics:{...editorDraft.graphics,[graphicsKey]:undefined}});
-                  focusApplyBarAction();
+                  void undoRouteGraphics().finally(focusApplyBarAction);
                 }}>{t("撤销")}</button>
               )}
               {previewRoute ? (
@@ -1441,9 +1555,7 @@ function GameEditor({
             <>
               {hasUnappliedGraphics && (
                 <button disabled={busy} onClick={() => {
-                  onEdit({setup:null,modelReplacements:{...editorDraft.modelReplacements,[modelScope]:undefined},
-                    encore:{...editorDraft.encore,[encoreKey]:undefined},encoreEngines:{...editorDraft.encoreEngines,[encoreKey]:undefined}});
-                  focusApplyBarAction();
+                  void undoEncore().finally(focusApplyBarAction);
                 }}>{t("撤销")}</button>
               )}
               {previewRoute ? (
@@ -1463,7 +1575,10 @@ function GameEditor({
           ) : tab === "graphics" ? (
             <GraphicsActions draft={route ? draft : null} status={displayedStatus} configured={Boolean(selectedSetup?.installed)}
               changed={!!changes.length || !!extraChanges || setupPending} busy={busy}
-              setupAction={setupPending || previewRecommendedSetup ? installSetup : undefined} setupBlocked={!selectedSetup?.selectable.includes(selectedSetup.route) || !statusRead} applyIssue={applyIssue}
+              setupAction={setupPending || previewRecommendedSetup ? installSetup : undefined}
+              setupBlocked={!selectedSetup?.selectable.includes(selectedSetup.route) || !status?.ok}
+              setupBlockedReason={(selectedSetup?.routeIssues.get(selectedSetup.route) || selectedSetup?.deploymentIssue) ?? undefined}
+              applyIssue={applyIssue}
               canRestore={!!recovery?.canRestore} undo={() => { void undoGraphics().finally(focusApplyBarAction); }}
               apply={execute} restore={restore} rescan={refresh} menuPreset={menuPreset} />
           ) : tab === "components" ? (
@@ -1473,7 +1588,7 @@ function GameEditor({
               )}
               <button className={componentPendingCount > 0 ? "primary" : undefined}
                 disabled={busy || !componentBar.canPreview}
-                title={busy ? t("正在处理…") : !componentBar.canPreview && !componentPendingCount && !componentBar.overrides ? t("当前没有可预览的版本变更") : undefined}
+                title={busy ? t("正在处理…") : !componentBar.canPreview ? (componentBar.blockedReason || (!componentPendingCount && !componentBar.overrides ? t("当前没有可预览的版本变更") : t("当前组件版本选择不可用，请检查标记项"))) : undefined}
                 onClick={() => componentActionsRef.current.preview?.()}>{t("预览版本变更")}</button>
               <ActionMenu triggerRef={node => { footerFallbackRef.current = node; }}>
                 {componentBar.hasRollback && (
@@ -1493,7 +1608,10 @@ function GameEditor({
         onUndoComponents={id=>{
           setPresetOpen(false);
           void runDeployment(token=>getBridge().libraryRollback(game.dir,id,token), details?.exePath, deployedRoute).then(ok=>{
-            if (ok) refresh();
+            if (ok) {
+              onEdit({ components: {} });
+              onClearDirty?.(game.dir);
+            }
           });
         }}
         onApply={applyPreset} onClose={()=>setPresetOpen(false)} message={message}/>}
@@ -1522,6 +1640,7 @@ function useRuntimeSummary(runtime: Runtime | null) {
 }
 type ComponentActionState = {
   canPreview: boolean;
+  blockedReason?: string;
   hasRollback: boolean;
   overrides: number;
   preview: () => void;
@@ -1569,6 +1688,7 @@ function GameComponents({
   onInventory: (value: Inventory | null) => void;
 }) {
   const [rev, setRev] = useState(0);
+  const [locking, setLocking] = useState(false);
   const request = useMemo(() => ({ dir, rev, active, refreshToken }), [dir, rev, active, refreshToken]);
   const [read, setRead] = useState<{ request: typeof request; library?: Library; error?: string }>();
   const library = read?.library;
@@ -1607,11 +1727,19 @@ function GameComponents({
     onRefresh();
     refresh();
   };
-  const canPreview = useMemo(
-    () => current && canPreviewComponentSelection(library, inventory?.rows,
-      presetName ? Object.fromEntries(Object.entries(pending).filter(([,id])=>id)) : selection, gpuSm, nvidiaPresent),
-    [current, library, inventory?.rows, selection, gpuSm, nvidiaPresent, presetName, pending],
+  const previewSelection = useMemo(
+    () => (presetName ? Object.fromEntries(Object.entries(pending).filter(([, id]) => id)) : selection),
+    [presetName, pending, selection],
   );
+  const canPreview = useMemo(
+    () => current && canPreviewComponentSelection(library, inventory?.rows, previewSelection, gpuSm, nvidiaPresent),
+    [current, library, inventory?.rows, previewSelection, gpuSm, nvidiaPresent],
+  );
+  const previewBlockedReason = useMemo(() => {
+    if (!current || canPreview) return undefined;
+    if (!Object.keys(pending).length && !Object.keys(saved).length) return t("当前没有可预览的版本变更");
+    return t("存在不可用的组件版本选择（对应文件未部署或包不在组件库），请先改回「跟随推荐组合」");
+  }, [current, canPreview, pending, saved]);
   const triggerPreview = useCallback(() => {
     if (!canPreview) return;
     void applyReviewed(token => getBridge().libraryApply(dir, token, pending, "patch", presetName), inventory?.exePath).then(ok => {
@@ -1634,12 +1762,13 @@ function GameComponents({
   useLayoutEffect(() => {
     onActionState?.({
       canPreview,
+      blockedReason: previewBlockedReason,
       hasRollback: Boolean(rollbackId),
       overrides,
       preview: triggerPreview,
       rollback: triggerRollback,
     });
-  }, [onActionState, canPreview, rollbackId, overrides, triggerPreview, triggerRollback]);
+  }, [onActionState, canPreview, previewBlockedReason, rollbackId, overrides, triggerPreview, triggerRollback]);
   const restoreRow = (
     <div className="restore-row" data-has-backup={recovery?.canRestore || undefined}>
       {recovery?.error ? <span className="error" role="alert">
@@ -1719,15 +1848,18 @@ function GameComponents({
           }
         >
           <button
-            disabled={busy || (!inventory.lock && !inventory.rows.some(row => row.present))}
+            disabled={busy || locking || (!inventory.lock && !inventory.rows.some(row => row.present))}
             onClick={() => {
+              if (locking) return;
+              setLocking(true);
               void getBridge()
                 .componentLock(dir, !inventory.lock)
                 .then((r) => {
                   if (!r.ok) throw Error(r.message);
                   refresh();
                 })
-                .catch((e) => message(errorText(e), "error"));
+                .catch((e) => message(errorText(e), "error"))
+                .finally(() => setLocking(false));
             }}
           >
             <LockKeyhole size={16} />
@@ -1829,6 +1961,7 @@ function RuntimePanel({
     [graphicsOnly, setGraphicsOnly] = useState(false),
     [copiedKey, setCopiedKey] = useState("");
   const probeRef = useRef<() => void>(() => {});
+  const moduleSearchRef = useRef<HTMLInputElement>(null);
   const copyTimer = useRef<number | undefined>(undefined);
   useEffect(() => () => { if (copyTimer.current) window.clearTimeout(copyTimer.current); }, []);
   const copySnippet = (key: string, text: string, okMsg: string) => {
@@ -1868,7 +2001,11 @@ function RuntimePanel({
     let alive = true,
       inFlight = false;
     const probe = async () => {
-      if (inFlight || document.hidden) return;
+      if (inFlight) return;
+      if (windowHidden()) {
+        if (alive) setBusy(false);
+        return;
+      }
       inFlight = true;
       setBusy(true);
       try {
@@ -1894,6 +2031,7 @@ function RuntimePanel({
     void probe();
     return () => {
       alive = false;
+      setBusy(false);
       probeRef.current = () => {};
     };
   }, [dir, active, message, onRuntime, refreshToken, launchRevision]);
@@ -2189,16 +2327,14 @@ function RuntimePanel({
                 </small>
               </summary>
               <div className="runtime-modules-toolbar">
-                <label className="search-box">
-                  <Search size={14} aria-hidden="true" />
-                  <input
-                    type="search"
-                    value={moduleQuery}
-                    aria-label={t("筛选已加载模块")}
-                    placeholder={t("筛选模块名称或路径…")}
-                    onChange={(e) => setModuleQuery(e.target.value)}
-                  />
-                </label>
+                <LibrarySearch
+                  input={moduleSearchRef}
+                  size="sm"
+                  label={t("筛选已加载模块")}
+                  placeholder={t("筛选模块名称或路径…")}
+                  value={moduleQuery}
+                  change={setModuleQuery}
+                />
                 <button
                   type="button"
                   aria-pressed={graphicsOnly}

@@ -9,6 +9,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const apply = require('../src/core/apply');
 const { scanGame } = require('../src/core/scan');
 const { writePe } = require('./fixtures/pe');
@@ -38,6 +39,8 @@ function retiredInstall(t, { retire = true } = {}) {
     game: { dir, exe: 'Game.exe', api: 'dxgi' },
     replaced: [{ rel: 'dxgi.dll', oldVersion: null, newVersion: '6.8.0' }],
     added: ['renodx-dlss5.addon64'],
+    installedFileHashes: Object.fromEntries(['dxgi.dll','renodx-dlss5.addon64'].map(rel =>
+      [rel, crypto.createHash('sha256').update(fs.readFileSync(path.join(dir,rel))).digest('hex')])),
     addedDirs: [],
     reshade: { installedByUs: true, file: 'dxgi.dll', filesAdded: [] }
   };
@@ -102,9 +105,60 @@ test('archived recovery preserves a newer game DLL and unlisted user settings', 
   assert.equal(apply.recoverableManifest(dir), null, 'a size change alone must not re-enable restore');
 
   writePe(dll, { version: [6, 8, 0, 0] });
-  assert.ok(apply.recoverableManifest(dir), 'recorded installed version also identifies a residual without an added plugin');
+  assert.equal(apply.recoverableManifest(dir), null, 'the same version cannot identify different bytes');
+  fs.writeFileSync(dll, 'ReShade, much larger than the original');
+  assert.ok(apply.recoverableManifest(dir), 'matching installed bytes identify the remaining replacement');
   await apply.restore(dir);
   assert.equal(fs.readFileSync(dll, 'utf8'), 'the original dxgi');
+});
+
+test('completed restores preserve later same-name configs and unrelated files even beside a verified residual', async t => {
+  const { dir } = retiredInstall(t, { retire:false });
+  const original = fs.readFileSync(path.join(dir,'renodx-dlss5.addon64'));
+  const manifest = apply.beginManifest(dir,path.join(dir,'Game.exe'),'dxgi');
+  const ini = path.join(dir,'ReShade.ini');
+  await apply.writeTracked(manifest, dir, ini, 'installed preset');
+  const settings = path.join(dir,'settings.ini');
+  fs.writeFileSync(settings,'original settings');
+  await apply.writeTracked(manifest, dir, settings, 'managed settings');
+  manifest.reshade.filesAdded = ['ReShade.log'];
+  await apply.saveActiveManifest(dir, manifest);
+  await apply.restore(dir);
+  fs.writeFileSync(ini,'new independent preset');
+  fs.writeFileSync(settings,'new independent settings');
+  fs.writeFileSync(path.join(dir,'ReShade.log'),'another installation');
+  assert.equal(apply.recoverableManifest(dir),null);
+  fs.writeFileSync(path.join(dir,'renodx-dlss5.addon64'), original);
+  await apply.restore(dir);
+  assert.equal(fs.readFileSync(ini,'utf8'),'new independent preset');
+  assert.equal(fs.readFileSync(settings,'utf8'),'new independent settings');
+  assert.equal(fs.readFileSync(path.join(dir,'ReShade.log'),'utf8'),'another installation');
+  assert.equal(apply.recoverableManifest(dir),null);
+});
+
+test('legacy archives recover only individual files with an existing ownership digest', async t => {
+  const { dir, backup, manifest } = retiredInstall(t);
+  const plugin = 'renodx-dlss5.addon64';
+  const hash = manifest.installedFileHashes[plugin];
+  delete manifest.installedFileHashes;
+  const file = path.join(backup,'manifest.json.done-1788000000000');
+  fs.writeFileSync(file,JSON.stringify(manifest));
+  assert.equal(apply.recoverableManifest(dir),null);
+  manifest.componentHistory = [{files:[{rel:plugin,after:hash}]}];
+  fs.writeFileSync(file,JSON.stringify(manifest));
+  await apply.restore(dir);
+  assert.equal(fs.existsSync(path.join(dir,plugin)),false);
+  assert.equal(fs.readFileSync(path.join(dir,'dxgi.dll'),'utf8'),'ReShade, much larger than the original');
+});
+
+test('archive recovery rechecks changed files before writing and ignores retired external ownership', async t => {
+  const { dir, backup, manifest } = retiredInstall(t);
+  manifest.vulkanLayer = {owned:true, dir:path.join(dir,'unrelated shared layer')};
+  fs.writeFileSync(path.join(backup,'manifest.json.done-1788000000000'),JSON.stringify(manifest));
+  const dll = path.join(dir,'dxgi.dll');
+  await apply.restore(dir, undefined, undefined, {beforeFiles: () => fs.writeFileSync(dll,'update after preview')});
+  assert.equal(fs.readFileSync(dll,'utf8'),'update after preview');
+  assert.equal(fs.existsSync(path.join(dir,'renodx-dlss5.addon64')),false);
 });
 
 test('restore IPC previews and confirms retired records after an executable disappears', async t => {

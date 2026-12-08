@@ -12,7 +12,7 @@
 .ol-slider span, .ol-choice span, .ol-check span { min-width:0; overflow-wrap:anywhere }
 .ol-panel .ol-slider .ol-number { height:26px; box-sizing:border-box; border:1px solid #76816766; border-radius:4px; padding:2px 4px; color:#d7dbde; background:#292c29; font:11px Consolas,monospace; text-align:right; cursor:text }
 .ol-number::-webkit-inner-spin-button { appearance:none }
-.ol-number:focus { outline:1px solid #8bc400 }
+.ol-number:focus { outline:1px solid var(--ol-accent, #56b4f5) }
 .ol-choice { display:grid; grid-template-columns:150px minmax(0,1fr); align-items:center; gap:12px; font-size:11px; margin:18px 0; line-height:1.5 }
 .ol-choice select { color:#d7dbde; background:#292c29; border:1px solid #76816766; border-radius:5px; width:100%; font:11px 'Segoe UI',sans-serif }
 .ol-choice option { padding:5px 8px }
@@ -30,12 +30,13 @@
 }
 .ol-dropdown-option { display:block; width:100%; border:0; border-radius:3px; text-align:left; padding:8px; background:transparent; color:#d7dbde; font:11px 'Segoe UI',sans-serif; cursor:pointer; white-space:normal; transition:background-color 120ms cubic-bezier(.16,1,.3,1), color 120ms cubic-bezier(.16,1,.3,1) }
 .ol-dropdown-option[aria-selected=true] { background:#50671e; color:#e0eece }
-.ol-dropdown-option:focus, .ol-dropdown-option:hover { outline:1px solid #8bc400; outline-offset:-1px; background:#414c32 }
-.ol-dropdown-trigger:focus-visible { outline:1px solid #8bc400 }
+.ol-dropdown-option:focus, .ol-dropdown-option:hover { outline:1px solid var(--ol-accent, #56b4f5); outline-offset:-1px; background:#233447 }
+.ol-dropdown-trigger:focus-visible { outline:1px solid var(--ol-accent, #56b4f5) }
 #olPreview { display:flow-root }
-[data-overlay-theme] { --ol-accent:#8bc400; --ol-soft:#8bc40025; --ol-back:#111a10; --ol-bright:#c2ec66 }
-[data-overlay-theme=blue] { --ol-accent:#4aa8ee; --ol-soft:#4aa8ee25; --ol-back:#0d1724; --ol-bright:#91d1ff }
-[data-overlay-theme=purple] { --ol-accent:#b45dea; --ol-soft:#b45dea25; --ol-back:#1b1127; --ol-bright:#ddb0ff }
+[data-overlay-theme] { --ol-accent:#56b4f5; --ol-soft:#56b4f526; --ol-back:#0d1724; --ol-bright:#9ad4ff }
+[data-overlay-theme=blue] { --ol-accent:#56b4f5; --ol-soft:#56b4f526; --ol-back:#0d1724; --ol-bright:#9ad4ff }
+[data-overlay-theme=teal] { --ol-accent:#4fd1c5; --ol-soft:#4fd1c526; --ol-back:#0d1f21; --ol-bright:#95f0e7 }
+[data-overlay-theme=purple] { --ol-accent:#a78bfa; --ol-soft:#a78bfa26; --ol-back:#181228; --ol-bright:#d6c4ff }
 [data-overlay-theme] .ol-panel { background:radial-gradient(ellipse at 0 0,var(--ol-back),#101519 90%); border-color:var(--ol-accent); color-scheme:dark }
 [data-overlay-theme] .ol-check input,[data-overlay-theme] .ol-slider input { accent-color:var(--ol-accent) }
 [data-overlay-theme] .ol-model.selected,[data-overlay-theme] .ol-dropdown-option[aria-selected=true] { background:var(--ol-soft); border-color:var(--ol-accent); color:var(--ol-bright) }

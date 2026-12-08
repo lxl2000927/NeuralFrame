@@ -1,6 +1,7 @@
 import { ChevronRight, TriangleAlert } from "lucide-react";
 import { useCallback, useLayoutEffect, useRef } from "react";
-import { Row, Select } from "../components";
+import { VersionPicker } from "../GlassControls";
+import { Row } from "../components";
 import { t } from "../i18n";
 import type { FileRow, Library } from "../types";
 
@@ -85,7 +86,7 @@ export function GameComponentVersions({library, rows, selection, pending, combin
   const focusVersion = useCallback((component: string) => {
     const details = choices.current;
     const label = t(library.definitions[component]?.name || component);
-    const control = details?.querySelector<HTMLButtonElement>(`button[role="combobox"][aria-label="${CSS.escape(label)}"]`);
+    const control = details?.querySelector<HTMLInputElement>(`input[role="combobox"][aria-label="${CSS.escape(label)}"]`);
     if (!details || !control) return false;
     details.open = true;
     if (control.disabled) {
@@ -155,7 +156,8 @@ export function GameComponentVersions({library, rows, selection, pending, combin
           : isPending && diskVersions.length ? `${t("磁盘版本")} ${diskVersions.join(" / ")} → ${targetLabel}`
           : diskVersions.length ? t("磁盘版本") + " · " + diskVersions.join(" / ") : undefined;
         return <Row key={id} label={name} hint={hint} copyHint={!unavailable && diskVersions.length > 0}>
-          <Select label={name} value={value} disabled={busy || options.length === 1} options={options} onChange={value => change(id,value)}/>
+          <VersionPicker label={name} value={value} disabled={busy || options.length === 1} options={options}
+            unavailable={unavailable ? value : undefined} change={next => change(id,next)}/>
         </Row>;
       })}
       {!components.size && <p>{t("当前没有可单独替换的已入库版本。")}</p>}

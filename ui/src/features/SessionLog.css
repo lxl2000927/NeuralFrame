@@ -17,6 +17,7 @@
   padding: 7px 12px;
 }
 .session-log-toolbar button {
+  --pointer-glow-button: 0;
   min-height: 30px;
   gap: 6px;
   padding: 3px 8px;
@@ -25,29 +26,35 @@
   box-shadow: none;
   font-size: var(--text-sm);
 }
+.session-log-toolbar button:hover:enabled {
+  background: var(--hover);
+  border-color: transparent;
+  box-shadow: none;
+}
 .session-log-toolbar .session-log-toggle {
   flex-wrap: wrap;
   justify-content: flex-start;
-  padding-inline: 4px;
+  padding-inline: 6px;
   gap: 8px;
   font-size: var(--text-base);
 }
 .session-log-toggle > svg:first-child { color: var(--mfg-ink); }
 .session-log-toggle strong { font-weight: 600; }
 .session-log-count, .session-log-version, .session-log-time, .session-log-file {
-  font-family: Consolas, "Cascadia Mono", monospace;
+  font-family: var(--mono);
   font-variant-numeric: tabular-nums;
 }
 .session-log-count {
   padding: 1px 6px;
   border-radius: 5px;
-  background: var(--bg);
+  background: color-mix(in srgb, var(--bg) 62%, transparent);
   color: var(--muted);
   font-size: var(--text-xs);
 }
 .session-log-tools { gap: 3px; }
 .session-log-tools button { color: var(--muted); }
 .session-log-tools button:first-child { border-color: var(--border); color: var(--text); }
+.session-log-tools button:first-child:hover:enabled { border-color: var(--control-border); }
 .session-log-tools button[data-copied="true"] { color: var(--mfg-ink); }
 .session-log-tools button[data-copied="false"] { color: var(--danger-text); }
 .session-log-chevron { flex: none; color: var(--muted); transition: transform var(--dur-fast) var(--ease-out); }
@@ -58,7 +65,7 @@
   overflow: auto;
   overscroll-behavior: contain;
   border-top: 1px solid var(--border);
-  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  border-radius: 0 0 calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px);
   scrollbar-gutter: stable;
 }
 .session-log-scroll:focus-visible, .session-log-row:focus-visible {
@@ -68,7 +75,7 @@
 .session-log-scroll ul { margin: 0; padding: 0; list-style: none; }
 .session-log-columns, .session-log-row {
   display: grid;
-  grid-template-columns: 66px 65px minmax(0, 1fr) 14px;
+  grid-template-columns: 66px minmax(68px, max-content) minmax(0, 1fr) 14px;
   align-items: baseline;
   gap: 10px;
   padding-inline: 16px 10px;
@@ -78,7 +85,7 @@
   top: 0;
   z-index: 1;
   padding-block: 4px;
-  background: color-mix(in srgb, var(--header) 82%, transparent);
+  background: var(--header);
   color: var(--muted);
   font-size: var(--text-xs);
   border-bottom: 1px solid var(--border);
@@ -105,6 +112,7 @@
 .session-log-action:is([data-tone="restored"], [data-tone="done"]) { --log-ink: var(--mfg-ink); }
 .session-log-action[data-tone="added"] { --log-ink: var(--accent-text); }
 .session-log-action[data-tone="replaced"] { --log-ink: var(--neural-ink); }
+.session-log-action[data-tone="deleted"] { --log-ink: var(--danger-text); }
 .session-log-action[data-tone="warning"] { --log-ink: var(--warning-text); }
 .session-log-subject { min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 10px; overflow-wrap: anywhere; }
 .session-log-version, .session-log-message { color: var(--muted); font-size: var(--text-sm); }
@@ -117,7 +125,7 @@
 @container session-log (max-width: 440px) {
   .session-log-toolbar { padding-inline: 8px; gap: 2px 6px; }
   .session-log-tools { margin-inline-start: auto; }
-  .session-log-columns, .session-log-row { grid-template-columns: 54px 56px minmax(0, 1fr) 12px; gap: 5px; padding-inline: 10px; }
+  .session-log-columns, .session-log-row { grid-template-columns: 54px minmax(56px, max-content) minmax(0, 1fr) 12px; gap: 5px; padding-inline: 10px; }
   .session-log-time { font-size: var(--text-xs); }
   .session-log-fields { padding-inline: 10px; }
 }
@@ -137,11 +145,22 @@
   @media (prefers-reduced-transparency: no-preference) and (forced-colors: none) {
     :root:not([data-safe-graphics="true"]) .session-log {
       background: var(--panel-fill), var(--glass-l2);
-      backdrop-filter: var(--glass-blur-l2);
+    }
+    :root:not([data-safe-graphics="true"]) .session-log-columns {
+      background: color-mix(in srgb, var(--header) 86%, transparent);
+      backdrop-filter: blur(10px);
     }
   }
 }
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .session-log { background: var(--surface); backdrop-filter: none; }
+  .session-log-columns { background: var(--header); backdrop-filter: none; }
+}
 :root[data-safe-graphics="true"] .session-log {
   background: var(--surface);
+  backdrop-filter: none;
+}
+:root[data-safe-graphics="true"] .session-log-columns {
+  background: var(--header);
   backdrop-filter: none;
 }

@@ -46,12 +46,12 @@ export function InstalledFiles({dir, rows, packages, selection, message}: {
     copyTimer.current = window.setTimeout(() => setCopiedKey(""), 1600);
   };
   const selectedFiles = new Map<string, NonNullable<Library["packages"][number]["files"]>[number]>();
-  const selectedNames = new Set<string>();
+  const nativeFiles = new Map(selectedFiles);
   for (const pkg of packages) {
     if (pkg.id !== selection[pkg.component] || !pkg.present || !pkg.compatibility.ready) continue;
     for (const file of pkg.files || []) {
-      selectedFiles.set(file.rel.toLowerCase() + "/" + file.bitness, file);
-      selectedNames.add(file.rel.toLowerCase());
+      const files = pkg.compatibility.nativeOnly ? nativeFiles : selectedFiles;
+      files.set(file.rel.toLowerCase() + "/" + file.bitness, file);
     }
   }
   const groups = new Map<string, FileRow[]>();
@@ -60,14 +60,22 @@ export function InstalledFiles({dir, rows, packages, selection, message}: {
     if (group) group.push(row);
     else groups.set(name, [row]);
   }
+  function selectedTarget(row: FileRow) {
+    if (!row.present || !row.selectionTarget) return {};
+    const name = row.name.toLowerCase();
+    const eligible = row.nativeRuntimeTarget ? [selectedFiles, nativeFiles] : [selectedFiles];
+    const selected = eligible.map(files => files.get(name + "/" + row.bitness)).find(Boolean);
+    const mismatch = !selected && eligible.some(files => files.has(name + "/32") || files.has(name + "/64"));
+    return {selected, mismatch};
+  }
   function target(row: FileRow) {
-    const selected = row.present && row.selectionTarget && selectedFiles.get(row.name.toLowerCase() + "/" + row.bitness);
+    const {selected, mismatch} = selectedTarget(row);
     if (selected) {
       if (selected.version && selected.version === row.version && row.sha256 && selected.sha256 !== row.sha256)
         return t("{0}（文件不同，SHA-256 {1}）", [selected.version, selected.sha256.slice(0, 12)]);
       return selected.version || "SHA-256 " + selected.sha256.slice(0, 12);
     }
-    if (row.present && row.selectionTarget && selectedNames.has(row.name.toLowerCase())) return t("所选文件位数不匹配");
+    if (mismatch) return t("所选文件位数不匹配");
     if (row.routeSha256) {
       const value = row.routeSha256 === row.sha256 && row.version || "SHA-256 " + row.routeSha256.slice(0, 12);
       return t("{0}（安装记录）", [value]);
@@ -76,12 +84,12 @@ export function InstalledFiles({dir, rows, packages, selection, message}: {
     return t("未选择替换");
   }
   function targetTone(row: FileRow): TargetTone {
-    const selected = row.present && row.selectionTarget && selectedFiles.get(row.name.toLowerCase() + "/" + row.bitness);
+    const {selected, mismatch} = selectedTarget(row);
     if (selected) {
       const changed = (selected.sha256 && row.sha256 ? selected.sha256 !== row.sha256 : selected.version !== row.version);
       return changed ? "update" : "recorded";
     }
-    if (row.present && row.selectionTarget && selectedNames.has(row.name.toLowerCase())) return "mismatch";
+    if (mismatch) return "mismatch";
     if (row.routeSha256 || row.recordedVersion) return "recorded";
     return "idle";
   }

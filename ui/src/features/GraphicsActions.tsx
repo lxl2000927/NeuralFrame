@@ -80,12 +80,13 @@ export function ActionMenu({ children, label = "更多操作", triggerRef }: {
 }
 
 type Scope = NonNullable<Parameters<typeof applyPatch>[2]>;
-export function GraphicsActions({ draft, status, configured, changed, busy, canRestore, undo, apply, restore, rescan, setupAction, setupBlocked, applyIssue, menuPreset }: {
+export function GraphicsActions({ draft, status, configured, changed, busy, canRestore, undo, apply, restore, rescan, setupAction, setupBlocked, setupBlockedReason, applyIssue, menuPreset }: {
   draft?: Draft | null; status?: Status; configured?: boolean; changed: boolean; busy: boolean; canRestore: boolean;
   undo: () => void; apply: (scope: Scope) => void; restore: () => void;
   rescan: () => void;
   setupAction?: () => void;
   setupBlocked: boolean;
+  setupBlockedReason?: string;
   menuPreset: ReactNode;
   applyIssue: (scope: Scope) => string | null | undefined;
 }) {
@@ -96,10 +97,15 @@ export function GraphicsActions({ draft, status, configured, changed, busy, canR
   // rescan, instead of a disabled preview and a disabled revert.
   const rescanPrimary = !!configured && !changed && !setupAction && !enableBoth;
   const primaryBlocked = setupAction ? busy || setupBlocked : disabled || (!changed && !enableBoth) || !!issue;
+  const enableBothIssue = status?.launcherProtected && !enableBoth ? applyIssue("enableBoth") : null;
+  const bothIssue = applyIssue("both");
   const blockedReason = primaryBlocked
-    ? !status?.ok ? t("读取游戏配置…")
-      : issue ? t(issue)
-        : t("先选择安装方式或路线")
+    ? busy ? t("正在处理…")
+      : !status?.ok ? t("读取游戏配置…")
+        : setupAction && setupBlockedReason ? t(setupBlockedReason)
+          : issue ? t(issue)
+            : !changed && !enableBoth && !setupAction ? t("没有待应用的修改。")
+              : t("先选择安装方式或路线")
     : undefined;
   return <>
     {changed && <button disabled={busy} onClick={undo}>{t("撤销")}</button>}
@@ -115,9 +121,11 @@ export function GraphicsActions({ draft, status, configured, changed, busy, canR
     <ActionMenu>
       {menuPreset}
       {!rescanPrimary && <button disabled={busy} onClick={rescan}>{t("重新检测文件")}</button>}
-      {status?.launcherProtected && !enableBoth && <button disabled={disabled || !!applyIssue("enableBoth")}
+      {status?.launcherProtected && !enableBoth && <button disabled={disabled || !!enableBothIssue}
+        title={enableBothIssue ? t(enableBothIssue) : undefined}
         onClick={() => apply("enableBoth")}>{t("一键启用神经渲染与补帧")}</button>}
-      <button disabled={disabled || !!applyIssue("both")} onClick={() => apply("both")}>{t("重新应用当前配置")}</button>
+      <button disabled={disabled || !!bothIssue} title={bothIssue ? t(bothIssue) : undefined}
+        onClick={() => apply("both")}>{t("重新应用当前配置")}</button>
       <button className="danger" disabled={busy || !canRestore} onClick={restore}><Undo2 size={15} />{t("一键卸载并恢复")}</button>
     </ActionMenu>
   </>;

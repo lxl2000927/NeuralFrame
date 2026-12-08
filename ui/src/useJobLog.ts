@@ -57,20 +57,23 @@ export const JOB_LOG_LIMIT = 200;
 type JobEntry = { id: number; time: number; code: string; value: unknown };
 export type JobRow = JobEntry & { clock: string; title: string };
 
-export function useJobLog(gameDir?: string) {
-  const [entries, setEntries] = useState<JobEntry[]>([]);
+const emptyLog: JobEntry[] = [];
+export function useJobLog(gameDir: string) {
+  const [byGame, setByGame] = useState(() => new Map<string, JobEntry[]>());
   const sequence = useRef(0);
   const language = locale();
-  const target = gameDir && gamePathKey(gameDir);
+  const target = gamePathKey(gameDir);
+  const entries = byGame.get(target) ?? emptyLog;
   useEffect(
     () =>
       getBridge().onJob((event) => {
-        if (target && (!event.dir || gamePathKey(event.dir) !== target)) return;
+        if (!event.dir) return;
+        const key = gamePathKey(event.dir);
         const value = event.params ?? event.data;
         const entry = { id: ++sequence.current, time: Date.now(), code: event.code, value };
-        setEntries((previous) => [...previous.slice(1 - JOB_LOG_LIMIT), entry]);
+        setByGame(previous => new Map(previous).set(key, [...(previous.get(key) ?? emptyLog).slice(1 - JOB_LOG_LIMIT), entry]));
       }),
-    [target],
+    [],
   );
   const clock = useMemo(() => new Intl.DateTimeFormat(language, {
     hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
@@ -83,5 +86,9 @@ export function useJobLog(gameDir?: string) {
     const detail = typeof value === "string" ? value : value == null ? "" : JSON.stringify(value);
     return `[${clock}] ${title} ${detail}`.trimEnd();
   }), [rows]);
-  return { rows, lines, clear: () => setEntries([]) };
+  return { rows, lines, clear: () => setByGame(previous => {
+    const next = new Map(previous);
+    next.delete(target);
+    return next;
+  }) };
 }

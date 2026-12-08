@@ -1,6 +1,7 @@
 export type NoticeTone = "ok" | "error" | "info";
 export type NoticeAction = { label: string; detail?: string; onClick: () => void };
 export type MessageFn = (text: string, tone?: NoticeTone, actions?: NoticeAction[]) => void;
+export type RecentGame = { dir: string; at: number; route?: string; managed?: boolean };
 export type Game = {
   searchAliases?: string[];
   key: string;
@@ -132,7 +133,7 @@ export type Status = {
   encore?: {available:boolean; reason?:string | null; version:string; installed:boolean; filesPresent?:boolean;
     exePath?:string; proxy?:string; error?:string; hasNativeDlss:boolean; settings:EncoreSettings;
     engine?:EngineInfo; recommendedVersion?:string; capabilities?:EngineInfo['capabilities']};
-  standaloneProfile?: { target: ProxySettings; saved: ProxySettings | null; adapterVersion: number | null } | null;
+  standaloneProfile?: { defaults?: ProxySettings; target: ProxySettings; saved: ProxySettings | null; adapterVersion: number | null } | null;
   launcherProtected?: boolean;
   nativeRuntimeStack?: {
     indexAvailable: boolean;
@@ -611,6 +612,7 @@ export interface Lab {
   }>;
   window(action: string): Promise<{ maximized?: boolean } | void>;
   onWindowFocus?(fn: (focused: boolean) => void): () => void;
+  onWindowVisibility?(fn: (visible: boolean) => void): () => void;
   onWindowMaximized?(fn: (maximized: boolean) => void): () => void;
   library(): Promise<Game[]>;
   bundledDlssVersion?(): Promise<string | null>;
@@ -679,7 +681,7 @@ export interface Lab {
   setTheme(theme: string): Promise<unknown>;
   setLang(lang: string): Promise<string>;
   setTrayLabels(labels: { show: string; quit: string }): Promise<unknown>;
-  setSafeGraphics(on: boolean): Promise<{ ok: boolean; on: boolean }>;
+  setSafeGraphics(on: boolean): Promise<{ ok: boolean; on: boolean; effective?: boolean }>;
   setRememberWindow(on: boolean): Promise<boolean>;
   setGroupGamesByStore(on: boolean): Promise<boolean>;
   excludeRoot(dir: string): Promise<unknown>;
@@ -693,6 +695,7 @@ export interface Lab {
     ok: boolean;
     value: OverlayPrefs;
     error?: string;
+    code?: string;
   }>;
   saveOverlayPreferences(
     patch: Partial<OverlayPrefs>,
@@ -715,6 +718,7 @@ export interface Lab {
   /* ---- 补齐：preload 已暴露、UI 此前未声明的接口 ---- */
   checkUpdate(refresh?: boolean): Promise<UpdateInfo>;
   downloadUpdate():Promise<UpdateInfo & Result>;
+  cancelUpdateDownload():Promise<void>;
   applyUpdate():Promise<Result>;
   rollbackUpdate():Promise<Result>;
   onUpdateProgress(callback:(progress:{phase:string;received:number;total:number})=>void):()=>void;
@@ -731,7 +735,7 @@ export interface Lab {
   addonPick(): Promise<AddonPick | { error: string } | null>;
   addonRemove(file: string): Promise<boolean>;
   addonSave(payload: { path: string; name: string; description: string; tag: string }): Promise<boolean>;
-  recents(): Promise<{ dir: string; at: number }[]>;
+  recents(): Promise<RecentGame[]>;
   addGameByPath(dir: string): Promise<string | null>;
   pathForFile(file: File): string | null;
   gameMenu(dir: string, options?: unknown): Promise<unknown>;

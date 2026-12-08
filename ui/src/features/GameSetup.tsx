@@ -291,7 +291,7 @@ export function GameSetup({ dir, details, status, busy, selection, summaryContex
             : t("此程序尚未安装 · 待应用 {0}", [pendingTitle])}</p>}
         </div>
         {protectedGame && <p className="footnote setup-wide">{t("官方启动器会校验游戏文件。主程序与实现方案固定；模型、加载器版本和补帧倍率可在下方调整。")}</p>}
-        {!protectedGame && backend === "reshade" && target && ["dxgi", "d3d8", "d3d9", "ddraw"].includes(target.api) && target.apiLabel !== "DirectX 12" &&
+        {!protectedGame && backend === "reshade" && target && (target.api === "dxgi" || (route === "feeder" && ["d3d8", "d3d9", "ddraw"].includes(target.api))) && target.apiLabel !== "DirectX 12" &&
           <label className="setup-field setup-wide"><span>{t("ReShade 加载文件")}</span>
             <Select label={t("ReShade 加载文件")} value={exe?.reshadeProxy || "dxgi"} options={[["dxgi", "dxgi.dll"], ["d3d11", "d3d11.dll"]]}
               onChange={value => void save(async () => {

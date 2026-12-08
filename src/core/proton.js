@@ -7,8 +7,10 @@ const path = require('path');
 const { spawn } = require('child_process');
 
 function protonCandidates(steamRoot, prefix) {
-  const libraries = new Set([...require('../library').steamLibraries(steamRoot)].map(root => path.join(root, 'steamapps', 'common')));
-  libraries.add(path.resolve(prefix, '../../..', 'common'));
+  const roots = new Set(require('../library').steamLibraries(steamRoot));
+  roots.add(path.resolve(prefix, '../../../..'));
+  const libraries = [...roots].map(root => path.join(root, 'steamapps', 'common'))
+    .concat([...roots].map(root => path.join(root, 'compatibilitytools.d')));
   let configured = [];
   try { configured = fs.readFileSync(path.join(path.dirname(prefix), 'config_info'), 'utf8').trim().split(/\r?\n/); } catch {}
   const candidates = [];
@@ -16,13 +18,18 @@ function protonCandidates(steamRoot, prefix) {
     let names;
     try { names = fs.readdirSync(library); } catch { continue; }
     for (const name of names) {
-      if (!/^Proton(?:\s|\d|[-_])/i.test(name)) continue;
+      if (!/^(?:GE-)?Proton(?:\s|\d|[-_])/i.test(name)) continue;
       const dir = path.join(library, name);
       const file = path.join(dir, 'proton');
-      if (!fs.existsSync(file)) continue;
+      let canonical;
+      try {
+        if (!fs.statSync(file).isFile()) continue;
+        canonical = fs.realpathSync(dir);
+      } catch { continue; }
       // Valve writes the selected tool's fonts and library paths on separate
       // lines. A single display name is also accepted for older prefixes.
-      const preferred = configured.some(line => line === name || line.startsWith(dir + path.sep));
+      const preferred = configured.some(line => line === name || [dir, canonical].some(tool =>
+        line === tool || line.startsWith(tool + path.sep)));
       candidates.push({file, preferred});
     }
   }

@@ -162,7 +162,10 @@ function saveOperation(dir, manifest, action, send) {
     // HistoryStore retains the row in memory for a later retry.
     send({ code: 'historySaveWarning', params: { error: error.message } });
   }
-  if (action === 'install') rememberGame(dir);
+  if (['install', 'component-update', 'component-rollback'].includes(action)) {
+    try { rememberGame(dir); }
+    catch (error) { send({ code: 'historySaveWarning', params: { error: error.message } }); }
+  }
 }
 
 // ---------- add-on builds ----------
@@ -391,29 +394,32 @@ function invalidateLibraryView() {
 
 function readState() {
   const defaults = { folders: [], excludedRoots: [], manual: [], posters: {}, hidden: [], scans: {} };
+  let contents;
   try {
-    const value = JSON.parse(fs.readFileSync(stateFile(), 'utf8'));
-    if (value && typeof value === 'object' && !Array.isArray(value)) {
-      // Older libraries may have saved preferences before their first scan.
-      for (const [key, fallback] of Object.entries(defaults)) {
-        // These optional indexes are created by the first cover or folder edit.
-        if (!(key in value) && (key === 'posters' || key === 'excludedRoots')) continue;
-        const field = value[key];
-        if (!field || typeof field !== 'object' || Array.isArray(field) !== Array.isArray(fallback)) value[key] = fallback;
-        else if (Array.isArray(fallback)) value[key] = field.filter(dir => typeof dir === 'string' && dir.trim());
-      }
-      if (!Array.isArray(value.excludedFolders)) delete value.excludedFolders;
-      else value.excludedFolders = value.excludedFolders.filter(dir => typeof dir === 'string' && dir.trim());
-      if (!Array.isArray(value.favorites)) delete value.favorites;
-      else value.favorites = value.favorites.filter(dir => typeof dir === 'string' && dir.trim());
-      if (!Array.isArray(value.presetMoves)) delete value.presetMoves;
-      else value.presetMoves = value.presetMoves.filter(item => typeof item?.from === 'string' && typeof item?.to === 'string');
-      return value;
-    }
-  } catch { /* absent or unreadable: start from the defaults below */ }
-  // Nothing seeded: the drive sweep finds game libraries on its own, and a
-  // path from the machine this was written on means nothing anywhere else.
-  return defaults;
+    contents = fs.readFileSync(stateFile(), 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return defaults;
+    throw error;
+  }
+  const value = JSON.parse(contents);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw Error('Invalid library.json: expected a settings object.');
+  }
+  // Older libraries may have saved preferences before their first scan.
+  for (const [key, fallback] of Object.entries(defaults)) {
+    // These optional indexes are created by the first cover or folder edit.
+    if (!(key in value) && (key === 'posters' || key === 'excludedRoots')) continue;
+    const field = value[key];
+    if (!field || typeof field !== 'object' || Array.isArray(field) !== Array.isArray(fallback)) value[key] = fallback;
+    else if (Array.isArray(fallback)) value[key] = field.filter(dir => typeof dir === 'string' && dir.trim());
+  }
+  if (!Array.isArray(value.excludedFolders)) delete value.excludedFolders;
+  else value.excludedFolders = value.excludedFolders.filter(dir => typeof dir === 'string' && dir.trim());
+  if (!Array.isArray(value.favorites)) delete value.favorites;
+  else value.favorites = value.favorites.filter(dir => typeof dir === 'string' && dir.trim());
+  if (!Array.isArray(value.presetMoves)) delete value.presetMoves;
+  else value.presetMoves = value.presetMoves.filter(item => typeof item?.from === 'string' && typeof item?.to === 'string');
+  return value;
 }
 
 function loadState() {
@@ -422,16 +428,15 @@ function loadState() {
 }
 
 function saveState(state) {
-  // A handler that built its own object still becomes the live one, so a caller
-  // that does not go through loadState() cannot resurrect the old race.
-  if (state && state !== liveState) liveState = state;
+  // A failed write or explicit reset invalidates outstanding handlers' snapshots.
+  if (!state || state !== liveState) return false;
   try {
     fs.mkdirSync(path.dirname(stateFile()), { recursive: true });
     const pending = stateFile() + '.tmp';
     fs.writeFileSync(pending, JSON.stringify(liveState, null, 2), 'utf8');
     fs.renameSync(pending, stateFile());
     return true;
-  } catch { liveState = readState(); return false; }
+  } catch { liveState = null; return false; }
 }
 
 // A choice belongs to one executable, not every launcher in the same folder.
@@ -513,7 +518,7 @@ function buildTrayMenu() {
     { label: trayLabels.show, click: showWindow },
     { type: 'separator' },
     // The only way out that means it: everything else hides the window.
-    { label: trayLabels.quit, click: () => { quitting = true; app.quit(); } }
+    { label: trayLabels.quit, click: () => app.quit() }
   ]));
 }
 
@@ -549,8 +554,8 @@ let windowSaveTimer;
 function saveWindowState() {
   clearTimeout(windowSaveTimer);
   if (!win || win.isDestroyed() || win.isMinimized()) return;
-  const state = loadState();
-  if (!state.rememberWindow) return;
+  const state = liveState;
+  if (!state?.rememberWindow) return;
   state.windowState = { ...win.getNormalBounds(), maximized: win.isMaximized() };
   saveState(state);
 }
@@ -572,9 +577,13 @@ function createWindow() {
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
+      sandbox: true,
       nodeIntegration: false
     }
   });
+  win.webContents.setWindowOpenHandler?.(() => ({ action: 'deny' }));
+  win.webContents.on?.('will-navigate', event => event.preventDefault());
+  require('./src/core/window-state').bindRendererVisibility(win);
   win.loadFile(path.join(__dirname, devUI ? 'dist/dev-ui' : 'src/ui-dist', 'index.html'));
   // Native activation is authoritative in Electron; renderer focus events can
   // be absent when another native window/dialog takes focus.
@@ -596,12 +605,15 @@ function createWindow() {
     clearTimeout(windowSaveTimer);
     windowSaveTimer = setTimeout(saveWindowState, 250);
   });
-  // Close quits by default in portable builds unless closeToTray is explicitly enabled
+  // Close minimizes to tray by default unless closeToTray is explicitly disabled.
   win.on('close', (event) => {
     saveWindowState();
-    if (quitting || loadState().closeToTray === false || !ensureTray()) return;
-    event.preventDefault();
-    win.hide();
+    if (!quitRequested && liveState?.closeToTray !== false && ensureTray()) {
+      event.preventDefault();
+      win.hide();
+    } else {
+      waitForMutationOnQuit(event);
+    }
   });
   win.on('closed', () => {
     win = null;
@@ -640,8 +652,8 @@ if (!singleInstance || devHandoff) {
   // Opening the app again raises the window - including when it is in the tray
   // rather than merely minimised.
   app.on('second-instance', (_event, _argv, _cwd, data) => {
-    if (app.isPackaged || data?.debugProject !== __dirname) return showWindow();
-    if (quitting) return;
+    if (app.isPackaged || typeof data?.debugProject !== 'string' || pathKey(data.debugProject) !== pathKey(__dirname)) return showWindow();
+    if (quitRequested || quitting) return;
     if (mutationBusy) {
       showWindow();
       void dialog.showMessageBox(win, {
@@ -676,6 +688,19 @@ function overlayLibrary() {
 // the frames over a local pipe, so the bridge lives as long as the app does.
 let overlayBridge;
 let quitting = false;
+let quitRequested = false;
+
+// Keep the renderer and inspection workers available until the active operation
+// has finished writing or rolling back. Repeated close/quit events share one retry.
+function waitForMutationOnQuit(event) {
+  const pending = mutationFinished;
+  if (pending) {
+    event.preventDefault();
+    if (!quitRequested) void pending.then(() => app.quit());
+  }
+  quitRequested = true;
+  return !!pending;
+}
 
 // #365: on some machines the window repaints with stale tiles - rows from
 // before a scroll stay on screen, in every version and at every scale. That is
@@ -696,6 +721,19 @@ app.whenReady().then(async () => {
   // this point: without the guard it would create a window and take over the
   // overlay endpoint on its way out.
   if (!singleInstance || devHandoff) return;
+  while (!quitting) {
+    try { loadState(); break; }
+    catch (error) {
+      const { response } = await dialog.showMessageBox({
+        type: 'error', title: 'NeuralFrame',
+        message: '无法读取游戏库配置 / Unable to read the library settings',
+        detail: stateFile() + '\n\n' + error.message,
+        buttons: ['重试 / Retry', '退出 / Quit'], defaultId: 0, cancelId: 1
+      });
+      if (response !== 0) { app.quit(); return; }
+    }
+  }
+  if (quitting) return;
   require('./src/core/component-patches').useProfile(app.getPath('userData'));
   // Registered here rather than at load: main.js is exercised in a plain vm
   // context by the tests, where src modules are stubbed and cannot be called.
@@ -706,7 +744,8 @@ app.whenReady().then(async () => {
   if (loadState().closeToTray !== false) ensureTray();
   try {
     overlayBridge = await require('./src/overlay-bridge')({
-      BrowserWindow, userData: app.getPath('userData'), language: desktopLanguage, safeGraphics: safeGraphicsAtStartup,
+      BrowserWindow, devUI, userData: app.getPath('userData'), language: desktopLanguage,
+      safeGraphics: () => safeGraphicsAtStartup || loadState().safeGraphics === true,
       legacyProfile: process.platform === 'win32' && !process.env.NEURALFRAME_USER_DATA ? userProfile.migratedLegacyDir(app.getPath('userData')) : null,
     });
     overlayBridge.refreshPreferences?.();
@@ -720,7 +759,14 @@ app.whenReady().then(async () => {
 // arrived: the process stayed in Task Manager with nothing on screen. Quitting
 // follows the window the person actually closed.
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => { saveWindowState(); quitting = true; overlayBridge?.close(); void gameInspection?.close(); void deploymentInspection?.close(); });
+app.on('before-quit', event => {
+  if (waitForMutationOnQuit(event)) return;
+  quitting = true;
+  saveWindowState();
+  overlayBridge?.close();
+  void gameInspection?.close();
+  void deploymentInspection?.close();
+});
 
 // ---------- library ----------
 
@@ -751,7 +797,7 @@ ipcMain.handle('boot', () => {
     // Theme 2 can keep the sidebar as a rail of icons that opens on hover.
     rail: state.rail === 'on' ? 'on' : 'off',
     lang: desktopLanguage(),
-    safeGraphics: safeGraphicsAtStartup,
+    safeGraphics: safeGraphicsAtStartup || state.safeGraphics === true,
     maximized: !!(win && !win.isDestroyed() && win.isMaximized()),
     groupGamesByStore: state.groupGamesByStore !== false,
     logo: asUrl('logo.png'),
@@ -760,11 +806,12 @@ ipcMain.handle('boot', () => {
 });
 
 ipcMain.handle('set-lang', (_event, lang) => {
+  const normalized = typeof lang === 'string' && /^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*$/i.test(lang) ? lang : 'zh';
   const state = loadState();
-  state.lang = lang;
+  state.lang = normalized;
   if (!saveState(state)) throw Error('Could not save settings');
   overlayBridge?.refreshPreferences?.();
-  return lang;
+  return normalized;
 });
 
 // Theme 2's game page has a Play button. Steam games are started through the
@@ -816,10 +863,11 @@ ipcMain.handle('set-skin', (_event, skin) => {
   return saveState(state) ? { ok: true, skin: state.skin } : { ok: false, skin: state.skin };
 });
 ipcMain.handle('set-theme', (_event, theme) => {
+  const normalized = theme === 'light' ? 'light' : 'dark';
   const state = loadState();
-  state.theme = theme;
+  state.theme = normalized;
   if (!saveState(state)) throw Error('Could not save settings');
-  return theme;
+  return normalized;
 });
 
 // Import legacy backups from known locations only. Do not scan all drives.
@@ -958,8 +1006,11 @@ ipcMain.handle('settings', () => {
 ipcMain.handle('set-safe-graphics', (_event, enabled) => {
   const state = loadState();
   state.safeGraphics = enabled === true;
-  // It reads the flag at startup, so the change lands on the next launch.
-  return saveState(state) ? { ok: true, on: state.safeGraphics } : { ok: false, on: !state.safeGraphics };
+  // Stop desktop optics immediately. A process started without hardware
+  // acceleration can only restore the accelerated renderer after restart.
+  if (!saveState(state)) return { ok: false, on: !state.safeGraphics };
+  overlayBridge?.refreshPreferences?.();
+  return { ok: true, on: state.safeGraphics, effective: safeGraphicsAtStartup || state.safeGraphics };
 });
 ipcMain.handle('set-remember-window', (_event, enabled) => {
   const state = loadState();
@@ -970,6 +1021,7 @@ ipcMain.handle('set-remember-window', (_event, enabled) => {
   return state.rememberWindow;
 });
 ipcMain.handle('restore-scan-root', (_event, dir) => {
+  if (typeof dir !== 'string' || !path.isAbsolute(dir)) return false;
   const state = loadState();
   const matches = item => pathKey(item) === pathKey(dir);
   const previousFolder = state.excludedFolders?.find(matches);
@@ -1354,6 +1406,7 @@ ipcMain.handle('add-folder', async () => {
 });
 
 function excludeScanRoot(_event, dir) {
+  if (typeof dir !== 'string' || !path.isAbsolute(dir)) return false;
   const state = loadState();
   const matches = item => pathKey(item) === pathKey(dir);
   const folder = state.folders.find(matches);
@@ -1408,6 +1461,7 @@ ipcMain.handle('set-poster', async (_event, dir) => {
 });
 
 ipcMain.handle('hide', (_event, dir) => {
+  if (typeof dir !== 'string' || !path.isAbsolute(dir)) return false;
   const state = loadState();
   if (!state.hidden.some(item => pathKey(item) === pathKey(dir))) state.hidden.push(dir);
   if (!saveState(state)) throw Error('Could not save settings');
@@ -1436,7 +1490,14 @@ function resetApplicationSettings() {
 ipcMain.handle('reset', resetApplicationSettings);
 
 ipcMain.handle('open', async (_event, dir) => {
-  if (dir === posterDir()) await fs.promises.mkdir(dir, { recursive: true });
+  if (typeof dir !== 'string' || !path.isAbsolute(dir)) return 'Invalid directory path';
+  if (pathKey(dir) === pathKey(posterDir())) await fs.promises.mkdir(dir, { recursive: true });
+  try {
+    const stat = await fs.promises.stat(dir);
+    if (!stat.isDirectory()) return 'Path is not a directory';
+  } catch (error) {
+    return error.message;
+  }
   return shell.openPath(dir);
 });
 ipcMain.handle('open-component-folder', async (_event, dir, rel, scope) => {
@@ -1492,7 +1553,20 @@ ipcMain.handle('recents', () => {
       manual.has(pathKey(r.dir)) || !excluded.some((root) => isInside(r.dir, root))
     )
   );
-  return saved.length ? saved : recentsFromManifests(state);
+  const rows = saved.length ? saved : recentsFromManifests(state);
+  const known = new Set(lastGames.map(game => pathKey(game.dir)));
+  let enriched = 0;
+  return rows.map(row => {
+    if (enriched >= 9 || !known.has(pathKey(row.dir))) return row;
+    enriched += 1;
+    try {
+      const manifest = backends.readManifest(row.dir);
+      return { ...row, route: manifest?.route, managed: Boolean(manifest) };
+    } catch {
+      // Unreadable deployment metadata must not hide the recent games.
+      return row;
+    }
+  });
 });
 
 // ---------- artwork ----------
@@ -1542,11 +1616,11 @@ function enableAddon(exeDir, addonName) {
 }
 
 ipcMain.handle('window', (_event, action) => {
-  if (!win) return;
+  if (!win || win.isDestroyed()) return;
   if (action === 'minimize') win.minimize();
   else if (action === 'close') win.close();
   else if (action === 'maximize') win.isMaximized() ? win.unmaximize() : win.maximize();
-  return { maximized: !win.isDestroyed() && win.isMaximized() };
+  return { maximized: !!(win && !win.isDestroyed() && win.isMaximized()) };
 });
 
 // #229, #258, #104: the driver warning was a line in the install log, and
@@ -1889,6 +1963,7 @@ ipcMain.handle('art-fetch', async (_event, dir, name, appid, kind, options = {})
 let updateAnswer = null;
 let updateInFlight = null;
 let updateTransfer = null;
+let appImageDownloadController = null;
 let updateCandidate = null;
 let updateSwitching = false;
 // Nothing wrote the app's own failures down anywhere, so a crash left the
@@ -1999,7 +2074,9 @@ ipcMain.handle('update-download', async (event) => {
   const windows = updateAnswer.platform.startsWith('windows-');
   const channel = windows ? require('./src/core/windows-update') : require('./src/core/appimage-update');
   const location = windows ? windowsUpdateDirectory() : currentAppImage();
+  if (!windows) appImageDownloadController = new AbortController();
   updateTransfer = channel.download(updateCandidate, location, {
+    signal:appImageDownloadController?.signal,
     ...(windows && {cacheRoot:path.join(app.getPath('userData'), 'software-updates')}),
     fetchImpl:(url, options) => require('electron').net.fetch(url, options),
     onProgress:progress => { if (!event.sender.isDestroyed()) event.sender.send('update-progress', progress); },
@@ -2007,8 +2084,11 @@ ipcMain.handle('update-download', async (event) => {
     updateAnswer = {...updateAnswer, staged:true};
     return {...updateAnswer, ok:true};
   }).catch(error => ({...updateAnswer, ok:false, message:error.message}))
-    .finally(() => { updateTransfer = null; });
+    .finally(() => { updateTransfer = null; appImageDownloadController = null; });
   return updateTransfer;
+});
+ipcMain.handle('update-cancel-download', () => {
+  appImageDownloadController?.abort(Error('已取消下载。'));
 });
 
 async function openWindowsUpdate() {
@@ -2055,11 +2135,13 @@ async function switchAppImage(rollback) {
     warning = uiText('正在重启，备份收尾将在下次启动时重试。', 'Restarting. Backup finalization will be retried on launch.');
   }
   // Keep the switch reserved during the interval before the old process exits.
-  setTimeout(() => { app.relaunch({execPath:current, args:[]}); app.exit(0); }, 250);
+  app.relaunch({execPath:current, args:[]});
+  quitRequested = true;
+  setTimeout(() => app.quit(), 250);
   return {ok:true, message:warning};
 }
-ipcMain.handle('update-apply', () => updateAnswer?.platform?.startsWith('windows-') ? openWindowsUpdate() : switchAppImage(false));
-ipcMain.handle('update-rollback', () => switchAppImage(true));
+ipcMain.handle('update-apply', () => updateAnswer?.platform?.startsWith('windows-') ? openWindowsUpdate() : exclusiveMutation(() => switchAppImage(false)));
+ipcMain.handle('update-rollback', () => exclusiveMutation(() => switchAppImage(true)));
 ipcMain.handle('details', async (_event, dir, priority) => {
   let inspection;
   try {
@@ -2181,6 +2263,7 @@ ipcMain.handle('set-reshade-proxy', async (_event, dir, exePath, value) => {
   return saveState(state) ? { ok: true } : { ok: false, code: 'errApiSave' };
 });
 async function exclusiveMutation(work, selectionDir) {
+  if (quitRequested || quitting) return { ok: false, code: 'errJobBusy', message: uiText('正在退出软件。', 'The application is closing.') };
   if (mutationBusy) return { ok: false, code: 'errJobBusy', message: uiText('另一项操作正在进行，请稍后重试。', 'Another operation is in progress. Try again shortly.') };
   mutationBusy = true;
   selectionWriteDir = typeof selectionDir === 'string' && path.isAbsolute(selectionDir)
