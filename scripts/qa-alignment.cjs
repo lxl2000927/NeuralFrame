@@ -15,9 +15,13 @@ async function verifyLargeType() {
     await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].showInactive());
     await page.setViewportSize({width:960,height:640});
     const nav=page.getByRole('navigation');
+    const appliedScale = () => page.evaluate(() => document.documentElement.style.getPropertyValue('--user-font-size'));
+    // Boot persists its initial scale. Seed the reload only after that write has completed.
+    await expect.poll(appliedScale).toBe('14px');
     const sizes=async value=>{
       await page.evaluate(size=>localStorage.setItem('neuralframe.fontScale',String(size)),value);
       await page.reload();
+      await expect.poll(appliedScale).toBe(value+'px');
       await expect(nav).toHaveAttribute('data-pill-ready','true');
       await nav.getByRole('button',{name:'Overlay',exact:true}).click();
       const labels=[page.locator('.overlay-intro p'),page.locator('.overlay-connection-hint')];
