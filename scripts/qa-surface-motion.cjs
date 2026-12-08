@@ -72,6 +72,9 @@ async function checkGlow(target, expected) {
 async function buttonContrast(app, button, hover = false, pressed = false) {
   const sample = await button.evaluate(async el => {
     await new Promise(requestAnimationFrame);
+    // Page entry moves the sampling coordinate and blends the button with the window.
+    const slot = el.closest('.page-slot');
+    await Promise.allSettled((slot?.getAnimations() || []).filter(a => a.animationName === 'page-enter').map(a => a.finished));
     await Promise.allSettled(el.getAnimations().map(a => a.finished));
     const box=el.getBoundingClientRect();
     return {x:Math.floor(box.left+8), y:Math.floor(box.top+box.height/2), hover:el.matches(':hover'), pressed:el.matches(':active')};
