@@ -10,7 +10,7 @@ on:
       - '.github/workflows/component-index.yml'
       - 'scripts/build-component-index.cjs'
       - 'src/core/component-index.js'
-      - 'src/core/component-definitions.js'
+      - 'src/core/component-sources.js'
 
 permissions:
   contents: write
@@ -34,7 +34,7 @@ jobs:
       - name: Build and validate all upstream release metadata
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: node scripts/build-component-index.cjs "$RUNNER_TEMP/versions-v1.json"
+        run: node scripts/build-component-index.cjs "$RUNNER_TEMP/versions-v2.json" "$RUNNER_TEMP/versions-v1.json"
       - name: Publish only the validated JSON, preserving the previous version on failure
         env:
           GH_TOKEN: ${{ github.token }}
@@ -44,14 +44,25 @@ jobs:
           gh auth setup-git
           branch=refs/heads/component-index
           parent=()
+          export GIT_INDEX_FILE="$RUNNER_TEMP/component-index.gitindex"
+          git read-tree --empty
           if [[ -n "$(git ls-remote --heads origin "$branch")" ]]; then
             git fetch --no-tags --depth=1 origin "$branch"
-            test "$(git ls-tree --name-only FETCH_HEAD)" = versions-v1.json
+            if git ls-tree --name-only FETCH_HEAD | grep -Ev '^versions-v[12]\.json$'; then
+              echo "Unexpected files on the component-index branch" >&2
+              exit 1
+            fi
+            git read-tree FETCH_HEAD
             parent=(-p "$(git rev-parse FETCH_HEAD)")
           fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          blob=$(git hash-object -w "$RUNNER_TEMP/versions-v1.json")
-          tree=$(printf '100644 blob %s\tversions-v1.json\n' "$blob" | git mktree)
+          for name in versions-v1.json versions-v2.json; do
+            if test -f "$RUNNER_TEMP/$name"; then
+              blob=$(git hash-object -w "$RUNNER_TEMP/$name")
+              git update-index --add --cacheinfo "100644,$blob,$name"
+            fi
+          done
+          tree=$(git write-tree)
           commit=$(git commit-tree "$tree" "${parent[@]}" -m 'Refresh public component metadata')
           git push origin "$commit:$branch"

@@ -1,7 +1,8 @@
 'use strict';
 // A public snapshot is release metadata only. Rebuild download URLs here and
 // run the same provider/compatibility rules on every client as for REST.
-const {PROVIDERS}=require('./component-definitions');
+const {PROVIDERS}=require('./component-sources');
+const optionalRepository=PROVIDERS['optiscaler-presr'].repo;
 const repositories=new Map();
 for (const [key,{repo}] of Object.entries(PROVIDERS)) {
   if (!repositories.has(repo)) repositories.set(repo,[]);
@@ -55,11 +56,13 @@ function compactRelease(repo,row) {
     hasAssets:row.assets.length>0,assets};
 }
 function validateIndex(data,now=Date.now()) {
-  check(data?.schema===1 && data.repos && data.pointers && typeof data.pointers==='object' && !Array.isArray(data.pointers));
+  check(data?.schema===2 && data.repos && data.pointers && typeof data.pointers==='object' && !Array.isArray(data.pointers));
+  check(data.unavailable===undefined || (data.unavailable===optionalRepository && !Object.hasOwn(data.repos,optionalRepository)));
   const at=Date.parse(timestamp(data.generatedAt));
   check(at<=now+300000 && at>=now-MAX_AGE);
   const repos=new Map();
   for (const [repo,keys] of repositories) {
+    if (repo===data.unavailable) continue;
     const def=PROVIDERS[keys[0]],rows=data.repos[repo],seen=new Set();
     check(Array.isArray(rows) && rows.length>0 && rows.length<=10000);
     if (def.releaseTag) check(rows.length===1 && rows[0]?.tag_name===def.releaseTag);
@@ -95,6 +98,6 @@ function validateIndex(data,now=Date.now()) {
 }
 function indexUrl(repository) {
   if (!/^[\w-]+\/[\w.-]+$/.test(repository) || repository.endsWith('/..') || repository.endsWith('/.')) return null;
-  return 'https://raw.githubusercontent.com/'+repository+'/component-index/versions-v1.json';
+  return 'https://raw.githubusercontent.com/'+repository+'/component-index/versions-v2.json';
 }
-module.exports={repositories,modelRepo,modelPath,modelProvider,endpoint,compactRelease,validateIndex,indexUrl,MAX_BYTES};
+module.exports={repositories,optionalRepository,modelRepo,modelPath,modelProvider,endpoint,compactRelease,validateIndex,indexUrl,MAX_BYTES,MAX_AGE};
