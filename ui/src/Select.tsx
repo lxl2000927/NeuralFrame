@@ -1,6 +1,6 @@
 import { t } from "./i18n";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { Check, ChevronDown } from "lucide-react";
 import { useMenuDisclosure } from "./menuFocus";
 
@@ -42,7 +42,6 @@ export function Select({
   const trigger = useRef<HTMLButtonElement | HTMLInputElement>(null);
   const wrapper = useRef<HTMLDivElement>(null);
   const optionsViewport = useRef<HTMLDivElement>(null);
-  const anchor = useRef<{ left: number; top: number } | null>(null);
   const pointerInPopup = useRef(false);
   const search = useRef({ text: "", at: 0 });
   const id = useId();
@@ -57,21 +56,51 @@ export function Select({
   useLayoutEffect(() => {
     const field = wrapper.current ?? trigger.current, panel = popup.current;
     if (!visible || !field || !panel) return;
-    const r = field.getBoundingClientRect();
-    anchor.current = { left: r.left, top: r.top };
+    // Focusing a control can scroll it into view before the click. The scroll
+    // event may arrive later, when a page or tab is still easing into place.
+    // Track the actual ancestor offsets separately from the animated bounds.
+    const offsets = new Map<Element, { x: number; y: number }>();
+    for (let parent = field.parentElement; parent; parent = parent.parentElement) {
+      offsets.set(parent, { x: parent.scrollLeft, y: parent.scrollTop });
+    }
+    let bounds = field.getBoundingClientRect();
     const margin = 12, gap = 6, heightLimit = 280;
-    const width = Math.min(Math.max(r.width, 180), innerWidth - 2 * margin);
+    const width = Math.min(Math.max(bounds.width, 180), innerWidth - 2 * margin);
     panel.style.width = `${width}px`;
     panel.style.maxHeight = `${heightLimit}px`;
     // offsetHeight includes wrapped names and ignores the opening scale animation.
-    const below = innerHeight - margin - r.bottom - gap, above = r.top - margin - gap;
-    const upward = below < panel.offsetHeight && above > below;
-    panel.dataset.side = upward ? "above" : "below";
-    panel.style.maxHeight = `${Math.max(0, Math.min(heightLimit, upward ? above : below))}px`;
-    panel.style.left = `${Math.max(margin, Math.min(r.left, innerWidth - margin - width))}px`;
-    panel.style.top = `${upward ? r.top - gap - panel.offsetHeight : r.bottom + gap}px`;
-  }, [visible, items.length]);
-  useEffect(() => {
+    const naturalHeight = panel.offsetHeight;
+    const place = (r: DOMRect) => {
+      const below = innerHeight - margin - r.bottom - gap, above = r.top - margin - gap;
+      const upward = below < naturalHeight && above > below;
+      panel.dataset.side = upward ? "above" : "below";
+      panel.style.maxHeight = `${Math.max(0, Math.min(heightLimit, upward ? above : below))}px`;
+      panel.style.left = `${Math.max(margin, Math.min(r.left, innerWidth - margin - width))}px`;
+      panel.style.top = `${upward ? r.top - gap - panel.offsetHeight : r.bottom + gap}px`;
+      bounds = r;
+    };
+    place(bounds);
+    const follow = (event: Event) => {
+      const target = event.target === document ? document.scrollingElement : event.target;
+      if (!(target instanceof Element)) return;
+      const start = offsets.get(target);
+      if (!start) return;
+      if (event instanceof TransitionEvent && event.propertyName !== "transform" && event.propertyName !== "translate") return;
+      const r = field.getBoundingClientRect();
+      if (r.top === bounds.top && r.left === bounds.left && r.bottom === bounds.bottom) return;
+      if (event.type === "scroll" && (target.scrollTop !== start.y || target.scrollLeft !== start.x)) dismiss();
+      else place(r);
+    };
+    document.addEventListener("scroll", follow, true);
+    document.addEventListener("transitionend", follow, true);
+    document.addEventListener("transitioncancel", follow, true);
+    return () => {
+      document.removeEventListener("scroll", follow, true);
+      document.removeEventListener("transitionend", follow, true);
+      document.removeEventListener("transitioncancel", follow, true);
+    };
+  }, [visible, items.length, dismiss]);
+  useLayoutEffect(() => {
     if (!present || disabled) return;
     // Page navigation can hide the trigger while its portal still lives in
     // document.body. Dismiss it even if the original close is still fading.
@@ -85,13 +114,6 @@ export function Select({
       )
         setOpen(false);
     };
-    const scrolled = (event: Event) => {
-      if (popup.current?.contains(event.target as Node)) return;
-      // Focusing an off-screen control can deliver its scroll event after the
-      // menu opens. Close only when scrolling actually moves the anchor.
-      const rect = (wrapper.current ?? trigger.current)?.getBoundingClientRect(), previous = anchor.current;
-      if (rect && previous && (Math.abs(rect.left - previous.left) > 1 || Math.abs(rect.top - previous.top) > 1)) dismiss();
-    };
     const releasePopupPointer = () => {
       if (!pointerInPopup.current) return;
       pointerInPopup.current = false;
@@ -100,18 +122,19 @@ export function Select({
     document.addEventListener("pointerdown", outside, true);
     window.addEventListener("pointerup", releasePopupPointer, true);
     window.addEventListener("pointercancel", releasePopupPointer, true);
-    document.addEventListener("scroll", scrolled, true);
-    window.addEventListener("resize", dismiss);
-    window.addEventListener("blur", dismiss);
+    // A body portal has no valid anchor after the window changes. Remove it
+    // before Chromium can paint or hit-test the old position on the next frame.
+    const onWindowChange = () => flushSync(dismiss);
+    window.addEventListener("resize", onWindowChange);
+    window.addEventListener("blur", onWindowChange);
     return () => {
       pointerInPopup.current = false;
       visibility?.disconnect();
       document.removeEventListener("pointerdown", outside, true);
       window.removeEventListener("pointerup", releasePopupPointer, true);
       window.removeEventListener("pointercancel", releasePopupPointer, true);
-      document.removeEventListener("scroll", scrolled, true);
-      window.removeEventListener("resize", dismiss);
-      window.removeEventListener("blur", dismiss);
+      window.removeEventListener("resize", onWindowChange);
+      window.removeEventListener("blur", onWindowChange);
     };
   }, [present, open, disabled, dismiss, setOpen]);
   useLayoutEffect(() => {

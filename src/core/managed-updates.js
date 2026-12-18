@@ -9,6 +9,7 @@ const compatibility = require('./compatibility');
 const guards = require('./install-guards');
 const { hasBackup } = require('./game-menu');
 const { pathKey } = require('./path-key');
+const { deploymentDetails } = require('./deployment-result');
 
 // Components safe to auto-upgrade across already-deployed games without changing
 // route, neural model architecture choice, or in-game user tuning.
@@ -147,8 +148,9 @@ class ManagedGameUpdates {
         const request = { kind: 'managed-batch-update', selection };
         const work = () => library.apply(dir, selection, { upgradeOnly: true, previousSelection });
         const plan = await reviews.plan(dir, request, work);
-        if (plan.conflicts.length) {
-          rows.push({ dir, name, route, status: 'skipped', reason: plan.conflicts.join('；') });
+        const blockers = plan.checks?.filter(check => check.level === 'block').map(check => check.reason) || [];
+        if (plan.conflicts.length || blockers.length) {
+          rows.push({ dir, name, route, status: 'skipped', reason: [...plan.conflicts,...blockers].join('；'), ...deploymentDetails(plan) });
           continue;
         }
         const changed = plan.rows.filter(row => row.scope === 'game' && row.action !== 'keep');
@@ -162,6 +164,7 @@ class ManagedGameUpdates {
           name,
           route,
           status: 'ready',
+          ...deploymentDetails(plan),
           files: changed.length,
           bytes,
           changes: changed.map(row => ({
@@ -177,7 +180,7 @@ class ManagedGameUpdates {
           signature: plan.signature
         });
       } catch (error) {
-        rows.push({ dir, name, route, status: 'skipped', reason: error.message || '预览失败' });
+        rows.push({ dir, name, route, status: 'skipped', reason: error.message || '预览失败', ...deploymentDetails(error) });
       }
     }
 
@@ -234,7 +237,10 @@ class ManagedGameUpdates {
           applyChecked,
           signature
         );
-        if (!result?.ok) throw Error(result?.message || result?.code || '升级失败');
+        if (!result?.ok) {
+          results.push({dir, name, route, updated:false, error:result?.message || result?.code || '升级失败', ...deploymentDetails(result)});
+          continue;
+        }
         if (this.onApplied) this.onApplied(dir, result);
         updatedCount++;
         results.push({
@@ -248,7 +254,7 @@ class ManagedGameUpdates {
       } catch (error) {
         if (error.code === 'errBatchAntiCheat') {
           results.push({dir, name, route, updated:false, status:'skipped', reason:error.message});
-        } else results.push({ dir, name, route, updated: false, error: error.message || '升级失败' });
+        } else results.push({ dir, name, route, updated: false, error: error.message || '升级失败', ...deploymentDetails(error) });
       }
     }
 

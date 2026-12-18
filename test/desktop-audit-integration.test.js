@@ -18,11 +18,18 @@ function fixture(t){
  vm.runInContext(fs.readFileSync(main,'utf8'),context,{filename:main});
  return{root,game,dialog,context,handlers};
 }
-test('the desktop companion-addon entry preserves unrelated disabled plug-ins',t=>{
+test('enabling companion add-ons preserves unrelated disabled plug-ins in a single update',async t=>{
  const f=fixture(t),file=path.join(f.game,'ReShade.ini');
- fs.writeFileSync(file,'[ADDON]\r\nDisabledAddons=extra,extra-tools,other.addon64\r\n');
- vm.runInContext('enableAddon',f.context)(f.game,'extra.addon64');
+ const apply=require('../src/core/apply');
+ const manifest=apply.beginManifest(f.game,path.join(f.game,'Game.exe'),'d3d12');
+ const original='[ADDON]\r\nDisabledAddons=extra,extra-tools,second.addon64,other.addon64\r\n';
+ fs.writeFileSync(file,original);
+ const changes=[];
+ await apply.enableAddonInIni(f.game,['extra.addon64','second.addon64'],code=>changes.push(code),f.game,manifest);
+ assert.deepEqual(changes,['addonEnabledInIni']);
  assert.equal(fs.readFileSync(file,'utf8'),'[ADDON]\r\nDisabledAddons=extra-tools,other.addon64\r\n');
+ await apply.restore(f.game);
+ assert.equal(fs.readFileSync(file,'utf8'),original);
 });
 test('cards and details report only loadable 64-bit host runtimes and invalidate stale scan rules',async t=>{
  const f=fixture(t), {writePe}=require('./fixtures/pe');

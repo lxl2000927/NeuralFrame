@@ -59,7 +59,10 @@ async function saveProfile(gameDir, old) {
   for (const file of paths) {
     const rel = path.relative(gameDir, file);
     journal.safePath(gameDir, rel);
-    if (fs.existsSync(file) && fs.statSync(file).size < 4 * 1024 * 1024) files[rel] = ini.readText(file);
+    if (fs.existsSync(file) && fs.statSync(file).size < 4 * 1024 * 1024) {
+      const text=ini.readText(file);
+      files[rel]=route==='optiscaler' ? require('./optiscaler-acceleration').profileText(gameDir,exe,old,text) : text;
+    }
   }
   const file = profileFile(gameDir, exe, old.game.api, route);
   await journal.capture(gameDir, file);
@@ -124,6 +127,8 @@ async function configurePerformanceMonitor(config) {
 async function install(config, log = () => {}) {
   if (config.route === 'hud') return configurePerformanceMonitor(config);
   assertWritableTarget(config);
+  if (config.route==='optiscaler' && config.optiSettingsOnly)
+    return require('./optiscaler-settings').update(config.gameDir,config.exePath,config.api,config.optiSettings,config);
   const old = readManifest(config.gameDir);
   const sameTarget = old && matchesTarget(old.game,config);
   const keepOptiHost = sameTarget && old.route === 'optiscaler' && ['anr-addon', 'optifg'].includes(config.route);
@@ -186,7 +191,7 @@ async function install(config, log = () => {}) {
       await fs.promises.unlink(activeFile);
       if (old.route === 'sm86-delta' && old.graphicsRoute?.deltaCache?.owned) {
         const detach = () => require('./delta-cache').detach(config.gameDir,old);
-        if (!journal.deferExternal(config.gameDir,'detach-delta',detach)) await detach();
+        if (!journal.deferExternal(config.gameDir,'detach-delta',detach,'delta-cache')) await detach();
       }
       if (old.graphicsRoute?.milesProfile || require('./miles-profile').owns(config.gameDir,config.milesDriver?.base))
         await require('./miles-profile').detach(config.gameDir,config.milesDriver);
@@ -204,12 +209,6 @@ async function install(config, log = () => {}) {
     else if (config.route === 'encore') manifest = await require('./encore').install({ ...config, profile }, log);
     else if (config.route === 'optiscaler') manifest = await optiscaler.install({ ...config, profile }, log);
     else manifest = await core.applySwap(config, log);
-    for (const companion of config.route === 'native' ? (config.companions || []) : []) {
-      const dest = path.join(path.dirname(config.exePath), path.basename(companion));
-      await core.copyTracked(manifest, config.gameDir, companion, dest, { kind: 'addon' });
-      await core.enableAddonInIni(path.dirname(config.exePath), path.basename(companion),
-        (code, params) => log({ code, params }), config.gameDir, manifest, config.source?.payloadRoot);
-    }
     if (config.route === 'optiscaler' && ['feeder','native','renodx'].includes(old?.route)) manifest.previousReShadeRoute = old.route;
     await core.saveActiveManifest(config.gameDir, manifest);
     if (retainMonitor && changed) {
@@ -220,12 +219,13 @@ async function install(config, log = () => {}) {
   });
 }
 async function restore(gameDir, log = () => {}, onRestored, { vulkanLayerTarget, registryRunner, milesDriver, finishRestore, userDataDir } = {}) {
-  const recovered = await journal.recover(gameDir);
+  const recovered = await journal.recoverForRestore(gameDir, {registryRunner, userDataDir, vulkanLayerTarget});
   if (recovered) log({ code: 'backendRecovered', params: {} });
   const old = readManifest(gameDir);
   // A recovered first install can leave no active deployment. Its journal is
   // authoritative; never roll back an older installation as a second step.
   if (!old && recovered) {
+    if (recovered.expectManifest) throw Object.assign(Error('errBackendRecovery'), {code:'errBackendRecovery'});
     await finishRestore?.();
     return true;
   }

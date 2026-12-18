@@ -3,13 +3,14 @@ const {vulkanDirectory} = require('./user-profile');
 
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { fs } = require('./preview-fs');
+const { fs, active:previewActive } = require('./preview-fs');
 const journal = require('./file-journal');
 const apply = require('./apply');
 const ini = require('./feeder-config');
 const pe = require('./pe');
 const catalog = require('./runtime-catalog.json');
 const routes = require('../shared/install-routes');
+const sm86Modes = require('../shared/sm86-modes');
 const fail = (message) => Object.assign(new Error(message), { code: 'errGraphicsRoute' });
 const digest = (file) => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const anrProvider = require('./anr');
@@ -278,7 +279,13 @@ async function install(options) {
     // An identical wrapper or localization add-on may already belong to the
     // game or its backend. Reuse it without taking ownership.
     if (monitor && !owned[rel] && fs.existsSync(dest) && digest(dest) === sha) return;
-    if (fs.existsSync(dest) && !owned[rel] && !replaceHost) ownedConflict(rel);
+    if (!owned[rel] && !replaceHost) {
+      const proxies = require('./reserved-proxies');
+      if (proxies.isProxy(dest)) {
+        const reason = proxies.unavailable(dest);
+        if (reason) throw fail(`${reason} 当前方案需要 ${rel}，请保留原文件并在原工具中核对。`);
+      } else if (fs.existsSync(dest)) ownedConflict(rel);
+    }
     if (!fs.existsSync(dest) || digest(dest) !== sha)
       await apply.copyTracked(manifest, gameDir, source, dest, { kind: 'addon' });
     files[rel] = sha;
@@ -420,10 +427,11 @@ async function install(options) {
     manifest.graphicsRoute = await require('./optifg').deploy({...options, graphics, old, local, edit});
   } else {
     const sm86 = route.startsWith('sm86');
-    const pack = sm86 ? require('./sm86-builds').sm86Pack(route,graphics.buildId ?? old?.buildId,userDataDir)
+    const previousBuild = sm86 && old ? old.buildId ?? route : undefined;
+    const pack = sm86 ? require('./sm86-builds').sm86Pack(route,graphics.buildId ?? previousBuild,userDataDir)
       : catalog.packs.find((p) => p.id === route);
-    if (sm86 && old?.buildId && old.buildId !== pack.id) {
-      const previous = require('./sm86-builds').sm86Pack(route,old.buildId,userDataDir);
+    if (previousBuild && previousBuild !== pack.id) {
+      const previous = require('./sm86-builds').sm86Pack(route,previousBuild,userDataDir);
       const nextNames = new Set(pack.files.map(f=>f.path.slice(('enhanced/'+pack.id+'/').length)));
       for (const item of previous.files) {
         const name = item.path.slice(('enhanced/'+previous.id+'/').length);
@@ -573,6 +581,9 @@ async function install(options) {
           ? textFile(dest)
           : (profile[path.relative(gameDir, dest)] ?? template.text);
         const engine = graphics.engine || ini.getIni(base, 'FrameGeneration', 'Engine') || 'DLSS';
+        const enabled=ini.getIni(base,'General','Enabled');
+        if (sm86Modes.silverPalaceRisk(exePath,route,pack.id,engine,enabled===null || enabled==='1'))
+          previewActive()?.notices.add(sm86Modes.silverPalaceNotice);
         const frames =
           multiplier === undefined
             ? Number(ini.getIni(base, 'FrameGeneration', 'MaxGeneratedFrames') ?? 3)
@@ -584,10 +595,10 @@ async function install(options) {
           ['FrameGeneration', 'MaxGeneratedFrames', frames],
         ];
         const srMode = graphics.srMode ?? ini.getIni(base,'SuperResolution','Mode') ?? 'Off';
-        if (!require('../shared/sm86-modes').srModes(route,pack.id).includes(srMode))
+        if (!sm86Modes.srModes(route,pack.id).includes(srMode))
           throw fail('所选 sm86 版本不支持当前超分模式，请在游戏页选择受支持的模式。');
         fields.push(['SuperResolution','Mode',srMode]);
-        if (pack.id !== route) {
+        if (sm86Modes.supportsQuality(route,pack.id)) {
           for (const [section,values,selected] of [
             ['DLSSG',['Quality','Performance'],graphics.dlssQuality],
             ['XeSSFG',['Quality','Performance'],graphics.xessQuality],
@@ -727,7 +738,7 @@ function inspect(gameDir, manifest, userDataDir) {
   const sm86 = manifest.route.startsWith('sm86');
   let pack;
   try {
-    pack = sm86 ? require('./sm86-builds').sm86Pack(manifest.route,records?.buildId,userDataDir) : catalog.packs.find(item => item.id === manifest.route);
+    pack = sm86 ? require('./sm86-builds').sm86Pack(manifest.route,records?.buildId ?? manifest.route,userDataDir) : catalog.packs.find(item => item.id === manifest.route);
   } catch (error) { return {...status,filesPresent:false,buildId:records?.buildId,error:error.message}; }
   if (sm86) status.buildId = pack.id;
   const delta = manifest.route==='sm86-delta';
@@ -769,7 +780,7 @@ function inspect(gameDir, manifest, userDataDir) {
   return {
     ...status,
     ...(sm86 && {srMode:ini.getIni(text,'SuperResolution','Mode') || 'Off'}),
-    ...(sm86 && pack.id!==manifest.route && {
+    ...(sm86 && sm86Modes.supportsQuality(manifest.route,pack.id) && {
       dlssQuality:ini.getIni(text,'DLSSG','Mode') || 'Quality',xessQuality:ini.getIni(text,'XeSSFG','Mode') || 'Quality',
       rrMode:ini.getIni(text,'RayReconstruction','Mode') || 'Off'}),
     ...(minFrames===0 && validFrames && frames===0 && {driverDefault:true}),

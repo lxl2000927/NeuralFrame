@@ -6,8 +6,27 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { scanGame } = require('./scan');
 const { inspectCombinedStatus } = require('./combined-manager');
-const { getFileVersion } = require('./pe');
+const { getFileVersion, getBitness, productName } = require('./pe');
+const { safePath } = require('./file-journal');
 const scanCache = require('./scan-cache');
+
+// Old library cards already have an EXE. Read that one file to enrich their
+// titles without invalidating the renderer scan or walking the game again.
+function titleEvidence(dir,rel,knownBitness) {
+  if (typeof rel!=='string' || !/\.exe$/i.test(rel)) return {};
+  try {
+    const exe=safePath(dir,rel);
+    const bits=knownBitness || getBitness(exe,{exeOnly:true});
+    if (!bits) return {};
+    if (bits===64 && require('../shared/sm86-modes').silverPalaceClient(exe))
+      return {clientTitle:'Silver Palace'};
+    if (bits===64 && /^AzurPromilia\.exe$/i.test(path.basename(exe))) {
+      const data=safePath(path.dirname(exe),'AzurPromilia_Data');
+      if (fs.existsSync(data) && fs.lstatSync(data).isDirectory()) return {clientTitle:'Azur Promilia'};
+    }
+    return {productName:productName(exe)};
+  } catch { return {}; }
+}
 
 // Details needs only the SR version. A full payload scan also hashes the
 // Feeder distribution, which belongs to installation and integrity checks.
@@ -25,9 +44,11 @@ function bundledDlssVersion(payloadDir) {
 
 // The parent dispatches one read at a time so queued selections can be replaced.
 parentPort.on('message', async ({ id, task, dir, options }) => {
-  require('./component-patches').useProfile(options.userDataDir);
-  if (options.userDataDir) scanCache.configure(path.join(options.userDataDir, 'inspection-symbols-v1.json'));
   try {
+    require('./component-patches').useProfile(options.userDataDir);
+    if (task === 'scan' || task === 'inspect') {
+      scanCache.configure(options.userDataDir ? path.join(options.userDataDir, 'inspection-symbols-v1.json') : null);
+    }
     if (task === 'bundled-dlss-version') {
       parentPort.postMessage({ id, result: bundledDlssVersion(options.payloadDir) });
       return;
@@ -36,6 +57,11 @@ parentPort.on('message', async ({ id, task, dir, options }) => {
       const { discover } = require('../library');
       const result = discover(options.folders, options.scanDrives, options.excludedRoots);
       parentPort.postMessage({ id, result });
+      return;
+    }
+    if (task === 'restore-status') {
+      const result = require('./game-menu').hasBackup(dir, {reportReadErrors:true});
+      parentPort.postMessage({id,result});
       return;
     }
     if (task === 'inventory') {
@@ -49,9 +75,16 @@ parentPort.on('message', async ({ id, task, dir, options }) => {
       parentPort.postMessage({ id, result: listNeuralModels(options) });
       return;
     }
+    if (task==='title') {
+      parentPort.postMessage({id,result:titleEvidence(dir,options.exe)});
+      return;
+    }
     if (!['scan', 'inspect'].includes(task)) throw Error('Unknown inspection task');
+    if (task === 'inspect' && !fs.existsSync(dir)) throw Error('无效的游戏目录');
     const scan = await scanGame(dir, options.preferredExe);
     if (task === 'scan') {
+      if (options.readProduct && scan.chosen?.path && !scan.chosen.encrypted)
+        Object.assign(scan,titleEvidence(dir,scan.chosen.rel,scan.chosen.bitness));
       parentPort.postMessage({ id, result: scan });
       return;
     }

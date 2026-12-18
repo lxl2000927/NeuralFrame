@@ -87,6 +87,20 @@ test('a replacement title in the same directory cannot inherit the previous titl
   assert.equal(queue.record(replacement).getSnapshot().cover, 'Replacement');
 });
 
+test('queued requests keep their original identity when the caller updates a game record', async () => {
+  const source = game(1), original = {...source};
+  const queue = createArtworkQueue(async target => ({cover:target.name}));
+  queue.request(source, 'cover', 2);
+  source.name = 'Replacement';
+  source.appid = 'new';
+  await tick();
+  assert.equal(queue.record(original).getSnapshot().cover, original.name);
+  assert.equal(queue.record(source).getSnapshot().cover, undefined);
+  queue.request(source, 'cover', 2);
+  await tick();
+  assert.equal(queue.record(source).getSnapshot().cover, source.name);
+});
+
 test('explicit recovery retries missing resources without discarding successful artwork', async () => {
   const calls = [];
   let online = false;

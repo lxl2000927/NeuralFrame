@@ -150,6 +150,13 @@ test('game status reports the native stack from launcher-listed files and ignore
   assert.deepEqual(await wuwa.inspectNativeStack(f.root), { indexAvailable: false, indexMissing: true });
 });
 
+test('Wuthering Waves checks the actual nested client directory before replacing any proxies', async t => {
+  const f = fixture(t);
+  const request = {kind:'enhanced', config:{mfgMode:'x3'}};
+  const run = token => f.review.run(f.dir, request, () => f.configure(request.config), token);
+  await require('./fixtures/denied-target').assertDeniedTarget(t, f.dir, f.bin, run);
+});
+
 test('stock SR and FG survive a confirmed proxy install, reconfiguration and restore', async (t) => {
   const f = fixture(t),
     request = { kind: 'enhanced', config: { mfgMode: 'x3' } };
@@ -635,6 +642,30 @@ test('mismatched receipts, failed model writes and unrelated component operation
     await f.configure(f.config);
     preview.fs.writeFileSync(f.model, 'unexpected component override');
   }), /RTXManager 管理/);
+});
+
+test('an unexpected lock reply closes the helper input before waiting for its exit', async t => {
+  if (process.env.SystemRoot === undefined) {
+    process.env.SystemRoot = os.tmpdir();
+    t.after(() => { delete process.env.SystemRoot; });
+  }
+  const child = new (require('node:events').EventEmitter)();
+  const { PassThrough } = require('node:stream');
+  child.stdout = new PassThrough();
+  child.stdin = new PassThrough();
+  let forced = false;
+  const close = () => { child.stdout.end(); child.emit('close', 1); };
+  child.stdin.once('finish', close);
+  t.mock.method(require('node:child_process'), 'spawn', () => {
+    child.stdout.write('unexpected response\n');
+    // Unblock a broken implementation without waiting for its 15 s deadline.
+    setImmediate(() => {
+      if (!child.stdin.writableEnded) { forced = true; close(); }
+    });
+    return child;
+  });
+  await assert.rejects(wuwa.withRtxDirectoryLock(os.tmpdir(), () => assert.fail('unlocked write'), Error), /写入锁/);
+  assert.equal(forced, false);
 });
 
 test('the shared Win32 game lock prevents overlapping confirmations', { skip: process.platform !== 'win32' }, async t => {

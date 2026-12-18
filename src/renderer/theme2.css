@@ -299,13 +299,6 @@
   color: #0b1220; box-shadow: 0 16px 34px -18px rgba(255, 255, 255, .5);
 }
 :root[data-skin="two"] .t2-btn.light:hover { box-shadow: 0 22px 44px -18px rgba(255, 255, 255, .55); }
-/* The press leaves a ripple from wherever it was pressed. */
-:root[data-skin="two"] .t2-ripple {
-  position: absolute; border-radius: 50%; pointer-events: none; z-index: 0;
-  background: radial-gradient(circle, rgba(255, 255, 255, .55), transparent 65%);
-  animation: t2-ripple .55s var(--ease) forwards;
-}
-@keyframes t2-ripple { from { transform: scale(0); opacity: .8; } to { transform: scale(2.6); opacity: 0; } }
 
 :root[data-skin="two"] input,
 :root[data-skin="two"] select,
@@ -1234,7 +1227,6 @@
 :root[data-skin="two"] .ghost:hover,
 :root[data-skin="two"] .t2-btn.ghost:hover { transform: none; background: var(--surface-2); border-color: var(--t2-line-strong); color: var(--t2-type); }
 :root[data-skin="two"] .t2-btn.light { background: var(--t2-type); color: var(--t2-canvas); }
-:root[data-skin="two"] .t2-ripple { display: none; }
 :root[data-skin="two"] input,
 :root[data-skin="two"] select,
 :root[data-skin="two"] textarea {
@@ -2859,10 +2851,7 @@
   :root[data-skin="two"] .t2-command-note { border-radius: 8px; }
 }
 
-/* Cover-first hero: the portrait artwork owns the entire editorial panel.
-   The image below is only an off-screen colour source for the adaptive tint;
-   there is deliberately no second, thumbnail-sized cover in the composition. */
-:root[data-skin="two"] .t2-cover-source { display: none; }
+/* The portrait artwork fills the entire hero panel. */
 :root[data-skin="two"] .t2-hero-art {
   background-position: center center;
   background-size: cover;

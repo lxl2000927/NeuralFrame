@@ -1,5 +1,33 @@
-export function coverTint(image: HTMLImageElement): string | undefined {
+import { animateMotion, motionEnabled } from "./motion";
+
+// Do not retain image elements or large data URIs. Shared cover URLs are
+// versioned by the artwork provider and often recur in the dashboard/editor.
+const tints = new Map<string, string>();
+const fades = new WeakMap<HTMLElement, Animation>();
+
+// Chromium 130 can crash in a CSS transition of a registered color when
+// resizing during a game switch. Animate from the displayed color to the
+// underlying style so an interruption never resets the tint or pins a theme.
+export function updateCoverTint(surface: HTMLElement, image: HTMLImageElement | null) {
+  const tint = image ? coverTint(image) ?? "" : "";
+  if (surface.style.getPropertyValue("--cover-tone") === tint) return;
+  const from = motionEnabled() && getComputedStyle(surface).getPropertyValue("--cover-tone");
+  fades.get(surface)?.finish();
+  fades.delete(surface);
+  surface.style.setProperty("--cover-tone", tint);
+  if (from) {
+    const fade = animateMotion(surface, [{ "--cover-tone": from, offset: 0 }, { offset: 1 }],
+      { duration: 220, easing: "cubic-bezier(0.16, 1, 0.3, 1)" });
+    if (fade) fades.set(surface, fade);
+  }
+}
+
+function coverTint(image: HTMLImageElement): string | undefined {
   try {
+    const source = image.currentSrc || image.src;
+    const key = source && source.length < 2048 ? source : undefined;
+    const cached = key && tints.get(key);
+    if (cached) return cached;
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 12;
     const context = canvas.getContext("2d");
@@ -24,7 +52,12 @@ export function coverTint(image: HTMLImageElement): string | undefined {
     }
     if (!dominant) return;
     const { r, g, b, weight } = dominant;
-    return `rgb(${Math.round(r / weight)} ${Math.round(g / weight)} ${Math.round(b / weight)})`;
+    const color = `rgb(${Math.round(r / weight)} ${Math.round(g / weight)} ${Math.round(b / weight)})`;
+    if (key) {
+      if (tints.size >= 96) tints.delete(tints.keys().next().value!);
+      tints.set(key, color);
+    }
+    return color;
   } catch {
     return undefined;
   }

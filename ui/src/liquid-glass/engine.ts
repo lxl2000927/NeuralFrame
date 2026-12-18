@@ -13,8 +13,11 @@
 // `prefers-reduced-motion` freezes every spring at its target.
 // If WebGL2 is missing or the context is lost, every surface falls back to plain CSS.
 //
-// COPY THIS FILE VERBATIM. Do not rewrite or "simplify" the shader: the look comes
-// from the exact constants below. MIT — https://github.com/bilalgursen/liquid-glass
+// Adapted from https://github.com/bilalgursen/liquid-glass (MIT).
+// NeuralFrame adds a composited edge pass and a shared rendering budget.
+import { motionFrames } from '../motionFrames.ts'
+import { glassBudget, lightResponse } from '../motionTiming.ts'
+import { lazyRenderer, linkLensProgram } from './lensProgram.ts'
 
 export type Rgb = [number, number, number]
 export type Rgba = [number, number, number, number]
@@ -91,6 +94,8 @@ export type GlassLens = {
   surface: Rgb
   /** How much the rim thins towards the surface colour (tinted glass). */
   edgeClear: number
+  /** Optional overlay for a CSS face. Keep the original fill and labels inside the bevel. */
+  edgeOverlay?: { width: number; opacity: number; flowX: number; flowY: number }
   border?: Rgb
   /** Opacity of the border line (0–1, default 1). */
   borderAlpha?: number
@@ -203,6 +208,15 @@ export type GlassLens = {
   scale?: number
 }
 
+// All views mounted by desktop.ts use this subset. Keep the constraint next
+// to the view contract so a new effect cannot silently bypass the shader.
+type DesktopLens = GlassLens & {
+  droplet?: never
+  droplets?: never
+  blob?: never
+  refraction?: { radial?: never; bezel?: never }
+}
+
 export type GlassView = {
   canvas: HTMLCanvasElement
   ctx: CanvasRenderingContext2D
@@ -216,7 +230,7 @@ export type GlassView = {
   /** Advance springs; return true while anything still moves. */
   step: (dt: number, reducedMotion: boolean) => boolean
   /** The shape to draw, or null to clear. `refresh`: re-read sizes and colours. */
-  lens: (refresh: boolean) => GlassLens | null
+  lens: (refresh: boolean) => DesktopLens | null
   /** The first frame reached the canvas. */
   drawn?: () => void
   /** The GPU context is gone: return to the plain CSS look. */
@@ -491,7 +505,7 @@ export const LIGHT = {
 
 /** Every spring the kit uses. Hover width/height bounce out of phase: the glass wobbles like a drop. */
 export const SPRINGS = {
-  press: { omega: 16, zeta: 0.6 },
+  press: { omega: 26, zeta: 0.79 },
   hoverX: { omega: 17, zeta: 0.42 },
   hoverY: { omega: 12, zeta: 0.34 },
   /** A droplet separating from the body: slow, one small overshoot. */
@@ -503,9 +517,9 @@ export const SPRINGS = {
   budOut: { omega: 10.8, zeta: 0.75 },
   budIn: { omega: 31.46, zeta: 1 },
   /** A lens sliding to the newly selected option. */
-  slide: { omega: 14, zeta: 0.75 },
+  slide: { omega: 22, zeta: 0.82 },
   /** A dragged lens following the finger. */
-  drag: { omega: 40, zeta: 0.999 },
+  drag: { omega: 64, zeta: 1 },
 } as const
 
 /**
@@ -907,15 +921,22 @@ uniform float uUnit, uDevicePx, uRadius, uBevel, uBodyX, uBand, uFieldRadius;
 // right, bottom left. uCorners is their radius, uFieldCorners the radius the bend follows at each
 // (as uRadius and uFieldRadius, which all four equal on every other glass).
 uniform vec4 uCorners, uFieldCorners;
-uniform vec3 uDrop;
+// The desktop lens is always a rounded body with a standard bend. Constant
+// inputs let ANGLE omit the optional droplet, secondary box and card paths
+// at link time. Neighbour cohesion and the full frost kernel stay live.
+const vec3 uDrop = vec3(0.0);
+const float uDropCount = 0.0;
+const vec2 uBlobShape = vec2(0.0);
+const vec2 uRadial = vec2(0.0);
+const vec4 uBezel = vec4(0.0, 0.0, 1.0, 0.0);
 // More droplets (GlassLens.droplets), four at most: centre, radius, bridge softness.
 uniform vec4 uDrops[4];
-uniform float uDropCount;
 uniform vec4 uBlob;
-uniform vec2 uBlobShape, uBlobNeck, uBlobFade;
+uniform vec2 uBlobNeck, uBlobFade;
 uniform float uRim, uCaustic, uInner, uTopRefl, uTopBase, uRimWidth, uFresnel;
 uniform float uShadow, uShadowSoft, uShadowOffset, uShadowFlush;
 uniform float uLightMix, uEdgeClear;
+uniform vec4 uOverlay; // CSS bevel width, opacity, signed travel in the plane
 uniform vec3 uSurface, uColor, uBorder;
 uniform float uBorderWidth, uBorderAlpha;
 // An outline (GlassLens.outline): its colour and opacity, and its width.
@@ -924,8 +945,6 @@ uniform float uOutlineWidth;
 uniform sampler2D uBack, uFront;
 uniform float uTextured, uRefract, uMag, uDisp, uBlurCenter, uBlurEdge, uBlurShift, uFrost, uFrostBlur, uFrostMix;
 uniform float uFrostEdge, uSaturation, uBendCurve, uEdgeBand;
-uniform vec2 uRadial;
-uniform vec4 uBezel;
 uniform float uBezelShine;
 uniform vec4 uGlow;
 uniform vec2 uGlowHalo;
@@ -1066,8 +1085,7 @@ float nearBox(int i, vec2 p) {
 // The shape: its own, melted into every glass within reach.
 float shape(vec2 p) {
   float s = selfShape(p);
-  for (int i = 0; i < 4; i++) {
-    if (float(i) >= uNearCount) break;
+  for (int i = 0; i < int(uNearCount); i++) {
     s = melt(nearBox(i, p), s, max(uNearShape[i].z, 1e-3));
   }
   return s;
@@ -1080,8 +1098,7 @@ float caster(vec2 p) {
 float field(vec2 p) {
   float f = bodyRect(p - vec2(uBodyX, 0.0), uFieldCorners);
   if (uBlobShape.y > 0.0) f = melt(roundRect(p - uBlob.xy, uBlob.zw, uBlobShape.x), f, blobSoft(p));
-  for (int i = 0; i < 4; i++) {
-    if (float(i) >= uNearCount) break;
+  for (int i = 0; i < int(uNearCount); i++) {
     f = melt(roundRect(p - uNear[i].xy, uNear[i].zw, uNearShape[i].y), f, max(uNearShape[i].z, 1e-3));
   }
   return f;
@@ -1089,8 +1106,8 @@ float field(vec2 p) {
 // The reference darkens linear colour; on sRGB values the same factor is k^(1/2.2).
 float dim(float k) { return pow(clamp(k, 0.0, 1.0), 1.0 / 2.2); }
 vec3 dim(vec3 k) { return pow(clamp(k, 0.0, 1.0), vec3(1.0 / 2.2)); }
-float height(vec2 p, float bevel) {
-  float t = pow(clamp(-shape(p) / bevel, 0.0, 1.0), 1.0 / 1.4);
+float height(float distanceToEdge, float bevel) {
+  float t = pow(clamp(-distanceToEdge / bevel, 0.0, 1.0), 1.0 / 1.4);
   return sqrt(1.0 - (1.0 - t) * (1.0 - t));
 }
 // Radial bend (the SVG card's): towards the centre, strongest at the rim, fading over the
@@ -1190,8 +1207,7 @@ void main() {
     float apartAll = 0.0;
     float glowJoined = 0.0;
     float lightJoined = 0.0;
-    for (int i = 0; i < 4; i++) {
-      if (float(i) >= uNearCount) break;
+    for (int i = 0; i < int(uNearCount); i++) {
       float d = nearBox(i, local);
       nearD[i] = d;
       nearest = min(nearest, d);
@@ -1283,6 +1299,16 @@ void main() {
   // stops here, before the bevel, the bend and the light are worked out.
   float aa = max(fwidth(dist), 1e-4);
   float mask = 1.0 - smoothstep(-aa, aa, dist);
+  // A selection already has its final tint underneath. Refract only the bevel,
+  // with a continuous falloff. Skip sampling the backdrop in the clear centre.
+  float overlay = 1.0;
+  if (uOverlay.x > 0.0 && !pre) {
+    overlay = uOverlay.y * smoothstep(-uOverlay.x * uCssPx, -0.35 * uCssPx, dist);
+    if (overlay <= 0.0) {
+      outColor = vec4(0.0);
+      return;
+    }
+  }
   // Past the line, the neighbour's own canvas draws the body: here only this glass's share of the
   // shadow the two cast together. Along the line the two canvases cross-fade over a few px: the
   // one beneath draws its glass a little past the line, and the one above fades in over it, so
@@ -1292,8 +1318,7 @@ void main() {
   if (uNearCount > 0.0) {
     outsideCol *= share;
     float fade = 4.0 * uCssPx;
-    for (int i = 0; i < 4; i++) {
-      if (float(i) >= uNearCount) break;
+    for (int i = 0; i < int(uNearCount); i++) {
       float s = mine - nearD[i];
       if (uNearPair[i].x > 0.5) cover *= step(s, fade + 2.0 * uDevicePx);
       else cover *= smoothstep(fade, -fade, s);
@@ -1321,12 +1346,14 @@ void main() {
 
   // Surface normal from the bevel height field.
   float e = 1.25 * scale;
-  float h = height(local, bevel);
-  vec2 grad = vec2(height(local + vec2(e, 0.0), bevel) - h, height(local + vec2(0.0, e), bevel) - h) / e;
+  // Reuse the same three distances for the normal and the edge direction.
+  vec2 edgeDist = vec2(shape(local + vec2(e, 0.0)), shape(local + vec2(0.0, e)));
+  float h = height(dist, bevel);
+  vec2 grad = vec2(height(edgeDist.x, bevel) - h, height(edgeDist.y, bevel) - h) / e;
   vec3 normal = normalize(vec3(-grad * 42.0 * scale, 1.0));
   float depth = clamp(1.0 - h, 0.0, 1.0);
   float edge = 1.0 - smoothstep(0.0, bevel * edgeBand, -dist);
-  vec2 dir = normalize(vec2(shape(local + vec2(e, 0.0)) - dist, shape(local + vec2(0.0, e)) - dist) + 1e-6);
+  vec2 dir = normalize(edgeDist - dist + 1e-6);
 
   vec3 glass;
   if (uTextured > 0.5 && uBezel.x > 0.0) {
@@ -1408,7 +1435,10 @@ void main() {
       bendEdge = 1.0 - smoothstep(0.0, uBand, -fd);
     }
     vec2 magnified = local / (uMag * h + 1.0);
-    vec2 bend = -bendDir * refract * pow(bendEdge, bendCurve);
+    // Compress the image at the leading edge and release it at the trailing
+    // edge. Both sides settle to the same curvature when movement stops.
+    float pressure = dot(bendDir, uOverlay.zw);
+    vec2 bend = -bendDir * refract * (1.0 + .34 * pressure) * pow(bendEdge, bendCurve);
     float split = uDisp * 0.35 * (1.0 - own);
     float lod = max(mix(uBlurCenter, uBlurEdge, pow(bendEdge, 1.3)) + blurShift, 0.0);
     vec2 at = uCenter + magnified;
@@ -1456,8 +1486,7 @@ void main() {
     vec3 sumLook = glass;
     float sumW = 1.0;
     float sumMirrors = 1.0;
-    for (int i = 0; i < 4; i++) {
-      if (float(i) >= uNearCount) break;
+    for (int i = 0; i < int(uNearCount); i++) {
       bool clearNear = uNearLook[i].y > 0.5;
       float t = clearNear == (uTextured > 0.5) ? nearT[i] : (clearNear ? 0.0 : min(1.0, 2.0 * nearT[i]));
       float w = t / max(1.0 - t, 1e-4);
@@ -1471,8 +1500,7 @@ void main() {
     // out. Each canvas mirrors its own picture of the surroundings, so the mirror fades out across
     // the bridge too, to nothing on the line: the middle of one body mirrors nothing anyway.
     mirrorShare = sumMirrors / sumW;
-    for (int i = 0; i < 4; i++) {
-      if (float(i) >= uNearCount) break;
+    for (int i = 0; i < int(uNearCount); i++) {
       mirrorShare *= 1.0 - 4.0 * nearT[i] * (1.0 - nearT[i]);
     }
   }
@@ -1542,6 +1570,19 @@ void main() {
   vec3 rimCol = mix(vec3(1.0), bounce, down * 0.6);
   rimCol = mix(rimCol, bounce * uBounce.x, back * 0.85);
   glass += rimCol * (rimLine * rimDir * uRim + fresnel * front * uFresnel * step(0.001, uRim)) * lit;
+  if (uOverlay.x > 0.0) {
+    // Paired glints slide around the curved ends as the lens changes direction.
+    // Keep the bright line and its darker inner return inside the clear bevel.
+    vec2 flow = uOverlay.zw;
+    float arc = dot(dir, normalize(vec2(-.72, -.7) + .66 * flow));
+    float glint = smoothstep(.70, .99, abs(arc)) * (arc > 0.0 ? 1.0 : .78);
+    float lead = dot(flow, dir);
+    float inset = -dist / uCssPx - .55 * lead;
+    float lip = 1.0 - smoothstep(.0, 1.35, abs(inset - 1.12));
+    float valley = 1.0 - smoothstep(.0, 1.65, abs(inset - 2.85));
+    glass *= 1.0 - valley * (.1 + .14 * glint);
+    glass = mix(glass, vec3(.92, .98, 1.0), lip * (.74 * glint + .26 * max(lead, 0.0)));
+  }
 
   // Reflection: the rim mirrors what differs from what the glass lies on (the page's surface, or
   // the picture under it). A neighbour of another colour shows on the rim that faces it; a darker
@@ -1597,34 +1638,16 @@ void main() {
   vec4 col = mix(outsideCol, vec4(clamp(glass, 0.0, 1.0), 1.0), mask * cover);
   // Front layer (selected labels) sits on the frosted pill and fades as the lens clears.
   vec4 fg = texture(uFront, gl_FragCoord.xy / uSize) * mask * cover * uFrost * step(0.5, uTextured);
-  outColor = fg + col * (1.0 - fg.a);
+  outColor = (fg + col * (1.0 - fg.a)) * overlay;
 }
 `
 
-function createEngine(): GlassEngine | null {
+async function createEngine(): Promise<GlassEngine | null> {
   const glCanvas = document.createElement('canvas')
   const gl = glCanvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, powerPreference: 'low-power' })
   if (!gl) return null
-  const compile = (type: number, src: string) => {
-    const s = gl.createShader(type)
-    if (!s) return null
-    gl.shaderSource(s, src)
-    gl.compileShader(s)
-    return s
-  }
-  const vs = compile(gl.VERTEX_SHADER, VERTEX)
-  const fs = compile(gl.FRAGMENT_SHADER, FRAGMENT)
-  const program = gl.createProgram()
-  if (!vs || !fs || !program) return null
-  gl.attachShader(program, vs)
-  gl.attachShader(program, fs)
-  gl.linkProgram(program)
-  // A shader's own status is asked for only when linking fails: every such question waits for
-  // the GPU, and a program that linked has answered it.
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    for (const s of [vs, fs]) if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.warn('[liquid-glass] shader failed to compile', gl.getShaderInfoLog(s))
-    return null
-  }
+  const program = await linkLensProgram(gl, VERTEX, FRAGMENT)
+  if (!program) return null
   gl.useProgram(program)
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer())
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW)
@@ -1863,6 +1886,7 @@ function createEngine(): GlassEngine | null {
       if (!h) held.set(names[i], (h = [a, b, c, d]))
       else [h[0], h[1], h[2], h[3]] = [a, b, c, d]
       const to = u(names[i])
+      if (to === null) continue
       if (sizes[i] === 1) gl.uniform1f(to, a)
       else if (sizes[i] === 2) gl.uniform2f(to, a, b)
       else if (sizes[i] === 3) gl.uniform3f(to, a, b, c)
@@ -2428,7 +2452,7 @@ function createEngine(): GlassEngine | null {
       st.width = `${m.width}px`
       st.height = `${m.height}px`
     }
-    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    const dpr = glassBudget.pixelRatio(window.devicePixelRatio, document.documentElement.dataset.motion === 'full', m.width * m.height)
     const devW = Math.max(2, Math.round(m.width * dpr))
     const devH = Math.max(2, Math.round(m.height * dpr))
     if (v.canvas.width !== devW || v.canvas.height !== devH) {
@@ -2642,6 +2666,8 @@ function createEngine(): GlassEngine | null {
     set('uSurface', ...m.surface)
     set('uColor', ...m.color)
     set('uEdgeClear', m.edgeClear)
+    const overlay = m.edgeOverlay
+    set('uOverlay', overlay?.width ?? 0, overlay?.opacity ?? 1, overlay?.flowX ?? 0, overlay?.flowY ?? 0)
     set('uBorder', ...(m.border ?? m.color))
     // Under an outline the border line is as much wider as the outline covers of it.
     const outlined = m.outline && m.outline.alpha > 0 ? Math.max(0, m.outline.width) : 0
@@ -2798,13 +2824,14 @@ function createEngine(): GlassEngine | null {
   let last = 0
   const frame = (now: number) => {
     raf = 0
-    if (dead || document.hidden) return
+    if (dead || document.hidden || document.documentElement.hasAttribute('data-window-hidden')) return
+    if (last) glassBudget.sample(now)
     const dt = last ? Math.min((now - last) / 1000, 1 / 30) : 1 / 60
     last = now
     const still = reduced.matches
     const target = pointer.active && !still ? 1 : 0
     const before = pointer.mix
-    pointer.mix += (target - pointer.mix) * Math.min(1, dt * 6)
+    pointer.mix += (target - pointer.mix) * lightResponse(dt)
     if (Math.abs(pointer.mix - target) < 0.002) pointer.mix = target
     const relight = pointer.moved || pointer.mix !== before
     pointer.moved = false
@@ -2885,163 +2912,142 @@ function createEngine(): GlassEngine | null {
     }
   }
   const wake = () => {
-    if (!raf && !dead && !document.hidden && (views.size || drivers.size)) raf = requestAnimationFrame(frame)
+    if (!raf && !dead && (views.size || drivers.size) && !document.hidden &&
+        !document.documentElement.hasAttribute('data-window-hidden')) raf = motionFrames.paint(frame)
   }
   const invalidateAll = () => {
     for (const v of views) v.dirty = true
     wake()
   }
 
-  window.addEventListener(
-    'pointermove',
-    (e) => {
-      if (e.pointerType !== 'mouse') return
-      pointer.x = e.clientX
-      pointer.y = e.clientY
-      pointer.active = true
-      pointer.moved = true
-      wake()
-    },
-    { passive: true },
-  )
-  document.documentElement.addEventListener('pointerleave', () => {
-    pointer.active = false
-    pointer.moved = true
-    wake()
-  })
-  // Pull (PULL): a press holds the innermost glass under it that asks to be pulled, and it is
-  // followed over the whole window until it lets go.
-  window.addEventListener(
-    'pointerdown',
-    (e) => {
-      if (!PULL.on || e.button !== 0 || reduced.matches || !(e.target instanceof Node) || HANDED_ON.has(e)) return
-      let held: GlassView | null = null
-      let heldHost: HTMLElement | null = null
-      for (const v of views) {
-        const host = hostOf(v)
-        if (v.pull !== true || !host || !host.contains(e.target) || host.matches(':disabled, [data-disabled], [aria-disabled="true"]')) continue
-        if (pulls.get(v)?.by) return
-        if (!heldHost || heldHost.contains(host)) {
-          held = v
-          heldHost = host
-        }
-      }
-      if (!held || !heldHost) return
-      const p = pulledOf(held)
-      // The host's own translate is read while the pull's is off it.
-      if (!p.moved) {
-        const own = getComputedStyle(heldHost).translate
-        p.own = !own || own === 'none' ? null : own.split(' ')
-      }
-      const at = restOf(heldHost, p)
-      p.by = { id: e.pointerId, x: e.clientX, y: e.clientY, nowX: e.clientX, nowY: e.clientY, cx: at.x, cy: at.y, lastX: at.x, lastY: at.y, size: Math.max(heldHost.offsetWidth, heldHost.offsetHeight) }
-      p.driftX = p.driftY = 0
-      held.held = true
-      wake()
-    },
-    { passive: true, capture: true },
-  )
-  window.addEventListener(
-    'pointermove',
-    (e) => {
-      for (const p of pulls.values()) {
-        if (p.by?.id !== e.pointerId) continue
-        p.by.nowX = e.clientX
-        p.by.nowY = e.clientY
-        wake()
-      }
-    },
-    { passive: true, capture: true },
-  )
-  const unhold = (e: PointerEvent) => {
-    for (const [v, p] of pulls) {
-      if (p.by?.id !== e.pointerId) continue
-      letGo(v, p)
-      wake()
-    }
-  }
-  window.addEventListener('pointerup', unhold, { passive: true, capture: true })
-  window.addEventListener('pointercancel', unhold, { passive: true, capture: true })
-  // Pointer light (LIGHT): where the lighting pointer is, what it is over and whether it is held.
-  // Which glass that lights is decided when each glass is drawn, so every change asks for a frame.
+  // The shared renderer is permanent until context loss. Use one subscription
+  // per input phase and release the whole group when switching back to CSS.
+  const input = new AbortController()
+  const passive = { passive: true, signal: input.signal }
+  const capture = { ...passive, capture: true }
   const lightMoved = () => {
     pointer.moved = true
     wake()
   }
-  window.addEventListener(
-    'pointermove',
-    (e) => {
-      // Only the held pointer counts (a lens may come under it): one that moves over the page without pressing asks for nothing.
-      if (!LIGHT.on || e.pointerId !== beam.id) return
-      beam.x = e.clientX
-      beam.y = e.clientY
-      beam.over = e.target
-      lightMoved()
-    },
-    { passive: true, capture: true },
-  )
-  window.addEventListener(
-    'pointerdown',
-    (e) => {
-      if (!LIGHT.on || e.button !== 0 || HANDED_ON.has(e)) return
+  window.addEventListener('pointermove', e => {
+    if (e.pointerType !== 'mouse') return
+    pointer.x = e.clientX
+    pointer.y = e.clientY
+    pointer.active = true
+    lightMoved()
+  }, passive)
+  document.documentElement.addEventListener('pointerleave', () => {
+    pointer.active = false
+    lightMoved()
+  }, passive)
+
+  // Only the innermost eligible host follows the press.
+  function hold(e: PointerEvent, target: Node) {
+    if (!PULL.on || reduced.matches) return
+    let held: GlassView | null = null
+    let heldHost: HTMLElement | null = null
+    for (const v of views) {
+      const host = hostOf(v)
+      if (v.pull !== true || !host || !host.contains(target) || host.matches(':disabled, [data-disabled], [aria-disabled="true"]')) continue
+      if (pulls.get(v)?.by) return
+      if (!heldHost || heldHost.contains(host)) {
+        held = v
+        heldHost = host
+      }
+    }
+    if (!held || !heldHost) return
+    const p = pulledOf(held)
+    // The host's own translate is read while the pull's is off it.
+    if (!p.moved) {
+      const own = getComputedStyle(heldHost).translate
+      p.own = !own || own === 'none' ? null : own.split(' ')
+    }
+    const at = restOf(heldHost, p)
+    p.by = { id: e.pointerId, x: e.clientX, y: e.clientY, nowX: e.clientX, nowY: e.clientY, cx: at.x, cy: at.y, lastX: at.x, lastY: at.y, size: Math.max(heldHost.offsetWidth, heldHost.offsetHeight) }
+    p.driftX = p.driftY = 0
+    held.held = true
+    wake()
+  }
+  function flashButton(e: PointerEvent, target: Node) {
+    // A choice pressed inside a surface lights that surface around it.
+    const choice = target instanceof Element ? target.closest<HTMLElement>(CHOICES) : null
+    const chosen = choice && !choice.matches('[data-disabled], [aria-disabled="true"]') ? choice : null
+    let hit: GlassView | null = null
+    let hitHost: HTMLElement | null = null
+    for (const v of views) {
+      const host = hostOf(v)
+      if (!host || host.matches(':disabled, [data-disabled], [aria-disabled="true"]')) continue
+      if (v.button === true ? !(v.pressArea ?? host).contains(target) : !chosen || v.choices === false || !v.visible || !host.contains(chosen)) continue
+      if (!hitHost || hitHost.contains(host)) {
+        hit = v
+        hitHost = host
+      }
+    }
+    const f = hit && flash(hit, e.clientX, e.clientY, hit.button === true ? undefined : (chosen ?? undefined))
+    if (f) f.by = e.pointerId
+  }
+  window.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || HANDED_ON.has(e) || !(e.target instanceof Node)) return
+    if (views.size) hold(e, e.target)
+    if (LIGHT.on) {
       beam.x = e.clientX
       beam.y = e.clientY
       beam.over = e.target
       beam.id = e.pointerId
       lightMoved()
-    },
-    { passive: true, capture: true },
-  )
-  const lift = (e: PointerEvent) => {
-    if (e.pointerId !== beam.id) return
-    beam.id = -1
-    for (const s of lights.values()) s.press = false
+    }
+    if (views.size) flashButton(e, e.target)
+  }, capture)
+  window.addEventListener('pointermove', e => {
+    for (const p of pulls.values()) {
+      if (p.by?.id !== e.pointerId) continue
+      p.by.nowX = e.clientX
+      p.by.nowY = e.clientY
+      wake()
+    }
+    if (e.pointerId !== beam.id || !LIGHT.on) return
+    beam.x = e.clientX
+    beam.y = e.clientY
+    beam.over = e.target
     lightMoved()
-  }
-  window.addEventListener('pointerup', lift, { passive: true, capture: true })
-  window.addEventListener('pointercancel', lift, { passive: true, capture: true })
-  // A button's flash (GLOW): a press lights the innermost button under it where it lands, and
-  // holds it until that pointer lets go; Space or Enter lights the focused button's centre.
-  window.addEventListener(
-    'pointerdown',
-    (e) => {
-      if (e.button !== 0 || HANDED_ON.has(e) || !(e.target instanceof Node)) return
-      // A choice pressed inside a surface lights that surface around it.
-      const choice = e.target instanceof Element ? e.target.closest<HTMLElement>(CHOICES) : null
-      const chosen = choice && !choice.matches('[data-disabled], [aria-disabled="true"]') ? choice : null
-      let hit: GlassView | null = null
-      let hitHost: HTMLElement | null = null
-      for (const v of views) {
-        const host = hostOf(v)
-        if (!host || host.matches(':disabled, [data-disabled], [aria-disabled="true"]')) continue
-        if (v.button === true ? !(v.pressArea ?? host).contains(e.target) : !chosen || v.choices === false || !v.visible || !host.contains(chosen)) continue
-        if (!hitHost || hitHost.contains(host)) {
-          hit = v
-          hitHost = host
-        }
-      }
-      const f = hit && flash(hit, e.clientX, e.clientY, hit.button === true ? undefined : (chosen ?? undefined))
-      if (f) f.by = e.pointerId
-    },
-    { passive: true, capture: true },
-  )
-  const unflash = (e: PointerEvent) => {
+  }, capture)
+
+  const release = (e: PointerEvent) => {
+    for (const [v, p] of pulls) {
+      if (p.by?.id !== e.pointerId) continue
+      letGo(v, p)
+      wake()
+    }
+    if (e.pointerId === beam.id) {
+      beam.id = -1
+      beam.over = null
+      for (const s of lights.values()) s.press = false
+      lightMoved()
+    }
     for (const f of flashes.values()) {
       if (f.by !== e.pointerId) continue
       f.by = -1
       wake()
     }
   }
-  window.addEventListener('pointerup', unflash, { passive: true, capture: true })
-  window.addEventListener('pointercancel', unflash, { passive: true, capture: true })
-  const flashKey = (e: KeyboardEvent) => {
-    if (e.key !== ' ' && e.key !== 'Enter') return
-    const down = e.type === 'keydown'
-    if (down && e.repeat) return
-    if (!down) {
-      for (const f of flashes.values()) f.key = false
-      return wake()
-    }
+  window.addEventListener('pointerup', release, capture)
+  window.addEventListener('pointercancel', release, capture)
+  window.addEventListener('blur', () => {
+    beam.id = -1
+    beam.over = null
+  }, passive)
+
+  const clearKeys = () => {
+    for (const f of flashes.values()) f.key = false
+    for (const s of lights.values()) s.key = false
+    wake()
+  }
+  window.addEventListener('focusout', clearKeys, capture)
+  window.addEventListener('keyup', e => {
+    if (e.key === ' ' || e.key === 'Enter') clearKeys()
+  }, capture)
+  window.addEventListener('keydown', e => {
+    if (!views.size || e.repeat || (e.key !== ' ' && e.key !== 'Enter')) return
     const focused = document.activeElement
     if (!focused) return
     // On a surface, the key chooses the focused choice: the light starts at its middle.
@@ -3066,48 +3072,24 @@ function createEngine(): GlassEngine | null {
       const f = flash(surface, r.left + r.width / 2, r.top + r.height / 2, chosen)
       if (f) f.key = true
     }
-    wake()
-  }
-  window.addEventListener('keydown', flashKey, true)
-  window.addEventListener('keyup', flashKey, true)
-  window.addEventListener(
-    'focusout',
-    () => {
-      for (const f of flashes.values()) f.key = false
-      wake()
-    },
-    true,
-  )
-  // Space or Enter on the focused control lights the middle of its glass while the key is down.
-  const key = (e: KeyboardEvent) => {
-    if (e.key !== ' ' && e.key !== 'Enter') return
-    const down = e.type === 'keydown'
-    if (down && (!LIGHT.on || e.repeat)) return
-    const focused = document.activeElement
-    for (const [v, s] of lights) {
-      const held = down && !s.free && !!focused && focused.contains(v.canvas)
-      if (held && !s.key && !s.press) {
-        s.x = s.bodyX
-        s.y = 0
+    // Space or Enter lights the centre of the focused control while held.
+    if (LIGHT.on) {
+      for (const [v, s] of lights) {
+        const held = !s.free && focused.contains(v.canvas)
+        if (held && !s.key && !s.press) {
+          s.x = s.bodyX
+          s.y = 0
+        }
+        s.key = held
       }
-      s.key = held
     }
     wake()
-  }
-  window.addEventListener('keydown', key, true)
-  window.addEventListener('keyup', key, true)
-  window.addEventListener(
-    'focusout',
-    () => {
-      for (const s of lights.values()) s.key = false
-      wake()
-    },
-    true,
-  )
-  // The desktop host invalidates mounted views on theme changes and removes them on hide.
-  window.addEventListener('resize', invalidateAll, { passive: true })
+  }, capture)
+  window.addEventListener('resize', invalidateAll, passive)
   glCanvas.addEventListener('webglcontextlost', () => {
     dead = true
+    input.abort()
+    beam.over = null
     for (const v of views) {
       v.lost()
       v.ctx.clearRect(0, 0, v.canvas.width, v.canvas.height)
@@ -3121,8 +3103,8 @@ function createEngine(): GlassEngine | null {
     }
     pulls.clear()
     drivers.clear()
-    engine = null
-  })
+    engine.disable()
+  }, { once: true })
 
   return {
     add: (v) => {
@@ -3133,7 +3115,7 @@ function createEngine(): GlassEngine | null {
     remove: (v) => {
       views.delete(v)
       if (!views.size && !drivers.size) {
-        cancelAnimationFrame(raf)
+        motionFrames.cancel(raf)
         raf = last = 0
       }
       lights.delete(v)
@@ -3183,11 +3165,5 @@ function createEngine(): GlassEngine | null {
   }
 }
 
-let engine: GlassEngine | null | undefined
-
-/** The shared engine (created on first use, client only). `null` = no WebGL2: use the CSS look. */
-export function getGlassEngine(): GlassEngine | null {
-  if (typeof window === 'undefined' || document.hidden || document.documentElement.dataset.safeGraphics !== 'false') return null
-  if (engine === undefined) engine = createEngine()
-  return engine
-}
+const engine = lazyRenderer(createEngine)
+export const getGlassEngine = engine.get

@@ -5,6 +5,7 @@
 const fs = require('./preview-fs').fs;
 const path = require('path');
 const { spawn } = require('child_process');
+const waitForSetup = require('./setup-process');
 
 function protonCandidates(steamRoot, prefix) {
   const roots = new Set(require('../library').steamLibraries(steamRoot));
@@ -44,7 +45,7 @@ function contextForSteamGame(game) {
 }
 
 function createSetupRunner(context) {
-  return (setupExe, args, log) => new Promise((resolve) => {
+  return async (setupExe, args, log) => {
     log('runningSetup', { setup: path.basename(setupExe), args: args.slice(1).join(' ') });
     require('./preview-fs').external('外部 Proton 安装器无法生成完整文件预览。');
     const child = spawn(context.proton, ['run', setupExe, ...args], {
@@ -57,13 +58,8 @@ function createSetupRunner(context) {
         STEAM_COMPAT_APP_ID: context.appid
       }
     });
-    let output = '';
-    child.stdout.on('data', (data) => { output += data.toString(); });
-    child.stderr.on('data', (data) => { output += data.toString(); });
-    const timeout = setTimeout(() => { try { child.kill(); } catch {} }, 120000);
-    child.on('error', (error) => { clearTimeout(timeout); resolve({ code: -1, output: error.message }); });
-    child.on('close', (code) => { clearTimeout(timeout); resolve({ code, output: output.trim() }); });
-  });
+    return waitForSetup(child);
+  };
 }
 
 module.exports = { protonCandidates, contextForSteamGame, createSetupRunner };

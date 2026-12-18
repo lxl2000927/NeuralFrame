@@ -112,7 +112,8 @@ function assertLoaderCompatible(config, manifest) {
       (api === 'ddraw' && lowerName === 'd3dimm.dll')
     );
     if (isDgVoodooSlot && pe.versionMentions(file, 'dgVoodoo') && pe.getBitness(file) === bitness) continue;
-    throw problem('errLoaderConflict', path.relative(gameDir, file));
+    const product = require('./reserved-proxies').product(file);
+    throw problem('errLoaderConflict', path.relative(gameDir, file) + (product ? ` · ${product}` : ''));
   }
 }
 module.exports = { targetIssue, antiCheatDetails, hasAntiCheat, assertBatchUpdateAllowed, oldShaderCompiler, assertSafeTarget, assertAntiCheatConsent, assertLoaderCompatible, managedModRoot };

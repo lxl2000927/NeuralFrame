@@ -9,6 +9,15 @@ import '../../src/renderer/overlay-live.js';
 import * as zh from '../../src/shared/overlay-zh.js';
 import { setLanguage, t } from './i18n';
 import { keyLabel } from './overlay-hotkey';
+import { motionKey, readMotionQuality } from './motionPreferences';
+
+function syncMotion() {
+  document.documentElement.dataset.motion = readMotionQuality();
+}
+syncMotion();
+window.addEventListener('storage', event => {
+  if (event.key === motionKey || event.key === null) syncMotion();
+});
 
 const root = document.getElementById('panel');
 // Vite names this entry relative to its server root. Electron's file URL has

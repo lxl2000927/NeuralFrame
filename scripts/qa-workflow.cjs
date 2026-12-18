@@ -1,5 +1,6 @@
 const { launchFixture } = require('../test/fixtures/launch-electron.cjs');
 const { expect } = require('@playwright/test');
+const { captureSurface } = require('./qa-surface-motion.cjs');
 const path=require('path'),assert=require('node:assert/strict');
 const screenshots=process.env.NEURALFRAME_QA_OUT;
 if(screenshots)require('node:fs').mkdirSync(screenshots,{recursive:true});
@@ -32,9 +33,15 @@ async function dragText(page, locator, endLocator = locator) {
     element.scrollIntoView({block: 'center', inline: 'nearest', behavior: 'instant'});
     window.getSelection().removeAllRanges();
   });
-  const start = await textEndpoints(locator);
+  // Chromium lays out all lines while ::details-content can still clip the
+  // last one. Require both ends to hit the visible text before pressing down.
+  let start, end;
+  await expect(async () => {
+    start = await textEndpoints(locator);
+    end = endLocator === locator ? start : await textEndpoints(endLocator);
+  }).toPass({timeout: 2500, intervals: [50, 100]});
   const {startX, startY} = start;
-  const {endX, endY} = endLocator === locator ? start : await textEndpoints(endLocator);
+  const {endX, endY} = end;
   await page.mouse.move(startX, startY);
   await page.mouse.down();
   await page.mouse.move(endX, endY, {steps: 8});
@@ -45,6 +52,18 @@ async function dragText(page, locator, endLocator = locator) {
 async function expectInterfaceText(page, locator) {
   await expect(locator).toHaveCSS('user-select', 'none');
   assert.equal(await dragText(page, locator), '', 'Dragging interface text should leave the selection empty: ' + await locator.innerText());
+}
+
+async function stableScreenshot(app, locator) {
+  await expect(locator).toBeInViewport();
+  let last;
+  await expect.poll(async () => {
+    const current = await captureSurface(app, await locator.boundingBox());
+    const stable = last?.equals(current);
+    last = current;
+    return stable;
+  }, {message:'The status badge must finish painting before comparing selections'}).toBe(true);
+  return last;
 }
 
 (async()=>{const { app, close } = await launchFixture();try{
@@ -156,16 +175,27 @@ async function expectInterfaceText(page, locator) {
  assert.ok(await setup.evaluate(section=>section.getBoundingClientRect().top<document.querySelector('.graphics-modules').getBoundingClientRect().top));
  assert.equal(await setup.getByText('游戏提示',{exact:true}).count(),0);
  assert.equal(await setup.getByRole('button',{name:/预览/}).count(),0);
- const layout=await setup.evaluate(section=>{
+ const setupLayout=()=>setup.evaluate(section=>{
    const exe=section.querySelector('[role="combobox"][aria-label="可执行文件"]').getBoundingClientRect();
    const api=section.querySelector('[role="combobox"][aria-label="渲染 API"]').getBoundingClientRect();
    const scheme=section.querySelector('[role="radiogroup"][aria-label="实现方案"]').getBoundingClientRect();
    return {exe, api, scheme};
  });
- assert.ok(Math.abs(layout.exe.width-layout.api.width)<1);
- assert.ok(Math.abs(layout.exe.width-layout.scheme.width)<1);
- assert.ok(layout.api.y>layout.exe.y);
- assert.ok(layout.scheme.y>layout.api.y);
+ const originalSize=await p.evaluate(()=>({width:innerWidth,height:innerHeight}));
+ const wide=await setupLayout();
+ assert.ok(Math.abs(wide.exe.width-wide.api.width)<1);
+ assert.ok(Math.abs(wide.exe.y-wide.api.y)<1);
+ assert.ok(wide.exe.right<wide.api.left);
+ assert.ok(Math.abs(wide.exe.left-wide.scheme.left)<1);
+ assert.ok(Math.abs(wide.api.right-wide.scheme.right)<1);
+ assert.ok(wide.scheme.top>Math.max(wide.api.bottom,wide.exe.bottom));
+ await p.setViewportSize({width:680,height:800});
+ const narrow=await setupLayout();
+ assert.ok(Math.abs(narrow.exe.width-narrow.api.width)<1);
+ assert.ok(Math.abs(narrow.exe.width-narrow.scheme.width)<1);
+ assert.ok(narrow.api.top>narrow.exe.bottom);
+ assert.ok(narrow.scheme.top>narrow.api.bottom);
+ await p.setViewportSize(originalSize);
  const scheme=setup.getByRole('radiogroup',{name:'实现方案',exact:true});
  await expect(scheme.getByRole('radio',{name:/原生 DLSS.*推荐/})).toBeVisible();
  await scheme.getByRole('radio',{name:/Feeder \+ ReShade/}).click();
@@ -229,9 +259,15 @@ async function expectInterfaceText(page, locator) {
  assert.equal(await fileBadge.evaluate(el=>getSelection().containsNode(el,true)),false);
  await p.mouse.move(0,0);
  // Compare selection paint at the same scroll/hover position after the drag.
- const selectedBadge=await fileBadge.screenshot({animations:'disabled'});
+ const selectedBadge=await stableScreenshot(app,fileBadge);
+ assert.equal(await p.evaluate(()=>getSelection().toString()),'3.6.0.0');
  await p.evaluate(()=>getSelection().removeAllRanges());
- assert.ok(selectedBadge.equals(await fileBadge.screenshot({animations:'disabled'})),'Dragging out of a version must not highlight the adjacent status');
+ const clearBadge=await stableScreenshot(app,fileBadge);
+ if(screenshots){
+  require('node:fs').writeFileSync(path.join(screenshots,'file-badge-selected.png'),selectedBadge);
+  require('node:fs').writeFileSync(path.join(screenshots,'file-badge-cleared.png'),clearBadge);
+ }
+ assert.ok(selectedBadge.equals(clearBadge),'Dragging out of a version must not highlight the adjacent status');
  await fileInfo.locator('summary').click();
  assert.equal(await dragText(p,fileInfo.locator('.sha-copy-row code')),fingerprint,'All 64 digest characters can be selected across lines');
  await fileInfo.locator('summary').click();
@@ -465,7 +501,13 @@ async function expectInterfaceText(page, locator) {
  await upstream.locator('.component-name').click();
  await drawer.getByText('v2.3.0',{exact:true}).waitFor();
  await drawer.getByText('nvngx_dlssnr.dll',{exact:true}).waitFor();
- await drawer.getByRole('button',{name:'关闭详情'}).click();
+ await drawer.getByRole('button',{name:/^查看调用示例 · RenoDX 神经渲染插件(?: · |$)/}).click();
+ await expect(drawer.getByRole('heading',{name:'RenoDX 神经渲染插件',exact:true})).toBeVisible();
+ await expect(drawer.getByRole('button',{name:'关闭详情'})).toBeFocused();
+ await expect.poll(()=>drawer.locator('.component-drawer-body').evaluate(el=>el.scrollTop)).toBe(0);
+ await p.keyboard.press('Escape');
+ await expect(drawer).toHaveCount(0);
+ await expect(upstream.locator('.component-name')).toBeFocused();
  await upstream.getByRole('button',{name:'下载入库',exact:true}).click();
  await upstream.getByRole('button',{name:'校验缓存',exact:true}).waitFor();
  assert.equal(await upstream.locator('.component-action button').count(),1);
@@ -628,8 +670,21 @@ async function expectInterfaceText(page, locator) {
  await p.getByText('Local add-on 1',{exact:true}).waitFor();
  assert.equal((await p.evaluate(()=>window.qa.audit())).addonReads,beforeAddonReturn.addonReads+1);
  assert.equal(await p.locator('.appbar').getByRole('button',{name:'刷新',exact:true}).count(),0);
+ await p.evaluate(()=>window.qa.setHistoryRows([
+  {id:'qa-install',name:'Graphics demo',action:'install',dir:'D:\\QA\\First',exe:'demo.exe',api:'Vulkan',route:'anr-addon',added:2,replaced:1,date:new Date().toISOString()},
+  {id:'qa-native',name:'Library demo',action:'install',dir:'D:\\QA\\Second',exe:'library.exe',api:'DirectX 12',route:'native',added:0,replaced:1,date:new Date().toISOString()},
+ ]));
  await nav.getByRole('button',{name:'历史',exact:true}).click();
- await p.getByRole('textbox',{name:'搜索历史',exact:true}).fill('keep this filter');
+ const historySearch=p.getByRole('textbox',{name:'搜索历史',exact:true});
+ const records=p.locator('.history-entry');
+ await expect(records).toHaveCount(2);
+ await expect(records.first().locator('.history-preview')).toContainText(/ANR FG.*Vulkan.*替换 1 个.*新增 2 个/);
+ await historySearch.fill('  aNr  ');
+ await expect(records).toHaveCount(1);
+ await expect(records.locator('.history-name')).toHaveText('Graphics demo');
+ await historySearch.fill('directx');
+ await expect(records.locator('.history-name')).toHaveText('Library demo');
+ await historySearch.fill('keep this filter');
  await p.waitForFunction(()=>window.qa.audit().historyReads>0);
  const beforeHistoryReturn=await p.evaluate(()=>window.qa.audit());
  await returnToWindow();await p.waitForFunction(prev=>window.qa.audit().historyReads>prev,beforeHistoryReturn.historyReads);
@@ -680,7 +735,7 @@ async function expectInterfaceText(page, locator) {
  assert.equal(encoreRequest.patch.route,'encore');assert.equal(encoreRequest.patch.exePath,'D:\\QA\\New\\game.exe');
  assert.equal(encoreRequest.patch.mfgMode,'x3');assert.equal(encoreRequest.patch.hardwareProfile,undefined);assert.equal(encoreRequest.patch.resourcePreset,undefined);
  await p.getByRole('button',{name:'取消',exact:true}).click();assert.match(await factor.innerText(),/3×/);
- await p.screenshot({path:path.join(require('node:os').tmpdir(),'neuralframe-encore-debug.png'),fullPage:true});
+ if(screenshots)await p.screenshot({path:path.join(screenshots,'encore-preview.png'),fullPage:true});
  await p.getByRole('button',{name:'预览并应用 Encore 配置',exact:true}).click();await p.getByRole('button',{name:'确认应用',exact:true}).click();
  await p.getByText('已部署 · 待运行验证',{exact:true}).waitFor();
  assert.match(await p.locator('.installed-hotkeys').innerText(),/Insert\s+Encore/);
@@ -715,8 +770,10 @@ async function expectInterfaceText(page, locator) {
  await scheme.getByRole('radio',{name:/^原生 DLSS（RenoDX）/}).click();
  assert.equal(await resourceSelect.getAttribute('data-value'),'full','The prior regular-route draft was not overwritten');
  const requestsBeforeRouteSwitch=await p.evaluate(()=>window.qa.audit().requests.length);
- await p.getByRole('region',{name:'神经渲染配置',exact:true}).getByRole('button',{name:'仅应用神经渲染设置',exact:true}).click();
- await p.getByText('请先预览并应用安装方式，再应用该路线的参数。',{exact:true}).waitFor();
+ const pendingApply=p.getByRole('region',{name:'神经渲染配置',exact:true}).getByRole('button',{name:'仅应用神经渲染设置',exact:true});
+ await p.locator('.graphics-stage').filter({hasText:'请先预览并应用安装方式，再应用该路线的参数。'}).waitFor();
+ assert.equal(await pendingApply.isDisabled(),true);
+ await pendingApply.evaluate(el=>el.click());
  assert.equal((await p.evaluate(()=>window.qa.audit().requests.length)),requestsBeforeRouteSwitch,'A pending regular route cannot accidentally configure the installed Encore backend');
  console.log('UI workflow passed: navigation, drafts, reviewed operations, diagnostics, model acquisition, Encore selection and Wuthering Waves isolation.');
  }finally{await close()}})().catch(e=>{console.error(e);process.exitCode=1});

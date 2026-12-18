@@ -3,7 +3,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { expect } = require('@playwright/test');
 const { launchFixture } = require('../test/fixtures/launch-electron.cjs');
-const { buttonContrast } = require('./qa-surface-motion.cjs');
+const { qaOutput } = require('../test/fixtures/qa-output.cjs');
+const { buttonContrast, captureSurface } = require('./qa-surface-motion.cjs');
 const verifyNavigationDrag = require('./qa-navigation-drag.cjs');
 
 // Optional local measurement from the same Windows per-engine counters used
@@ -180,7 +181,83 @@ async function checkSwitchFlicks(page, toggle) {
     await expect(toggle).toHaveAttribute('aria-checked', String(!original));
     await gesture(-distance, .025);
     await expect(toggle).toHaveAttribute('aria-checked', String(original));
+    // Bursts from high-polling mice must not trigger repeated paints. Use a real
+    // capture, then submit all samples in one task so no frame can split them.
+    const interrupted = async (outside) => {
+      await expect(toggle.locator('.switch-lens')).toHaveCount(0);
+      const box = await toggle.locator('.liquid-thumb').boundingBox();
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      await page.mouse.move(x,y);
+      await toggle.evaluate(button => button.addEventListener('pointerdown',
+        e => { button.dataset.qaPointer = String(e.pointerId); }, {once:true}));
+      await page.mouse.down();
+      const frames = await toggle.evaluate(async (button, { x, y, distance, outside }) => {
+        const pointerId = Number(button.dataset.qaPointer);
+        delete button.dataset.qaPointer;
+        const values = [];
+        const record = e => { if (e.detail) values.push(Number(button.style.getPropertyValue('--drag-fraction'))); };
+        button.addEventListener('neuralframe-glass-drag', record);
+        const send = (type,clientX) => button.dispatchEvent(new PointerEvent(type, {
+          clientX,clientY:y,pointerId,pointerType:'mouse',buttons:type==='pointermove'?1:0,
+          isPrimary:true,bubbles:true,button:0,
+        }));
+        for (let i=0;i<32;i++) send('pointermove', x + distance * (1+i/8));
+        if (outside) send('pointerup',distance > 0 ? window.innerWidth + 1 : -1);
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        button.removeEventListener('neuralframe-glass-drag', record);
+        return values;
+      }, { x,y,distance,outside });
+      if (!outside) await page.keyboard.press('Escape');
+      await page.mouse.up();
+      await expect(toggle).toHaveAttribute('aria-checked',String(original));
+      assert.deepEqual(frames, outside ? [] : [Number(!original)]);
+      assert.ok(await toggle.evaluate(button => !button.hasAttribute('data-dragging') &&
+        !button.style.getPropertyValue('--drag-fraction')));
+    };
+    await interrupted(false);
+    await interrupted(true);
   } finally { await cdp.detach(); }
+}
+
+async function checkSliderInterruption(page, slider) {
+  // Windows can cancel native range capture without a pointerup or a blur.
+  // An unrelated release must not commit the abandoned preview.
+  const state = () => slider.evaluate(input => [
+    input.value, input.closest('.font-scale-control').querySelector('output').textContent,
+    document.documentElement.style.getPropertyValue('--user-font-size'),
+    localStorage.getItem('neuralframe.fontScale'),
+  ]);
+  const initial = ['14', '14px', '14px', '14'];
+  const range = page.locator('.font-scale-control .slider-lens');
+  for (const type of ['lostpointercapture', 'pointercancel', 'pointermove']) {
+    await slider.hover();
+    const press = await slider.evaluateHandle(input => {
+      const gesture = { input };
+      input.addEventListener('pointerdown', event => { gesture.id = event.pointerId; }, {once:true});
+      return gesture;
+    });
+    await page.mouse.down();
+    try {
+      const box = await slider.boundingBox();
+      await page.mouse.move(box.x + box.width - 3, box.y + box.height / 2, {steps:4});
+      await expect.poll(state).toEqual(['18', '18px', '14px', '14']);
+      const interrupt = offset => press.evaluate(({ input, id }, { type, offset }) => {
+        if (id === undefined) throw Error('Missing slider press');
+        input.dispatchEvent(new PointerEvent(type, {
+          pointerId:id + offset, pointerType:'mouse', buttons:0, bubbles:true,
+        }));
+      }, {type, offset});
+      await interrupt(1);
+      await expect(slider).toHaveValue('18');
+      await interrupt(0);
+      await expect.poll(state, {message:'Discard the preview on ' + type}).toEqual(initial);
+      await expect(range).toHaveCount(0);
+    } finally {
+      await press.dispose();
+      await page.mouse.up();
+    }
+    await expect.poll(state, {message:'Do not save after ' + type}).toEqual(initial);
+  }
 }
 
 async function run(mode, output) {
@@ -205,7 +282,7 @@ async function run(mode, output) {
         getComputedStyle(pill).transform;
         await Promise.allSettled(pill.getAnimations().map(a => a.finished));
       });
-      if (name !== 'slider-drag') await expect(p.locator('.liquid-canvas, .switch-lens')).toHaveCount(0);
+      await expect(p.locator('.liquid-canvas, .switch-lens')).toHaveCount(0);
       await p.screenshot({path:path.join(output, name + '.png')});
     };
     const gameSearch = p.getByRole('searchbox', {name:'搜索游戏'});
@@ -216,6 +293,11 @@ async function run(mode, output) {
     if (mode === 'safe') assert.equal(startFace.image, 'none');
     else assert.notEqual(startFace.image, 'none', 'The resting glass face is present even without WebGL');
     assert.equal((await stats()).requests, 0, 'Startup is CSS-only');
+    await p.mouse.move(1, 1);
+    await addGame.hover();
+    if (mode !== 'safe') await expect.poll(async () => (await stats()).requests).toBe(1);
+    assert.equal((await stats()).draws, 0, 'Approaching a control does not draw a lens');
+    await expect(p.locator('.liquid-canvas, .switch-lens')).toHaveCount(0);
     await gameSearch.fill('中文');
     await gameSearch.dispatchEvent('keydown', {key:'Escape', isComposing:true});
     await expect(gameSearch).toHaveValue('中文');
@@ -248,25 +330,45 @@ async function run(mode, output) {
     if (mode !== 'unavailable') await verifyNavigationDrag(app, p);
     await goto('设置');
     const slider = p.getByRole('slider', {name:'界面字体大小'});
+    if (mode === 'normal') await checkSliderInterruption(p, slider);
+    // Wait out the entrance transform before comparing the slider's geometry.
+    await slider.hover();
     const box = await slider.boundingBox();
     await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await p.mouse.down();
     await p.mouse.move(box.x + box.width - 3, box.y + box.height / 2, {steps:6});
     await expect(slider).toHaveValue('18');
+    const previewBox = await slider.boundingBox();
+    for (const key of ['x', 'y', 'width']) {
+      assert.ok(Math.abs(previewBox[key] - box[key]) <= 1, 'Font slider moved under the pointer: ' + JSON.stringify({mode, key, box, previewBox}));
+    }
+    await expect(p.locator('.font-scale-control output')).toHaveText('18px');
+    assert.equal(await p.evaluate(() => document.documentElement.style.getPropertyValue('--user-font-size')), '14px');
     if (mode === 'normal' && (await stats()).contexts) {
       await expect(p.locator('.liquid-range .liquid-thumb[data-glass-drawn]')).toBeVisible();
-      await snap('slider-drag');
-      const lens = p.locator('.liquid-range canvas');
-      // With the pointer stationary, the same 2D presentation surface must
-      // receive a freshly shaded image when the desktop palette changes.
-      await p.waitForTimeout(1300);
-      const pixels = () => lens.evaluate(c => c.toDataURL());
-      const dark = await pixels();
-      await p.evaluate(() => { document.documentElement.dataset.theme='light'; });
-      await expect.poll(pixels).not.toBe(dark);
-      await p.evaluate(() => { document.documentElement.dataset.theme='dark'; });
+      const lens = await p.locator('.font-scale-control canvas.slider-lens').elementHandle();
+      try {
+        if (output) {
+          // Page.screenshot can drop native pointer capture on a scaled desktop.
+          const image = await captureSurface(app, {x:0, y:0, ...p.viewportSize()});
+          fs.writeFileSync(path.join(output, 'slider-drag.png'), image);
+        }
+        // Keep the original canvas. A replacement could falsely pass the palette check.
+        const pixels = () => lens.evaluate(canvas => {
+          if (!canvas.isConnected) throw Error('Slider lens detached during the held drag');
+          return canvas.toDataURL();
+        });
+        await p.waitForTimeout(1300);
+        const dark = await pixels();
+        await p.evaluate(() => { document.documentElement.dataset.theme='light'; });
+        await expect.poll(pixels).not.toBe(dark);
+      } finally {
+        await lens.dispose();
+        await p.evaluate(() => { document.documentElement.dataset.theme='dark'; });
+      }
     }
     await p.mouse.up();
+    await expect.poll(() => p.evaluate(() => document.documentElement.style.getPropertyValue('--user-font-size'))).toBe('18px');
     await slider.press('Home');
     await slider.press('ArrowRight');
     await slider.press('ArrowRight');
@@ -368,6 +470,9 @@ async function run(mode, output) {
 
     await goto('首页');
     await p.mouse.move(1,1);
+    // The draft and save tests above leave timed notifications. Their exit
+    // really paints the page, so start the idle measurement only after it.
+    await expect(p.locator('.toast:visible')).toHaveCount(0, {timeout:13000});
     await expect(p.locator('.liquid-canvas, .switch-lens')).toHaveCount(0);
     const cdp = await p.context().newCDPSession(p);
     await cdp.send('LayerTree.enable');
@@ -445,7 +550,7 @@ async function run(mode, output) {
 }
 
 (async () => {
-  const output = process.env.NEURALFRAME_GLASS_QA_OUT;
+  const { glass: output } = qaOutput();
   if (output) fs.mkdirSync(output, {recursive:true});
   for (const mode of ['normal','safe','unavailable']) await run(mode, output);
 })().catch(error => { console.error(error); process.exitCode = 1; });

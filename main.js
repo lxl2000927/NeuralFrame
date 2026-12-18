@@ -8,10 +8,14 @@ const devUI = app.isPackaged === false && typeof process.send === 'function' && 
 if (devUI) process.once('disconnect', () => app.quit());
 const previewFs = require('./src/core/preview-fs');
 const fs = previewFs.fs;
+const atomicJsonSync = require('./src/core/atomic-json-sync');
 const { ComponentReview } = require('./src/core/component-review');
+const { deploymentDetails } = require('./src/core/deployment-result');
 let componentReview;
 const checkMovedDirectory = dir => require('./src/core/moved-games').assertMoveComplete(loadState(), dir);
-const reviews = () => componentReview || (componentReview = new ComponentReview(app.getPath('userData'), checkMovedDirectory, scanDeployment));
+const reviews = () => componentReview || (componentReview = new ComponentReview(app.getPath('userData'), checkMovedDirectory, scanDeployment, {
+  checks:gamePreflight.review, confirmInstall,
+}));
 let unifiedComponents, componentUpdates, runtimeCache;
 // Development uses the same verified, on-demand cache as packaged builds.
 // Full offline payload checkouts can explicitly opt out for fixture testing.
@@ -39,9 +43,16 @@ function components() {
     }
   });
 }
+let githubAccess;
+function componentAccess() {
+  return githubAccess ||= require('./src/core/component-access').createAccess(app.getPath('userData'),require('electron').safeStorage);
+}
 function createComponentUpdates(onProgress) {
   const { ComponentUpdates } = require('./src/core/component-updates');
-  return new ComponentUpdates(components(),{fetcher:(...args)=>require('electron').net.fetch(...args),onProgress});
+  return new ComponentUpdates(components(),{
+    fetcher:(...args)=>require('electron').net.fetch(...args),onProgress,
+    publicRepository:releaseDistribution?.releaseRepository,access:componentAccess()
+  });
 }
 function updates() { return componentUpdates ||= createComponentUpdates(); }
 async function managedReview(event, dir, request, work, token) {
@@ -97,9 +108,7 @@ const userProfile = require('./src/core/user-profile');
 const { pathToFileURL, fileURLToPath } = require('url');
 const crypto = require('crypto');
 
-const os = require('os');
-const diagnostics = require('./src/core/diagnostics');
-const { scanGame } = require('./src/core/scan.js');
+const { scanGame, scanSource, findSourceAddon } = require('./src/core/scan.js');
 let gameInspection, deploymentInspection;
 function inspections() {
   return gameInspection ||= new (require('./src/core/game-inspection').GameInspection)();
@@ -123,12 +132,11 @@ function inspectForUi(dir, profileOverride, priority, phase) {
     apiOverrides: state.apiOverrides || {}
   }, priority, phase);
 }
-const { folder, dedupe, isInside, steam } = require('./src/library');
+const { dedupe, isInside, steam } = require('./src/library');
 const { contextForSteamGame, createSetupRunner } = require('./src/core/proton');
 const art = require('./src/steamart');
 const artCache = require('./src/art-cache');
-const { backupRoot, saveActiveManifest, writeTracked, recoverableManifest } = require('./src/core/apply.js');
-const { scanSource } = require('./src/core/scan.js');
+const { saveActiveManifest, writeTracked, recoverableManifest } = require('./src/core/apply.js');
 const pe = require('./src/core/pe.js');
 const { isInternalAddon } = require('./src/core/addon-policy');
 const { ensureLumenite, ensureDgVoodoo, missingVCRuntime } = require('./src/core/runtime-components.js');
@@ -145,7 +153,7 @@ const backends = require('./src/core/backend-manager');
 const journal = require('./src/core/file-journal');
 const guards = require('./src/core/install-guards');
 const compatibility = require('./src/core/compatibility');
-const antiCheatWarning = require('./src/shared/anti-cheat-warning');
+const installConsent = require('./src/core/install-consent');
 const featureI18n = require('./src/shared/feature-i18n');
 const featureText = (key, ...args) => featureI18n.t(desktopLanguage(), key, ...args);
 const vulkanLayer = require('./src/core/vulkan-layer');
@@ -209,6 +217,7 @@ function describe(file, label) {
   if (isInternalAddon(file)) return null;
   let stat;
   try { stat = fs.statSync(file); } catch { return null; }
+  if (!stat.isFile()) return null;
   const key = pathKey(file);
   // Archive extraction can preserve both size and modification time while
   // replacing a build. File identity/change time must invalidate its metadata.
@@ -272,14 +281,11 @@ function addonLibrary() {
       row.caution = null;
       row.shipped = false;
     }
-    // The payload copy is added first, so it is the one that survives and the
-    // list says "shipped with the app" rather than naming a stray folder.
     if (row && !seen.has(row.id)) { seen.add(row.id); found.push(row); }
   };
 
-  const p = payload(true);
-  if (p && p.source.addon) add(p.source.addon, null);
-  const integratedId = p?.source.addon ? describe(p.source.addon, null)?.id : null;
+  const integrated = findSourceAddon(resolvePayloadRoot());
+  const integratedId = integrated && describe(integrated, null)?.id;
 
   for (const box of addonFolders()) {
     let dropped = [];
@@ -287,15 +293,10 @@ function addonLibrary() {
     for (const f of dropped) add(path.join(box, f), null);
   }
 
-  for (const e of loadState().addonFiles || []) {
-    const row = typeof e === 'string' ? { path: e } : e;
-    add(row.path, null, {
-      custom: true, name: row.name || null, notes: row.notes || null, tag: row.tag || null
-    });
-  }
+  for (const row of loadState().addonFiles || []) add(row.path, null, row);
 
   // The shipped build is the base, not a choice, so it is not offered.
-  const base = path.basename(p?.source.addon || require('./src/core/renodx-release').CONSUMER.file).toLowerCase();
+  const base = path.basename(integrated || require('./src/core/renodx-release').CONSUMER.file).toLowerCase();
   const chosen = new Set(storedAddons(loadState()).map(file => keyFor(file)));
   return found
     .filter((r) => !r.shipped && (r.custom || r.id !== integratedId))
@@ -307,9 +308,7 @@ function addonLibrary() {
     }));
 }
 
-// The payload that ships with the app. `raw` skips the add-on override,
-// which is how the library finds the shipped build in the first place.
-function payload(raw) {
+function payload() {
   const dir = resolvePayloadRoot();
   const probe = scanSource(dir);
   if (!probe.ok) return null;
@@ -318,13 +317,7 @@ function payload(raw) {
   // folder is what a build ships, and switching must not rewrite it.
   // Only a same-named build changes what applySwap installs; a differently
   // named one is copied in afterwards, beside the base.
-  if (!raw) {
-    const state = loadState();
-    const list = state.addons || (state.addon ? [state.addon] : []);
-    const base = path.basename(probe.addon || '').toLowerCase();
-    const over = list.find((f) => fs.existsSync(f) && path.basename(f).toLowerCase() === base);
-    if (over) probe.addon = over;
-  }
+  if (probe.addon) probe.addon = replacementAddon(probe.addon) || probe.addon;
   if (probe.feeder) {
     const enhDir = path.join(dir, 'enhanced', 'feeder-1.19.0');
     const enhAddon32 = path.join(enhDir, 'dlss5-feed.addon32');
@@ -389,6 +382,7 @@ function invalidateLibraryView() {
   gameInspection?.invalidate?.();
   lastRoots = [];
   lastGames = [];
+  gameByDirectory.clear();
   inspectedSteamGames.clear();
 }
 
@@ -413,10 +407,24 @@ function readState() {
     if (!field || typeof field !== 'object' || Array.isArray(field) !== Array.isArray(fallback)) value[key] = fallback;
     else if (Array.isArray(fallback)) value[key] = field.filter(dir => typeof dir === 'string' && dir.trim());
   }
-  if (!Array.isArray(value.excludedFolders)) delete value.excludedFolders;
-  else value.excludedFolders = value.excludedFolders.filter(dir => typeof dir === 'string' && dir.trim());
-  if (!Array.isArray(value.favorites)) delete value.favorites;
-  else value.favorites = value.favorites.filter(dir => typeof dir === 'string' && dir.trim());
+  for (const key of ['excludedFolders', 'favorites', 'addons']) {
+    if (!Array.isArray(value[key])) delete value[key];
+    else value[key] = value[key].filter(file => typeof file === 'string' && file.trim());
+  }
+  for (const key of ['art', 'apiOverrides', 'reshadeProxy', 'optiscalerVersion']) {
+    if (!value[key] || typeof value[key] !== 'object' || Array.isArray(value[key])) delete value[key];
+  }
+  if (!Array.isArray(value.recents)) delete value.recents;
+  else value.recents = value.recents.filter(item => typeof item?.dir === 'string' && item.dir.trim());
+  if (!Array.isArray(value.addonFiles)) delete value.addonFiles;
+  else value.addonFiles = value.addonFiles
+    .map(item => typeof item === 'string' ? {path:item} : item)
+    .filter(item => typeof item?.path === 'string' && item.path.trim())
+    .map(item => ({
+      ...item, name: typeof item.name === 'string' ? item.name : null,
+      tag: typeof item.tag === 'string' ? item.tag : null,
+      notes: Array.isArray(item.notes) ? item.notes.filter(note => typeof note === 'string') : null
+    }));
   if (!Array.isArray(value.presetMoves)) delete value.presetMoves;
   else value.presetMoves = value.presetMoves.filter(item => typeof item?.from === 'string' && typeof item?.to === 'string');
   return value;
@@ -431,10 +439,7 @@ function saveState(state) {
   // A failed write or explicit reset invalidates outstanding handlers' snapshots.
   if (!state || state !== liveState) return false;
   try {
-    fs.mkdirSync(path.dirname(stateFile()), { recursive: true });
-    const pending = stateFile() + '.tmp';
-    fs.writeFileSync(pending, JSON.stringify(liveState, null, 2), 'utf8');
-    fs.renameSync(pending, stateFile());
+    atomicJsonSync(fs, stateFile(), state, {space:2});
     return true;
   } catch { liveState = null; return false; }
 }
@@ -628,7 +633,7 @@ function createWindow() {
 // it the window is filed under whatever launched it - "Electron" when run from
 // source - instead of under the app.
 
-app.setAppUserModelId('io.github.lxl2000927.neuralframe');
+app.setAppUserModelId(require('./src/core/distribution').applicationId(applicationVersion, releaseDistribution));
 
 // A second copy of the app is not just wasted memory: it writes its own
 // overlay endpoint over the first one's and listens on its own pipe, so the
@@ -761,6 +766,7 @@ app.whenReady().then(async () => {
 app.on('window-all-closed', () => app.quit());
 app.on('before-quit', event => {
   if (waitForMutationOnQuit(event)) return;
+  softwareUpdates.onQuit();
   quitting = true;
   saveWindowState();
   overlayBridge?.close();
@@ -888,57 +894,20 @@ ipcMain.handle('history-clear', () => {
 //
 // Nothing is gathered silently. The person is shown every file that would go in
 // and where it came from, and chooses where to save it.
-ipcMain.handle('save-diagnostics', async (event, dir, activity) => {
-  if (typeof dir !== 'string' || !path.isAbsolute(dir)) return { ok: false };
-  const window = BrowserWindow.fromWebContents(event.sender);
-  const userData = app.getPath('userData');
-  let exeDir = null;
-  try {
-    const scan = await scanGame(dir);
-    if (scan.chosen) exeDir = path.dirname(scan.chosen.path);
-  } catch { /* the folder alone is still worth reporting */ }
-
-  const found = diagnostics.sources({ gameDir: dir, exeDir, userData });
-  const list = found.length
-    ? found.map(item => `\u2022 ${item.file}  (${Math.ceil(item.bytes / 1024)} KB)`).join('\n')
-    : 'No log files were found for this game yet.';
-  const consent = await dialog.showMessageBox(window, {
-    type: 'question', title: 'Save diagnostics',
-    message: 'These files will be copied into one text file:',
-    detail: `${list}\n\nIt also records the app version, your GPU and driver, and this session's activity log. Game folder paths appear in it. Read it before attaching it anywhere.`,
-    buttons: ['Cancel', 'Choose where to save'], defaultId: 1, cancelId: 0
-  });
-  if (consent.response !== 1) return { ok: false, cancelled: true };
-
-  let gpu = null;
-  try { gpu = guards.driverNames(await guards.gpuInfo()); } catch { /* advice only */ }
-  const { text, sources } = diagnostics.report({
-    gameDir: dir, exeDir, userData, approvedSources: found,
-    facts: {
-      app: applicationVersion, electron: process.versions.electron, platform: `${process.platform} ${os.release()}`,
-      gpu, game: path.basename(dir), 'game folder': dir, 'executable folder': exeDir,
-      activity: typeof activity === 'string' && activity.length <= 512 * 1024 ? `\n${activity}` : null
-    }
-  });
-
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-  const picked = await dialog.showSaveDialog(window, {
-    title: 'Save diagnostics',
-    defaultPath: path.join(app.getPath('documents'), `NeuralFrame-diagnostics-${stamp}.txt`),
-    filters: [{ name: 'Text', extensions: ['txt'] }]
-  });
-  if (picked.canceled || !picked.filePath) return { ok: false, cancelled: true };
-  try {
-    await fs.promises.writeFile(picked.filePath, text, 'utf8');
-    return { ok: true, file: picked.filePath, count: sources.length };
-  } catch (error) {
-    return { ok: false, message: error.message };
-  }
+require('./src/diagnostics-ipc')({
+  app, ipcMain, BrowserWindow, dialog, uiText, applicationVersion,
+  runtime:typeof process === 'undefined' ? undefined : process,
+  scanGame, guards, readManifest:dir => backends.readManifest(dir),
+  hasPendingRecovery:dir => journal.hasPendingRecovery(dir),
+  probeEnvironment:() => require('./src/core/environment-preflight').probeEnvironment(),
+  lastFailure:dir => reviews().lastFailure(dir),
 });
 
 ipcMain.handle('preset-export', async (event, value) => {
   try {
-    const preset = require('./src/core/preset-contract').parsePreset(JSON.stringify(value));
+    const {parsePreset,encodePreset} = require('./src/core/preset-contract');
+    const preset = parsePreset(JSON.stringify(value));
+    const encoded = encodePreset(preset);
     const safeName = preset.name.replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').slice(0, 60) || 'preset';
     const picked = await dialog.showSaveDialog(BrowserWindow.fromWebContents(event.sender), {
       title:uiText('导出配置预设', 'Export configuration preset'),
@@ -948,7 +917,7 @@ ipcMain.handle('preset-export', async (event, value) => {
     if (picked.canceled || !picked.filePath) return {ok:false, cancelled:true};
     const temp = picked.filePath + '.' + crypto.randomUUID() + '.tmp';
     try {
-      await fs.promises.writeFile(temp, JSON.stringify(preset, null, 2) + '\n', {flag:'wx'});
+      await fs.promises.writeFile(temp, encoded, {flag:'wx'});
       await fs.promises.rename(temp, picked.filePath);
     } finally { await fs.promises.rm(temp, {force:true}); }
     return {ok:true, file:picked.filePath};
@@ -962,8 +931,9 @@ ipcMain.handle('preset-import', async event => {
     });
     if (picked.canceled || !picked.filePaths[0]) return {ok:false, cancelled:true};
     const file = picked.filePaths[0], stat = await fs.promises.stat(file);
-    if (!stat.isFile() || stat.size > 160 * 1024) throw Error('预设文件超过大小限制');
-    const preset = require('./src/core/preset-contract').parsePreset(await fs.promises.readFile(file, 'utf8'));
+    const {parsePreset,MAX_PRESET_BYTES} = require('./src/core/preset-contract');
+    if (!stat.isFile() || stat.size > MAX_PRESET_BYTES) throw Error('预设文件超过大小限制');
+    const preset = parsePreset(await fs.promises.readFile(file, 'utf8'));
     return {ok:true, preset};
   } catch (error) { return {ok:false, message:error.message}; }
 });
@@ -981,8 +951,9 @@ ipcMain.handle('game-menu', async (event, dir, options) => {
     labels: options?.labels, position: options?.position, busy: mutationBusy || options?.busy === true });
 });
 
-ipcMain.handle('restore-status', (_event, dir) => ({
-  canRestore: typeof dir === 'string' && path.isAbsolute(dir) && gameMenu.hasBackup(dir, {reportReadErrors:true})
+ipcMain.handle('restore-status', async (_event, dir) => ({
+  canRestore: typeof dir === 'string' && path.isAbsolute(dir) &&
+    await gameMenu.backupForView(dir, target => inspections().run('restore-status', target, {userDataDir:app.getPath('userData')}))
 }));
 
 ipcMain.handle('settings', () => {
@@ -1089,7 +1060,27 @@ ipcMain.handle('add-game-path', (_event, dir) => addGameDirectory(dir));
 // without paying for the sweep twice.
 let lastRoots = [];
 let lastGames = [];
+const gameByDirectory=new Map();
 const inspectedSteamGames = new Map();
+
+function titleKey(game) {
+  if (!game || game.launcher==='Steam' || game.searchAliases?.length) return null;
+  return hashPath(JSON.stringify([game.launcher,game.storeId,game.name]));
+}
+function hasTitleEvidence(scan,key) {
+  return scan.titleKey===key && Object.hasOwn(scan,'titleLookup');
+}
+function cachedCard(scan,game) {
+  if (scan?.rules!==SCAN_RULES) return null;
+  const key=titleKey(game);
+  if (!key || !scan.exe) return scan.searchAliases ? {...scan,searchAliases:undefined} : scan;
+  if (!hasTitleEvidence(scan,key)) return {...scan,searchAliases:undefined,titlePending:true};
+  // Keep the corroborated lookup string, not a translation that can go stale.
+  // A new offline catalog can add, correct or retire a title without disk I/O
+  // in the game folder, even if the previous catalog had no match.
+  const names=scan.titleLookup && require('./src/core/game-search-aliases').verifiedTitle(scan.titleLookup);
+  return {...scan,searchAliases:names?.length ? names : undefined};
+}
 
 function discoveryOptions(state) {
   return {
@@ -1145,6 +1136,7 @@ ipcMain.handle('library', async () => {
       const tile = cachedTile(record,appid), hero = artCache.usable(record, onDisk).hero;
       const scan = gameCacheEntry(state, 'scans', g.dir);
       const movedFrom = presetMovesByDest.get(pathKey(g.dir));
+      const searchAliases=require('./src/core/game-search-aliases').searchAliases(g);
       return {
       key: keyFor(g.dir),
       launcher: g.launcher,
@@ -1154,14 +1146,16 @@ ipcMain.handle('library', async () => {
       favorite: favorites.has(pathKey(g.dir)),
       ...(movedFrom && { movedFrom }),
       name: g.name,
-      searchAliases: require('./src/core/game-search-aliases').searchAliases(g),
+      searchAliases,
       dir: g.dir,
       poster: posterUrl(g, state),
       tile: witcherArt(appid) ? localTile || tile : tile || localTile,
       hero: witcherArt(appid) ? localHero || hero : hero || localHero,
       // Whatever the last scan found, so cards can render before rescanning.
-      cached: scan?.rules === SCAN_RULES ? scan : null
+      cached: cachedCard(scan,{name:g.name,launcher:g.launcher,storeId,searchAliases})
     }; });
+  gameByDirectory.clear();
+  for (const game of lastGames) gameByDirectory.set(pathKey(game.dir),game);
   return lastGames;
 });
 
@@ -1337,10 +1331,30 @@ function feederHostRuntime(dir, exe, name) {
   return {path:file, rel:path.relative(dir,file), name, version:pe.getFileVersion(file), bitness:64};
 }
 
-async function scanLibraryCard(dir) {
+function cardTitles(game,key,evidence,exe) {
+  if (!key) return {};
+  const titleLookup=evidence.clientTitle ||
+    require('./src/core/game-search-aliases').executableTitle(game,evidence.productName,exe);
+  return {titleKey:key,titleLookup};
+}
+
+async function scanLibraryCard(dir,previous) {
   try {
-    const scan = await inspections().run('scan', dir, { userDataDir: app.getPath('userData') });
+    const game=gameByDirectory.get(pathKey(dir));
+    const key=titleKey(game);
+    if (key && previous?.rules===SCAN_RULES && previous.exe && !hasTitleEvidence(previous,key)) {
+      const evidence=await inspections().run('title',dir,{exe:previous.exe,userDataDir:app.getPath('userData')});
+      const row={...previous,...cardTitles(game,key,evidence,previous.exe)};
+      delete row.searchAliases;
+      return row;
+    }
+    const scan = await inspections().run('scan', dir, { userDataDir: app.getPath('userData'),readProduct:!!key });
     const dlss = scan.primaryDlss || feederHostRuntime(dir, scan.chosen, 'nvngx_dlss.dll');
+    // Reuse the completed scan. Only the chosen executable is a selection,
+    // while the other candidates contribute filenames for local search.
+    const exes = [...new Set((scan.exeCandidates || [])
+      .filter(item => typeof item?.rel === 'string' && item.rel !== scan.chosen?.rel && /\.exe$/i.test(item.rel))
+      .map(item => path.basename(item.rel)))];
     const result = {
       dir,
       ok: Boolean(scan.chosen),
@@ -1349,6 +1363,8 @@ async function scanLibraryCard(dir) {
       bitness: scan.chosen ? scan.chosen.bitness : null,
       dx12: Boolean(scan.chosen && scan.chosen.apiLabel === 'DirectX 12'),
       exe: scan.chosen ? scan.chosen.rel : null,
+      ...(exes.length ? { exes } : {}),
+      ...cardTitles(game,key,scan,scan.chosen?.rel),
       reason: scan.emptyReason || null,
       dlss: dlss ? dlss.version : null,
       hasDlss: Boolean(dlss),
@@ -1370,7 +1386,7 @@ async function scanLibraryCards(dirs, manual = false) {
     throw Error('无效的游戏扫描目录');
   const generation = libraryGeneration;
   const prior = dirs.map(dir => loadState().scans[keyFor(dir)]);
-  const rows = await Promise.all(dirs.map(scanLibraryCard));
+  const rows = await Promise.all(dirs.map((dir,i)=>scanLibraryCard(dir,manual ? undefined : prior[i])));
   if (generation === libraryGeneration) {
     const state = loadState();
     let dirty = false;
@@ -1385,7 +1401,7 @@ async function scanLibraryCards(dirs, manual = false) {
     }
     if (dirty) saveState(state);
   }
-  return rows;
+  return rows.map(row=>row.titleKey ? cachedCard(row,gameByDirectory.get(pathKey(row.dir))) : row);
 }
 ipcMain.handle('scan', async (_event, dir) => (await scanLibraryCards([dir],true))[0]);
 ipcMain.handle('scan-cards', (_event, dirs) => scanLibraryCards(dirs));
@@ -1479,10 +1495,12 @@ ipcMain.handle('unhide', (_event, dir) => {
 });
 
 function resetApplicationSettings() {
+  componentAccess().clear();
   try { fs.unlinkSync(stateFile()); } catch (error) { if (error.code !== 'ENOENT') throw error; }
   // Clear the in-memory object too; otherwise the next setting save resurrects
   // the configuration that was just reset on disk.
   liveState = null;
+  softwareUpdates.onReset();
   invalidateLibraryView();
   overlayBridge?.refreshPreferences();
   return true;
@@ -1576,43 +1594,28 @@ ipcMain.handle('recents', () => {
 function storedAddons(state) {
   return (state.addons || (state.addon ? [state.addon] : [])).filter(file => typeof file === 'string' && file);
 }
-function enabledAddons() {
-  return storedAddons(loadState()).filter(f => fs.existsSync(f) && describe(f, null));
-}
 
 // The one that takes the base's place, if any: same file name means the same
 // file on disk, so it lands on top rather than beside it.
-function replacementAddon() {
-  const p = payload(true);
-  if (!p?.source.addon) return null;
-  const base = path.basename(p.source.addon).toLowerCase();
-  return enabledAddons().find((f) => path.basename(f).toLowerCase() === base) || null;
+function replacementAddon(addon) {
+  if (!addon) return null;
+  const base = path.basename(addon).toLowerCase();
+  return storedAddons(loadState()).find(f => path.basename(f).toLowerCase() === base && describe(f, null)) || null;
 }
 
 // The rest ride along with the base. Two builds sharing a file name cannot both
 // be written, so the first switched on keeps the name.
-function companionAddons() {
-  const p = payload(true);
-  if (!p?.source.addon) return [];
-  const taken = new Set([path.basename(p.source.addon).toLowerCase()]);
+function companionAddons(addon) {
+  if (!addon) return [];
+  const taken = new Set([path.basename(addon).toLowerCase()]);
   const out = [];
-  for (const f of enabledAddons()) {
+  for (const f of storedAddons(loadState())) {
     const name = path.basename(f).toLowerCase();
-    if (taken.has(name)) continue;
+    if (taken.has(name) || !describe(f, null)) continue;
     taken.add(name);
     out.push(f);
   }
   return out;
-}
-
-// apply.js keeps its own copy of this private to the module, and the same
-// thing is needed here for the second add-on placed beside it.
-function enableAddon(exeDir, addonName) {
-  const ini = path.join(exeDir, 'ReShade.ini');
-  if (!fs.existsSync(ini)) return;
-  const text = fs.readFileSync(ini, 'utf8');
-  const updated = require('./src/core/feeder-config').enableAddons(text, [addonName]);
-  if (updated !== text) fs.writeFileSync(ini, updated, 'utf8');
 }
 
 ipcMain.handle('window', (_event, action) => {
@@ -1743,7 +1746,7 @@ ipcMain.handle('addon-pick', async () => {
 ipcMain.handle('addon-save', (_event, entry) => {
   if (!entry || typeof entry.path !== 'string' || !/\.addon(64)?$/i.test(entry.path) || !describe(entry.path, null)) throw Error('That build is no longer there');
   const state = loadState();
-  const list = (state.addonFiles || []).map((e) => (typeof e === 'string' ? { path: e } : e));
+  const list = state.addonFiles || [];
   state.addonFiles = [
     ...list.filter((e) => keyFor(e.path) !== keyFor(entry.path)),
     {
@@ -1758,7 +1761,7 @@ ipcMain.handle('addon-save', (_event, entry) => {
 
 ipcMain.handle('addon-remove', (_event, file) => {
   const state = loadState();
-  const list = (state.addonFiles || []).map((e) => (typeof e === 'string' ? { path: e } : e));
+  const list = state.addonFiles || [];
   state.addonFiles = list.filter((e) => keyFor(e.path) !== keyFor(file));
   // Removing the one that was switched on falls back to the built-in add-on.
   state.addons = storedAddons(state).filter((f) => keyFor(f) !== keyFor(file));
@@ -1957,15 +1960,6 @@ ipcMain.handle('art-fetch', async (_event, dir, name, appid, kind, options = {})
   finally { artworkRequests.delete(requestKey); }
 });
 
-// ---------- installing ----------
-
-// Launch and manual checks share the same release. Downloads begin only on request.
-let updateAnswer = null;
-let updateInFlight = null;
-let updateTransfer = null;
-let appImageDownloadController = null;
-let updateCandidate = null;
-let updateSwitching = false;
 // Nothing wrote the app's own failures down anywhere, so a crash left the
 // person with nothing to report but a description. Keep the last few in
 // userData, bounded, and let the diagnostics file carry them.
@@ -1987,161 +1981,18 @@ if (typeof process !== 'undefined' && typeof process.on === 'function') {
   process.on('unhandledRejection', (reason) => recordCrash('unhandledRejection', reason));
 }
 
-const releaseTag = /^v?(\d+)\.(\d+)\.(\d+)/;
-function newerRelease(current, latest) {
-  const a = releaseTag.exec(current), b = releaseTag.exec(latest);
-  if (!a || !b) return false;
-  for (let i = 1; i <= 3; i++) {
-    if (Number(b[i]) > Number(a[i])) return true;
-    if (Number(b[i]) < Number(a[i])) return false;
-  }
-  return false;
-}
-async function checkRelease() {
-  const current = applicationVersion;
-  const answer = {current, latest:null, newer:false};
-  const currentImage = process.platform === 'linux' && process.env.APPIMAGE ? path.resolve(process.env.APPIMAGE) : null;
-  const windows = process.platform === 'win32' && process.arch === 'x64';
-  const imageChannel = currentImage && require('./src/core/appimage-update');
-  if (windows) answer.platform = process.env.PORTABLE_EXECUTABLE_DIR || process.env.PORTABLE_EXECUTABLE_FILE ? 'windows-portable' : 'windows-setup';
-  updateCandidate = null;
-  if (currentImage) {
-    answer.platform = 'linux-appimage';
-    try {
-      await imageChannel.recoverInterrupted(currentImage);
-      answer.rollbackAvailable = fs.statSync(currentImage + '.previous', {throwIfNoEntry:false})?.isFile() === true;
-    } catch (error) {
-      answer.updateMessage = error.message;
-    }
-  }
-  const repository = releaseDistribution?.channel === 'upstream' ? releaseDistribution.upstreamRepository : releaseDistribution?.releaseRepository;
-  if (!repository || !/^[\w.-]+\/[\w.-]+$/.test(repository)) {
-    return { ...answer, channel: 'independent', status: 'unconfigured',
-      message: '独立分支尚未配置软件发布源；插件可在组件库中单独检查更新。' };
-  }
-  try {
-    const response = await require('electron').net.fetch(`https://api.github.com/repos/${repository}/releases/latest`, {
-      headers: { 'User-Agent': `NeuralFrame/${current}`, Accept: 'application/vnd.github+json' },
-      signal: AbortSignal.timeout(8000)
-    });
-    if (!response.ok) throw Error(String(response.status));
-    const release = await response.json();
-    const latest = String(release.tag_name || '').replace(/^v/, '');
-    answer.latest = latest;
-    answer.newer = newerRelease(current, latest);
-    if ((windows || currentImage) && answer.newer && !answer.updateMessage) {
-      try {
-        const channel = windows ? require('./src/core/windows-update') : imageChannel;
-        const candidate = await channel.resolve(release, {repository, arch:process.arch, platform:answer.platform,
-          fetchImpl:(url, options) => require('electron').net.fetch(url, options)});
-        answer.staged = await channel.isStaged(candidate, currentImage || windowsUpdateDirectory());
-        updateCandidate = candidate;
-        Object.assign(answer, {canInstall:true, assetName:candidate.name, size:candidate.size});
-      } catch (error) {
-        answer.canInstall = false;
-        answer.updateMessage = error.message;
-      }
-    }
-    if (typeof release.body === 'string' && release.body.trim()) answer.notes = release.body.trim();
-    if (typeof release.name === 'string' && release.name.trim()) answer.title = release.name.trim();
-    if (typeof release.published_at === 'string' && release.published_at.trim()) answer.publishedAt = release.published_at.trim();
-    return answer;
-  } catch {
-    // Offline, rate-limited or blocked: say nothing rather than worry anyone.
-    return answer;
-  }
-}
-ipcMain.handle('update-check', (_event, refresh) => {
-  if (updateInFlight) return updateInFlight;
-  if (updateSwitching || updateTransfer) return updateAnswer || {current:applicationVersion, latest:null, newer:false};
-  if (!refresh && updateAnswer) return updateAnswer;
-  updateInFlight = checkRelease().then(answer => (updateAnswer = answer))
-    .finally(() => { updateInFlight = null; });
-  return updateInFlight;
-});
-function currentAppImage(){
-  if(process.platform!=='linux'||!process.env.APPIMAGE)throw Error('仅 Linux AppImage 支持应用内更新');
-  return path.resolve(process.env.APPIMAGE);
-}
-function windowsUpdateDirectory() {
-  return path.join(app.getPath('downloads'), 'NeuralFrame');
-}
-ipcMain.handle('update-download', async (event) => {
-  if (updateTransfer) return updateTransfer;
-  if (updateInFlight || updateSwitching) return {...updateAnswer, ok:false, message:'软件更新操作正在进行'};
-  if (!updateAnswer?.canInstall || !updateCandidate)
-    return {...updateAnswer, ok:false, message:updateAnswer?.updateMessage || '没有可下载的软件更新'};
-  const windows = updateAnswer.platform.startsWith('windows-');
-  const channel = windows ? require('./src/core/windows-update') : require('./src/core/appimage-update');
-  const location = windows ? windowsUpdateDirectory() : currentAppImage();
-  if (!windows) appImageDownloadController = new AbortController();
-  updateTransfer = channel.download(updateCandidate, location, {
-    signal:appImageDownloadController?.signal,
-    ...(windows && {cacheRoot:path.join(app.getPath('userData'), 'software-updates')}),
-    fetchImpl:(url, options) => require('electron').net.fetch(url, options),
-    onProgress:progress => { if (!event.sender.isDestroyed()) event.sender.send('update-progress', progress); },
-  }).then(() => {
-    updateAnswer = {...updateAnswer, staged:true};
-    return {...updateAnswer, ok:true};
-  }).catch(error => ({...updateAnswer, ok:false, message:error.message}))
-    .finally(() => { updateTransfer = null; appImageDownloadController = null; });
-  return updateTransfer;
-});
-ipcMain.handle('update-cancel-download', () => {
-  appImageDownloadController?.abort(Error('已取消下载。'));
+const softwareUpdates = require('./src/software-update-ipc')({
+  ipcMain, app, shell, net:require('electron').net, getWindow:() => win,
+  applicationVersion, releaseDistribution, loadState, saveState,
+  exclusiveMutation, recordCrash, uiText, runtime:typeof process === 'undefined' ? undefined : process,
+  restart(current) {
+    app.relaunch({execPath:current, args:[]});
+    quitRequested = true;
+    setTimeout(() => app.quit(), 250);
+  },
 });
 
-async function openWindowsUpdate() {
-  if (updateSwitching || updateTransfer || updateInFlight) return {ok:false, message:'软件更新操作正在进行'};
-  updateSwitching = true;
-  try {
-    const channel = require('./src/core/windows-update');
-    const directory = windowsUpdateDirectory();
-    if (!updateAnswer?.staged || !updateCandidate || !await channel.isStaged(updateCandidate, directory)) {
-      updateAnswer = {...updateAnswer, staged:false};
-      throw Error('更新文件缺失或校验失败，请重新下载');
-    }
-    const file = path.join(directory, updateCandidate.name);
-    if (updateAnswer.platform === 'windows-portable') shell.showItemInFolder(file);
-    else {
-      const error = await shell.openPath(file);
-      if (error) throw Error(error);
-    }
-    return {ok:true};
-  } catch (error) {
-    return {ok:false, message:error.message};
-  } finally { updateSwitching = false; }
-}
-async function switchAppImage(rollback) {
-  if (updateSwitching || updateTransfer || updateInFlight) return {ok:false, message:'软件更新操作正在进行'};
-  updateSwitching = true;
-  let current, warning;
-  try {
-    current = currentAppImage();
-    const channel = require('./src/core/appimage-update');
-    if (rollback) {
-      await channel.rollback(current);
-    } else {
-      if (!updateAnswer?.staged || !updateCandidate) throw Error('请先下载并校验 AppImage 更新');
-      await channel.apply(updateCandidate, current, channel.stagedPath(updateCandidate, current));
-    }
-  } catch (error) {
-    if (!error.appImageSwitched) {
-      updateSwitching = false;
-      if (error.code === 'INVALID_STAGED') updateAnswer = {...updateAnswer, staged:false};
-      return {ok:false, message:error.message};
-    }
-    recordCrash('AppImage backup finalization', error);
-    warning = uiText('正在重启，备份收尾将在下次启动时重试。', 'Restarting. Backup finalization will be retried on launch.');
-  }
-  // Keep the switch reserved during the interval before the old process exits.
-  app.relaunch({execPath:current, args:[]});
-  quitRequested = true;
-  setTimeout(() => app.quit(), 250);
-  return {ok:true, message:warning};
-}
-ipcMain.handle('update-apply', () => updateAnswer?.platform?.startsWith('windows-') ? openWindowsUpdate() : exclusiveMutation(() => switchAppImage(false)));
-ipcMain.handle('update-rollback', () => exclusiveMutation(() => switchAppImage(true)));
+// ---------- installing ----------
 ipcMain.handle('details', async (_event, dir, priority) => {
   let inspection;
   try {
@@ -2191,6 +2042,7 @@ ipcMain.handle('details', async (_event, dir, priority) => {
   const chosen = exes.find(exe => exe.path === scan.chosen?.path);
   return {
     ok: Boolean(scan.chosen),
+    targetPreflightId: gamePreflight.bindTargets(dir, exes),
     reason: scan.chosen ? null : (scan.emptyReason || null),
     exe: scan.chosen ? scan.chosen.rel : null,
     exePath: scan.chosen ? scan.chosen.path : null,
@@ -2207,7 +2059,8 @@ ipcMain.handle('details', async (_event, dir, priority) => {
     installedExe: scan.install && scan.install.exe,
     installedReShadeProxy: scan.install?.reshadeProxy,
     previousReShadeRoute: scan.install && scan.install.previousReShadeRoute,
-    optiscaler: scan.install && scan.install.optiscaler,
+    optiscaler: scan.install?.optiscaler && { ...scan.install.optiscaler,
+      presets:await require('./src/core/optiscaler-presets').inspect(dir,scan.install) },
     preferredOptiVersion: readGamePreference(state.optiscalerVersion,dir) || optiscaler.RELEASE.version,
     recommendedRoute: chosen?.recommendedRoute || null,
     linux: process.platform === 'linux',
@@ -2275,11 +2128,11 @@ async function exclusiveMutation(work, selectionDir) {
     if (libraryReads.size) await Promise.allSettled([...libraryReads.values()]);
     return await work();
   }
-  catch (err) { return { ok: false, code: err.code, message: err.message, dependencies: err.dependencies, downloads: err.downloads }; }
+  catch (err) { return { ok: false, code: err.code, message: err.message, dependencies: err.dependencies, downloads: err.downloads, ...deploymentDetails(err) }; }
   finally { mutationBusy = false; mutationFinished = undefined; selectionWriteDir = undefined; gameInspection?.invalidate(); release(); }
 }
 
-ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi, reviewToken) => exclusiveMutation(() => managedReview(event, dir, { kind: 'install', exePath, requestedRoute, requestedApi }, async () => {
+ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi, reviewToken, optiSettings) => exclusiveMutation(() => managedReview(event, dir, { kind: 'install', exePath, requestedRoute, requestedApi, optiSettings }, async () => {
   const scan = await scanDeployment(dir, exePath);
   const detected = exePath
     ? scan.exeCandidates.find(e => typeof exePath === 'string' && path.isAbsolute(exePath) && path.relative(e.path, exePath) === '')
@@ -2316,8 +2169,10 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi, re
   }
   if (!availableRoutes.length) return { ok: false, code: 'unsupportedRendererHint', message: 'This rendering API is not supported. Select the game’s DirectX 11 mode where available.' };
   const route = routeSpecified ? requestedRoute : installRoutes.recommendedRoute(scan, target);
+  if (previewFs.active()) previewFs.active().installTarget = {route, exe:target.path, bitness:target.bitness};
   if (['native','feeder','renodx','optiscaler'].includes(route)) {
     const hardware = await combinedManager.detectHardwareEnvironment();
+    if (previewFs.active()) previewFs.active().installTarget.gpu = hardware.gpu;
     if (hardware.gpu.nvidiaPresent === false) return {ok:false,code:'errNeuralGpuUnsupported',message:uiText(
       '此安装方式需要 NVIDIA 显卡运行 DLSS 神经渲染。已检测到的显示适配器均非 NVIDIA。',
       'This route uses NVIDIA DLSS neural rendering. All detected display adapters are from other vendors.'
@@ -2328,16 +2183,18 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi, re
   // launched with Steam Play by using their existing Proton prefix; native
   // Linux games do not load the Windows DLSS/ReShade payload.
   const proton = installPlatformContext(dir, api, route);
+  const optiRelease = route === 'optiscaler' ? optiscaler.releaseFor(readGamePreference(loadState().optiscalerVersion,dir),app.getPath('userData')) : null;
+  if (optiSettings!==undefined && !require('./src/shared/optiscaler-controls').valid(optiSettings,optiRelease?.version))
+    return {ok:false,code:'errOptiSettings',message:uiText('OptiScaler 构建或参数已变化，请刷新后重新预览。','Refresh and preview the current OptiScaler build and settings.')};
 
   const send = (e) => { if (!previewFs.active()) event.sender.send('job', { ...e, dir }); };
   await guards.assertGameClosed(dir, target.path);
   if (route === 'encore' || installRoutes.componentRoutes.includes(route)) {
-    const accepted = await encoreConsent(dir,target.path);
-    if (!accepted) return {ok:false,cancelled:true};
+    const consent = await reviewInstallation(dir,target,route);
+    if (consent.cancelled) return {ok:false,cancelled:true};
     return combinedManager.applyCombinedConfiguration(dir, {route,exePath:target.path,apiOverride:selection,
-      antiCheatAcknowledged:true,payloadDir:resolvePayloadRoot(),userDataDir:app.getPath('userData'),requirePayload:requireRuntime},send);
+      antiCheatAcknowledged:consent.antiCheatAcknowledged,payloadDir:resolvePayloadRoot(),userDataDir:app.getPath('userData'),requirePayload:requireRuntime},send);
   }
-  const optiRelease = route === 'optiscaler' ? optiscaler.releaseFor(readGamePreference(loadState().optiscalerVersion,dir)) : null;
   if (!optiRelease?.optionalModel) await requireRuntime({kind:'install',route,target,scan});
   const p = payload() || (optiRelease?.optionalModel ? {source:{payload:[]}} : null);
   if (!p) return {ok:false,...payloadMissing()};
@@ -2347,13 +2204,12 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi, re
   const changed = old && (old.route !== route || !sameTarget);
   const reuseMonitorLayer = old?.route === 'hud' && sameTarget;
   if (changed && !reuseMonitorLayer && (old.game.api === 'vulkan' || api === 'vulkan')) return { ok: false, code: 'errBackendVulkanSwitch' };
-  let antiCheatAcknowledged = false;
-  if (compatibility.hasAntiCheat(dir, target.path)) {
-    const answer = previewFs.active() ? { response: 1 } : await dialog.showMessageBox(win, antiCheatWarning.dialogOptions(desktopLanguage(), dir, target.path));
-    if (answer.response !== 1) return { ok: false, cancelled: true };
-    antiCheatAcknowledged = true;
-    send({ code: 'antiCheatRiskAccepted', params: {} });
-  }
+  const settingsOnly = route === 'optiscaler' && optiSettings && sameTarget && old.route===route &&
+    old.optiscaler?.version===optiRelease.version && old.game.apiLabel===target.apiLabel;
+  const consent = await reviewInstallation(dir,target,route,settingsOnly ? undefined : optiRelease?.version);
+  if (consent.cancelled) return {ok:false,cancelled:true};
+  const {antiCheatAcknowledged} = consent;
+  if (antiCheatAcknowledged) send({code:'antiCheatRiskAccepted',params:{}});
   // The ReShade and Feeder routes both drive the RenoDX neural consumer, which
   // upstream has measured faulting inside NVIDIA's runtime on a known driver
   // range. Say so before the work starts; it never stops the install.
@@ -2369,27 +2225,15 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi, re
   let optiRoot = null;
   let optiVersion = null;
   if (route === 'optiscaler') {
+    if (settingsOnly) {
+      if (previewFs.active()) previewFs.active().settingsOnly = true;
+      return backends.install({gameDir:dir,exePath:target.path,api,route,antiCheatAcknowledged,optiSettings,optiSettingsOnly:true,
+        payloadDir:resolvePayloadRoot(),requirePayload:requireRuntime});
+    }
     optiscaler.checkConflicts(dir, target.path, old, api, optiRelease);
     if (api === 'vulkan' && await vulkanLayer.existing(vulkanLayer.defaultRunner)) return { ok: false, code: 'errOptiVulkanLayer' };
-    const gpu = await guards.gpuInfo();
-    // Neither the card nor the driver is refused outright any more. Upstream
-    // 0.2.0 says plainly that architectures older than Blackwell work with a
-    // modded nvngx_dlssnr.dll, which the person supplies themselves - so this
-    // is their decision to make, with both facts in front of them.
-    const oldCard = gpu ? !guards.gpuModelSupported(gpu) : false;
-    const oldDriver = gpu ? !guards.driverSupported(gpu) : false;
-    const confirmation = previewFs.active() ? { response: 0 } : await dialog.showMessageBox(win, {
-      type: 'warning', title: 'OptiScaler DLSS-NR',
-      message: featureText('optiConfirm'),
-      detail: [gpu ? gpu.map(g => `${g.name} — ${g.driver}`).join('\n') : featureText('errOptiHardware'),
-        oldCard ? featureText('optiCardOld') : null,
-        oldDriver ? featureText('optiDriverOld') : null,
-        featureText('optiHint'), featureText('optiBridgeHint'), featureText('backendHint')].filter(Boolean).join('\n\n'),
-      buttons: [featureText('installOpti'), featureText('cancel')], defaultId: 1, cancelId: 1
-    });
-    if (confirmation.response !== 0) return { ok: false, cancelled: true };
-    const missing = missingVCRuntime(64, path.dirname(target.path), process.env.SystemRoot, ['msvcp140_atomic_wait.dll']);
-    if (missing.length) return { ok: false, code: 'runtimeRequiredHint', message: missing.join(', ') };
+    const blocker = runtimeBlocker(64,path.dirname(target.path),'OptiScaler',['msvcp140_atomic_wait.dll']);
+    if (blocker) return blocker;
     send({ code: 'optiDownloading', params: {} });
     // A game may name an older pinned build. #238: No Man's Sky runs on
     // 0.1.1.5 and crashes on 0.2.0-patch1, and until now the only way back was
@@ -2410,18 +2254,8 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi, re
     const checks = [[target.bitness, path.dirname(target.path)]];
     if (target.bitness === 32) checks.push([64, path.join(path.dirname(target.path), 'host64')]);
     for (const [bits, folder] of checks) {
-      const missing = missingVCRuntime(bits, folder);
-      if (missing.length) {
-        if (previewFs.active()) return { ok: false, code: 'runtimeRequiredHint', message: missing.join(', ') };
-        const response = await dialog.showMessageBox(win, {
-          type: 'warning', title: 'Microsoft Visual C++ Runtime',
-          message: featureText('runtimeRequiredHint'),
-          detail: `${bits === 32 ? 'x86' : 'x64'}\n${missing.join(', ')}\n${folder}`,
-          buttons: [featureText('runtimeDownload'), featureText('cancel')], cancelId: 1, defaultId: 0
-        });
-        if (response.response === 0) await shell.openExternal(`https://aka.ms/vc14/vc_redist.${bits === 32 ? 'x86' : 'x64'}.exe`);
-        return { ok: false, code: 'runtimeRequiredHint' };
-      }
+      const blocker = runtimeBlocker(bits,folder,'Feeder');
+      if (blocker) return blocker;
     }
     // DirectDraw goes through dgVoodoo exactly as DX8 and DX9 do - apply.js
     // refuses a ddraw install without it - and it was never downloaded for one,
@@ -2451,7 +2285,7 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi, re
 
   // Only user-selected companion builds are installed. Leave unrelated
   // add-ons alone; all managed copies now participate in the transaction.
-  const companions = route === 'native' && target.bitness === 64 ? companionAddons() : [];
+  const companions = route === 'native' && target.bitness === 64 ? companionAddons(p.source.addon) : [];
 
   // The in-game overlay rides along with the install when it is switched on and
   // the executable is one it supports. Prepared before anything is written, so
@@ -2503,6 +2337,8 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi, re
       userDataDir: app.getPath('userData'),
       optiRoot,
       optiVersion,
+      optiSettings,
+      requirePayload:requireRuntime,
       companions,
       reshadeSetup: p.reshadeSetup,
       setupRunner: proton ? createSetupRunner(proton) : undefined,
@@ -2538,7 +2374,7 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi, re
     }
     return { ok: true, replaced: manifest.replaced.length, added: manifest.added.length };
   } catch (err) {
-    return { ok: false, code: err.code, message: err.message };
+    return { ok: false, code: err.code, message: err.message, dependencies:err.dependencies, downloads:err.downloads, ...deploymentDetails(err) };
   }
 }, reviewToken)));
 
@@ -2581,8 +2417,15 @@ async function restoreGameFiles(event, dir) {
     return { ok: false, code: err.code, message: err.message };
   }
 }
-ipcMain.handle('restore', (event, dir, reviewToken) => exclusiveMutation(() =>
-  reviews().run(dir, {kind:'restore'}, () => restoreGameFiles(event, dir), reviewToken), dir));
+ipcMain.handle('restore', async (event, dir, reviewToken) => {
+  const result = await exclusiveMutation(() =>
+    reviews().run(dir, {kind:'restore'}, () => restoreGameFiles(event, dir), reviewToken), dir);
+  if (!result.ok && (['errBackendRecovery','errRecoveryProcess','errBackupInvalid','errPreviewChanged','errPreviewExpired'].includes(result.code) ||
+      (result.code !== 'errJobBusy' && typeof dir === 'string' && path.isAbsolute(dir) && journal.hasPendingRecovery(dir)))) {
+    result.recoveryBlocked = true;
+  }
+  return result;
+});
 
 // ---------- Enhanced Modules (DLSS 5 Neural Rendering + RTX 40 MFG + Diagnostics) ----------
 const neuralModels = require('./src/core/neural-models');
@@ -2592,8 +2435,8 @@ function resolvePayloadRoot() {
   return onDemandPayload() ? runtimes().payloadDir : require('./src/core/payload-root').resolvePayloadDir(undefined, process.resourcesPath, __dirname);
 }
 
-require('./src/hardware-ipc')({
-  ipcMain, screen, window: () => win, inspections,
+const gamePreflight = require('./src/hardware-ipc')({
+  ipcMain, screen, shell, window: () => win, inspections,
   payloadRoot: resolvePayloadRoot, userData: () => app.getPath('userData')
 });
 
@@ -2623,20 +2466,37 @@ ipcMain.handle('enhanced-import-model', (_event, filePath, meta) => exclusiveMut
 }));
 
 ipcMain.handle('enhanced-status', async (_event, dir, profileOverride, priority) => {
-  if (typeof dir !== 'string' || !path.isAbsolute(dir) || !fs.existsSync(dir)) {
+  if (typeof dir !== 'string' || !path.isAbsolute(dir)) {
     return { ok: false, message: '无效的游戏目录' };
   }
   try {
-    return (await inspectForUi(dir, profileOverride, priority)).status;
+    return gamePreflight.attach(dir, (await inspectForUi(dir, profileOverride, priority)).status);
   } catch (err) {
     if (err.code === 'SELECTION_SUPERSEDED') return { ok: false, cancelled: true };
     return { ok: false, message: err.message };
   }
 });
 
-async function encoreConsent(dir, exePath) {
-  if (!compatibility.hasAntiCheat(dir,exePath) || previewFs.active()) return true;
-  return (await dialog.showMessageBox(win,antiCheatWarning.dialogOptions(desktopLanguage(),dir,exePath))).response === 1;
+function confirmInstall(dir,facts) {
+  return installConsent.confirm(dir,facts,{
+    language:desktopLanguage(),text:featureText,show:options=>dialog.showMessageBox(win,options),
+  });
+}
+function reviewInstallation(dir,target,route,optiVersion) {
+  return installConsent.review({dir,target,route,optiVersion},{guards,compatibility,text:featureText,confirm:confirmInstall});
+}
+
+// Previews use the per-architecture prerequisite list. A runtime removed
+// after confirmation must still block the write, without another download prompt.
+function runtimeBlocker(bits,folder,feature,extra) {
+  if (previewFs.active()) return;
+  const files = missingVCRuntime(bits,folder,process.env.SystemRoot,extra);
+  if (!files.length) return;
+  const arch = bits===32 ? 'x86' : 'x64';
+  const reason = featureText('runtimeRequiredHint')+' ('+arch+')';
+  return {ok:false,code:'errPrerequisite',outcome:'notStarted',message:reason,checks:[
+    {id:'vc-'+feature.toLowerCase()+'-'+arch+'-missing',feature,level:'block',action:'vcRuntime',files,reason}
+  ]};
 }
 ipcMain.handle('enhanced-apply', (event, dir, config, reviewToken) => exclusiveMutation(() => managedReview(event, dir, { kind: 'enhanced', config }, async (resolvedConfig) => {
   if (typeof dir !== 'string' || !path.isAbsolute(dir)) return { ok: false, message: '无效的游戏目录' };
@@ -2659,10 +2519,10 @@ ipcMain.handle('component-inventory', async (_event, dir) => {
   try { return await inspectInventory(dir); }
   catch (error) { return { ok: false, message: error.message, code: error.code }; }
 });
-async function readLibraryComponents(dir) {
+async function readLibraryComponents(dir, view) {
   try {
-    const result = await components().list(dir);
-    result.updates = updates().status();
+    const result = await components().list(dir, {includeCache: !view});
+    result.updates = updates().status(result.packages, {enginesOnly: view === 'engines'});
     result.runtimePacks = runtimes().list(result.packages);
     if (dir) {
       result.inventory = await inspectInventory(dir);
@@ -2673,15 +2533,19 @@ async function readLibraryComponents(dir) {
     return { ok: false, code: error.code, message: error.message };
   }
 }
-ipcMain.handle('library-components', async (_event, dir) => {
+ipcMain.handle('library-components', async (_event, dir, view) => {
+  if ((dir != null && typeof dir !== 'string') ||
+      (view !== undefined && (dir || !['catalog', 'engines'].includes(view)))) {
+    return {ok:false, code:'errComponentLibrary', message:'组件读取方式无效'};
+  }
   // A seeded global catalog and update index are atomically published snapshots.
   // They remain readable during a long download or game install.
   if (dir || !components().initialized) {
     while (mutationFinished) await mutationFinished;
   }
-  const key = dir || '';
+  const key = JSON.stringify([dir || '', view]);
   if (!libraryReads.has(key)) {
-    libraryReads.set(key, readLibraryComponents(dir).finally(() => libraryReads.delete(key)));
+    libraryReads.set(key, readLibraryComponents(dir, view).finally(() => libraryReads.delete(key)));
   }
   return libraryReads.get(key);
 });
@@ -2690,10 +2554,17 @@ ipcMain.handle('library-selection', async (_event, dir, includePresetRollback) =
     if (typeof dir !== 'string' || !path.isAbsolute(dir)) throw Error('无效的游戏目录');
     const target = pathKey(dir);
     while (selectionWriteDir === target) await mutationFinished;
-    const revision = includePresetRollback === true && backends.readManifest(dir)?.componentHistory?.at(-1);
-    const presetRollback = revision?.preset?.name && revision.files?.length
-      ? {id:revision.id, name:revision.preset.name, files:revision.files.length} : undefined;
-    return {ok:true, selected:components().profile(dir).selected, ...(presetRollback && {presetRollback})};
+    const key = JSON.stringify(['selection',target,includePresetRollback===true]);
+    if (!libraryReads.has(key)) {
+      const read = components().profileForView(dir).then(({selected})=>{
+        const revision = includePresetRollback === true && backends.readManifest(dir)?.componentHistory?.at(-1);
+        const presetRollback = revision?.preset?.name && revision.files?.length
+          ? {id:revision.id, name:revision.preset.name, files:revision.files.length} : undefined;
+        return {ok:true,selected,...(presetRollback && {presetRollback})};
+      });
+      libraryReads.set(key,read.finally(()=>libraryReads.delete(key)));
+    }
+    return await libraryReads.get(key);
   } catch (error) { return {ok:false, message:error.message, code:error.code}; }
 });
 ipcMain.handle('library-select', (_event, dir, selection) => exclusiveMutation(() => {
@@ -2704,6 +2575,11 @@ ipcMain.handle('library-check-runtime', (_event, id) => exclusiveMutation(async 
   await runtimes().require([id]);
   return { ok: true };
 }));
+ipcMain.handle('library-github-token', (event,value) => {
+  if (!win || event.sender!==win.webContents || event.senderFrame!==win.webContents.mainFrame)
+    return {ok:false,code:'storage'};
+  return updates().configureAccess(value);
+});
 ipcMain.handle('library-check', async (_event, manual) => {
   // Update metadata is published atomically. Checking it doesn't change games or the package catalog.
   try { return await updates().check({published:manual === true}); }
@@ -2802,6 +2678,12 @@ ipcMain.handle('library-apply', (_event, dir, token, draft, mode, presetName) =>
     return result;
   });
   const result = await reviews().run(dir, request, work, token);
+  if (result.ok && !result.preview && draft !== undefined) {
+    try { await library.markUsed(installSelection); }
+    catch {
+      result.recordWarning = [result.recordWarning, uiText('未能保存组件使用时间。','Could not record component usage time.')].filter(Boolean).join('\n');
+    }
+  }
   recordComponentChange(dir, result, 'component-update');
   return result;
 }, token && draft !== undefined ? dir : undefined));
@@ -2964,7 +2846,18 @@ let runtimeDetector;
 ipcMain.handle('component-runtime', async (_event, dir) => {
   try {
     runtimeDetector ||= new (require('./src/core/runtime-status').RuntimeStatus)();
-    return await runtimeDetector.inspect(dir);
+    const result = await runtimeDetector.inspect(dir);
+    if (result.processState !== 'running') return result;
+    // Share the same receipt with the lightweight graphics read. Do not
+    // rescan the entire inventory or return the stored deployment request.
+    try {
+      const lastApplied = reviews().lastApplication(dir);
+      return lastApplied ? {...result, lastApplied} : result;
+    } catch (cause) {
+      // Keep the raw process values, but never advertise verified output
+      // when we could not establish the last configuration boundary.
+      return {...result,lastApplied:{at:''},warnings:[...(result.warnings || []),cause.message]};
+    }
   } catch (error) { return { ok: false, message: error.message }; }
 });
 ipcMain.handle('component-lock', (_event, dir, enabled) => exclusiveMutation(async () => {

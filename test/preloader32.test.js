@@ -74,6 +74,7 @@ test('third-party winmm is left intact and is never claimed by the installer', a
   const original=fs.readFileSync(target);
   const preview=(await f.review.run(f.game,{kind:'install'},f.work)).preview;
   assert.ok(!preview.rows.some(r=>r.rel==='winmm.dll'&&r.action!=='keep'));
+  assert.ok(preview.notices.some(note=>note.includes('winmm.dll') && note.includes('预加载器')));
   await f.review.run(f.game,{kind:'install'},f.work,preview.token);
   const mf=JSON.parse(fs.readFileSync(path.join(f.game,'_DLSS5_Backup/manifest.json')));
   assert.ok(!mf.added.some(r=>r.toLowerCase()==='winmm.dll'));
@@ -246,6 +247,34 @@ test('switching away from the 32-bit route cleans its registry and keeps per-rou
   assert.match(fs.readFileSync(path.join(f.game,'dgVoodoo.conf'),'utf8'),/Keep=18/);
   assert.ok(reg.values.size>0);
   await core.restore(f.game,null,null,{registryRunner:reg.runner});
+});
+
+test('an interrupted switch retries only the previous private registry cleanup, including after a failed retry', async t => {
+  const f=fixture(t), reg=registryFixture(), manager=require('../src/core/backend-manager');
+  installScript(f.game);
+  await manager.install({...f.config,registryRunner:reg.runner});
+  const keys=[...reg.values.keys()];
+  assert.ok(keys.length);
+  const exe64=writePe(path.join(f.game,'Game64.exe'),{bitness:64,text:'D3D11CreateDevice'});
+  const failing=async(file,args)=>args[0]==='delete' ? {code:1,stdout:''} : reg.runner(file,args);
+  await assert.rejects(manager.install({...f.config,exePath:exe64,bitness:64,api:'dxgi',registryRunner:failing}),
+    {code:'errBackendRecovery'});
+  const pending=journal.pendingPath(f.game);
+  const state=JSON.parse(fs.readFileSync(pending));
+  assert.deepEqual(state.cleanup,['legacy-registry']);
+  const restore=runner=>manager.restore(f.game,undefined,undefined,{registryRunner:runner});
+  await assert.rejects(restore(failing),{code:'errLegacyRegistry'});
+  assert.ok(fs.existsSync(pending));
+  const plan=await require('../src/core/preview-fs').simulate(()=>restore(reg.runner));
+  assert.ok(plan.state.externalSteps.some(step=>step.args[0]==='delete'));
+  assert.deepEqual([...reg.values.keys()],keys);
+  assert.ok(fs.existsSync(pending));
+  await restore(reg.runner);
+  assert.equal(reg.values.size,0);
+  assert.equal(fs.existsSync(pending),false);
+  await manager.install({...f.config,registryRunner:reg.runner});
+  assert.deepEqual([...reg.values.keys()],keys);
+  await restore(reg.runner);
 });
 
 test('preloader comes from the selected component source and wrong bitness blocks without game writes', async t=>{

@@ -1,5 +1,6 @@
 'use strict';
 const fs=require('node:fs'),path=require('node:path'),{EventEmitter}=require('node:events');
+const atomicJsonSync = require('./core/atomic-json-sync');
 const events=new EventEmitter();
 const defaults=()=>({enabled:true,theme:'blue',hotkey:{key:119,mods:0},custom:null});
 function validKey(key){return Number.isInteger(key)&&key!==118&&((key>=48&&key<=90)||(key>=112&&key<=135)||[32,33,34,35,37,38,39,40,45,46].includes(key));}
@@ -19,10 +20,7 @@ function validate(v){
   return {enabled:v.enabled,theme:normalizedTheme,hotkey:{key:v.hotkey.key,mods:v.hotkey.mods},custom};
 }
 function write(file, value) {
-  const temp = file + '.tmp';
-  fs.mkdirSync(path.dirname(file), {recursive:true});
-  fs.writeFileSync(temp, JSON.stringify(value), {mode:0o600});
-  fs.renameSync(temp, file);
+  atomicJsonSync(fs, file, value, {mode:0o600});
 }
 function read(dir, {migrateHotkey = false} = {}) {
   const file = path.join(dir, 'overlay-preferences.json');

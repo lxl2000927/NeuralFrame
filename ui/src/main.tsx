@@ -2,11 +2,14 @@ import "./styles.css";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import "./liquid-glass/controls.css";
+import "./motion.css";
 import { t } from "./i18n";
 import { installGlassSpecular } from "./glassGlow";
 import { installDisclosureMotion } from "./disclosureMotion";
+import { installTooltips } from "./tooltip";
 import { setWindowVisible } from "./windowVisibility";
 installGlassSpecular();
+installTooltips();
 installDisclosureMotion();
 if (window.lab) {
   window.lab.onWindowVisibility?.(setWindowVisible);

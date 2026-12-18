@@ -12,6 +12,36 @@ function fixture(t){
 function touch(file){fs.mkdirSync(path.dirname(file),{recursive:true});fs.writeFileSync(file,'fixture');}
 function rail(dir){touch(path.join(dir,'StarRail.exe'));touch(path.join(dir,'UnityPlayer.dll'));fs.mkdirSync(path.join(dir,'StarRail_Data'),{recursive:true});}
 function wuwa(dir){touch(path.join(dir,'Wuthering Waves Game','Client','Binaries','Win64','Client-Win64-Shipping.exe'));}
+test('standalone clients require x64 binaries and matching layout, including moved installations and launcher records',t=>{
+  const root=fixture(t),libraryDir=path.join(root,'Games');
+  const a=path.join(libraryDir,'Renamed client'),b=path.join(libraryDir,'SilverPalace');
+  const exe=path.join(a,'AzurPromilia.exe'),silver=path.join(b,'Binaries','Win64','SilverPalaceClient-Win64-Shipping.exe');
+  writePe(exe);touch(silver);
+  assert.deepEqual(standalone.fromRoots([libraryDir]),[]);
+  fs.mkdirSync(path.join(a,'AzurPromilia_Data'));
+  writePe(silver,{bitness:32});
+  assert.equal(standalone.fromRoots([libraryDir]).length,1);
+  writePe(silver);
+  const rows=standalone.fromRoots([libraryDir,b]);
+  assert.equal(rows.length,2);
+  assert.deepEqual(rows.find(row=>row.dir===a).searchAliases,['蓝色星原：旅谣','Azur Promilia']);
+  assert.deepEqual(rows.find(row=>row.dir===b).searchAliases,['白银之城','Silver Palace']);
+  assert.equal(standalone.recognize(libraryDir),null);
+  const records=[{name:'{id}',title:'蓝色星原：旅谣',location:a},{name:'SilverPalaceLauncherGlobal',location:b}];
+  assert.equal(library.standalone({platform:'win32',roots:[],registrations:records}).length,2);
+  const separate=path.join(root,'other');
+  fs.mkdirSync(path.join(separate,'Engine'),{recursive:true});
+  writePe(path.join(separate,'SilverPalace','Binaries','Win64',path.basename(silver)));
+  assert.equal(standalone.recognize(separate).dir,separate);
+  assert.equal(standalone.recognize(path.dirname(silver)),null);
+});
+test('a symlinked data directory and an unverified registration do not identify a client',t=>{
+  const root=fixture(t),dir=path.join(root,'Azur Promilia'),other=path.join(root,'unrelated');
+  writePe(path.join(dir,'AzurPromilia.exe'));fs.mkdirSync(other);
+  fs.symlinkSync(other,path.join(dir,'AzurPromilia_Data'),process.platform==='win32'?'junction':'dir');
+  const registrations=[{name:'{id}',title:'Azur Promilia',location:dir}];
+  assert.deepEqual(library.standalone({platform:'win32',roots:[],registrations}),[]);
+});
 test('finds Wuthering Waves and Starward Star Rail inside Program Files',t=>{
  const root=fixture(t),programs=path.join(root,'Program Files');
  const a=path.join(programs,'Wuthering Waves'),b=path.join(programs,'Starward','Game','hkrpg_bilibili');

@@ -1,0 +1,12 @@
+export type OptiField = "RunBeforeSR" | "WorkingScale" | "Passes" | "Intensity";
+export type AccelerationField = "AmpereMfgSrMode" | "AmpereMfgRrMode";
+export type OptiValues = Partial<Record<OptiField | AccelerationField,string>>;
+export const accelerationFields: Readonly<Record<AccelerationField,readonly string[]>>;
+export function accelerationSupported(version?:string | null):boolean;
+export function accelerationSupport(version:string,windows:boolean,gpu?:{name?:string; driver?:string; nvidiaPresent?:boolean|null}):{sr:boolean;rr:boolean};
+export function accelerationChanges(change?:OptiChange):AccelerationField[];
+export type OptiChange = {version:string; values:OptiValues};
+export const fields: Readonly<Record<OptiField,readonly string[]>>;
+export function supported(version?:string | null):boolean;
+export function presetsSupported(version?:string | null):boolean;
+export function valid(change:unknown,version:string):boolean;

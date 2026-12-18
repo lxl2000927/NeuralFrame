@@ -6,6 +6,21 @@ const os = require('node:os');
 const path = require('node:path');
 const preferences = require('../src/overlay-preferences');
 
+test('saving overlay preferences leaves unrelated temp files intact even on a failed rename', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'overlay-publish-'));
+  t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
+  const neighbor = path.join(dir, 'other.json');
+  fs.writeFileSync(neighbor, 'unrelated');
+  fs.linkSync(neighbor, path.join(dir, 'overlay-preferences.json.tmp'));
+  const saved = preferences.save(dir, {enabled:false});
+  assert.equal(fs.readFileSync(neighbor, 'utf8'), 'unrelated');
+  const before = fs.readdirSync(dir);
+  t.mock.method(fs, 'renameSync', () => { throw Error('busy'); });
+  assert.throws(() => preferences.save(dir, {enabled:true}), /busy/);
+  assert.deepEqual(preferences.read(dir), saved);
+  assert.deepEqual(fs.readdirSync(dir), before);
+});
+
 test('legacy F7 migrates to F8 and retains the rest of the overlay preferences', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'overlay-f7-'));
   t.after(() => fs.rmSync(dir, {recursive:true,force:true}));

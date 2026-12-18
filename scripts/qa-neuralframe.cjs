@@ -84,6 +84,10 @@ const env={...process.env,NEURALFRAME_USER_DATA:profile,DLSS5_LIGHTWEIGHT:'1'};d
       await diagnostics.locator('.runtime-checked-note').waitFor();
       await page.getByRole('tab',{name:'组件与版本',exact:true}).click();
       await page.getByRole('heading',{name:'已安装组件与文件',exact:true}).waitFor();
+      await page.getByRole('tab',{name:'兼容与显存',exact:true}).click();
+      const checks=page.getByRole('tabpanel',{name:'兼容与显存',exact:true});
+      await checks.getByRole('heading',{name:'兼容性与诊断',exact:true}).waitFor();
+      assert.ok(await checks.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Compatibility checks fit the panel');
       await page.getByRole('tab',{name:'画质与补帧',exact:true}).click();
     }
     await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes('ui-dist/index')).setContentSize(960,700));
@@ -92,7 +96,7 @@ const env={...process.env,NEURALFRAME_USER_DATA:profile,DLSS5_LIGHTWEIGHT:'1'};d
     await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes('ui-dist/index')).setContentSize(1280,900));
     for(const name of ['组件','叠加层','历史','设置']){
       await nav.getByRole('button',{name,exact:true}).click();
-      await page.locator('.appbar h1').waitFor();
+      await page.locator('.page-slot:not([hidden])').waitFor();
       if(name==='组件'){
         await page.locator('.library-page [data-component]').first().waitFor();
         const row=page.locator('.library-page [data-component="mfg-renodx"] [data-version-id]').first();

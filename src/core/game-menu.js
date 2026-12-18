@@ -24,6 +24,28 @@ function hasBackup(dir, { reportReadErrors = false } = {}) {
   return found;
 }
 
+// The hot path is an absent backup or a current receipt. Only an archived
+// receipt needs to hash what is still installed, independently of the EXE.
+async function backupForView(dir, inspectArchive) {
+  let entries;
+  try { entries = await fs.promises.readdir(path.join(dir,'_DLSS5_Backup'),{withFileTypes:true}); }
+  catch (error) {
+    if (error.code==='ENOENT') return false;
+    // Even if enumeration fails, an individual manifest may be readable.
+    return inspectArchive(dir);
+  }
+  let verify=false;
+  for (const entry of entries) {
+    const name = process.platform==='win32' ? entry.name.toLowerCase() : entry.name;
+    if (name==='manifest.json' || name==='pending-switch.json') {
+      if (entry.isFile()) return true;
+      verify=true;
+    }
+    if (/^manifest\.json\.done(?:-\d+)?$/.test(name)) verify=true;
+  }
+  return verify ? inspectArchive(dir) : false;
+}
+
 function labelsFor(input = {}) {
   return Object.fromEntries(Object.entries(DEFAULT_LABELS).map(([key, fallback]) => [
     key, typeof input?.[key] === 'string' && input[key].trim() && input[key].length <= 1000 ? input[key] : fallback
@@ -72,4 +94,4 @@ async function show({ Menu, dialog, window, dir, name, labels: input, busy = fal
   return result.response === 0 ? action : null;
 }
 
-module.exports = { hasBackup, labelsFor, template, show };
+module.exports = { hasBackup, backupForView, labelsFor, template, show };

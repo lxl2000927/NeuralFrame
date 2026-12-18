@@ -90,7 +90,7 @@ test('the native route never brings Streamline in', async (t) => {
 });
 
 test('a newer DLSS in the game is never replaced with an older one (#329)', async (t) => {
-  const { gameDir, run, logs } = harness(t);
+  const { gameDir, logs } = harness(t);
   const theirs = path.join(gameDir, 'nvngx_dlss.dll');
   fs.writeFileSync(theirs, 'the game’s newer dlss');
   const game = { dlssFiles: [{ path: theirs, rel: 'nvngx_dlss.dll', name: 'nvngx_dlss.dll', bitness: 64, version: '310.9.1.0' }] };

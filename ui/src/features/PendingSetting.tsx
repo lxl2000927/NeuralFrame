@@ -6,6 +6,7 @@ export function frameModeLabel(mode?: string | number | null) {
   if (mode && /^x\d+$/.test(mode)) return mode.slice(1) + "×";
   if (mode === "dynamic") return t("动态");
   if (mode === "follow") return t("跟随游戏");
+  if (mode === "host") return t("OptiScaler 游戏内菜单");
   if (mode === "off") return t("关闭");
   return t("未记录");
 }

@@ -11,12 +11,15 @@ const { scanGame } = require('./scan');
 const { readManifest } = require('./backend-manager');
 const { componentRecordPath } = require('./component-record-path');
 const { pathKey } = require('./path-key');
+const { binary, isDeployment, buildVerificationTargets, verifyDeployment, readTarget, verificationError } = require('./deployment-verification');
+const { collectTargets, targetHints, withWriteChecks } = require('./target-preflight');
+const { deploymentDetails } = require('./deployment-result');
+const proxies = require('./reserved-proxies');
 const yanyun = require('./rtxmanager-yanyun');
 const key = p => path.resolve(p).toLowerCase();
 const relKey = p => path.normalize(p).toLowerCase();
 const hash = data => crypto.createHash('sha256').update(data).digest('hex');
-const binary = file => /\.(dll|addon(?:32|64)?|asi|exe)$/i.test(file);
-const known = name => /^(nvngx|_nvngx|sl\.|libxess|amd_fidelityfx|ffx_fsr|renodx|dlss5|ReShade|OptiScaler|RTXMFG|MFGUnlocker|dxgi\.dll$|d3d\d+\.dll$|opengl32\.dll$|dinput8\.dll$|winmm\.dll$)/i.test(name);
+const known = name => /^(nvngx|_nvngx|sl\.|libxess|amd_fidelityfx|ffx_fsr|renodx|dlss5|ReShade|OptiScaler|RTXMFG|MFGUnlocker|dxgi\.dll$|d3d\d+\.dll$|opengl32\.dll$|dinput8\.dll$|winmm\.dll$|version\.dll$)/i.test(name);
 const category = name => /nvngx_dlssnr/i.test(name) ? '神经模型' : /\.addon|\.asi/i.test(name) ? '插件' : /\.(ini|cfg|jsonc?)$/i.test(name) ? '配置' : /\.(fx|fxh|png|dds)$/i.test(name) ? '着色器 / 资源' : binary(name) ? '运行库 / 加载器' : '辅助文件';
 // Functional impact is what the change means for the game, not just which
 // files move. Every statement is derived from the reviewed plan itself (rows,
@@ -146,13 +149,24 @@ async function readDiskInfo(file) {
     throw err('errPreviewChanged', `校验期间文件已变化，请重新检查：${file}`);
   return fileMetadata(file, after.size, sha256);
 }
+function applicationEvidence(applied) {
+  if (!applied) return null;
+  const exePath = applied.request?.config?.exePath || applied.request?.exePath;
+  return {at:applied.at, restartRequired:!!applied.restartRequired,
+    ...(typeof exePath === 'string' && {exePath})};
+}
 class ComponentReview {
-  constructor(userData, checkDirectory, scan = scanGame) {
+  constructor(userData, checkDirectory, scan = scanGame, {checks, waitForFiles, confirmInstall} = {}) {
     this.root = path.join(userData, 'component-management-v1');
     this.pending = new Map();
     this.checkDirectory = checkDirectory;
     this.scan = scan;
+    this.checks = checks;
+    this.confirmInstall = confirmInstall;
+    this.waitForFiles = waitForFiles;
+    this.failures = new Map();
   }
+  lastFailure(dir) { return this.failures.get(pathKey(dir)); }
   file(dir) { return componentRecordPath(this.root, dir); }
   read(dir) {
     this.checkDirectory?.(dir);
@@ -163,6 +177,9 @@ class ComponentReview {
     return data;
   }
   async save(dir, record) { await journal.atomicJson(this.file(dir), record); }
+  lastApplication(dir) {
+    return applicationEvidence(this.read(dir).lastApplied);
+  }
   async inventory(dir, inspectFile = readDiskInfo, recoveredManifest, includeTargets = true, plannedFolders = []) {
     if (!path.isAbsolute(dir) || !fs.existsSync(dir)) throw err('errUnsafeTarget', '无效的游戏目录');
     const record = this.read(dir);
@@ -196,10 +213,6 @@ class ComponentReview {
     for (const {file} of rhiRecords.values()) add(path.relative(dir, file));
     const wuwa = require('./wuthering-waves'), protectedRoot = exeDir && wuwa.gameRoot(dir, scan.chosen.path);
     const isProtected = includeTargets && wuwa.protectedComponentFiles(protectedRoot);
-    if (protectedRoot) {
-      const proxy = path.join(exeDir, 'version.dll');
-      if (fs.existsSync(proxy)) add(path.relative(dir, proxy));
-    }
     const originals = new Map((manifest?.replaced || []).map(row => [relKey(row.rel), row]));
     const added = new Set((manifest?.added || []).map(relKey));
     const receipts = new Map(Object.entries(record.receipts).map(([rel, value]) => [relKey(rel), value]));
@@ -244,6 +257,8 @@ class ComponentReview {
           exeDir && key(file) === key(path.join(exeDir, 'winmm.dll')) && added.has(id) &&
           receipt?.sha256 === info.sha256) proxyRoute = 'feeder';
       }
+      const product = info && !proxyRoute && !externalOwner && !added.has(id) && !original &&
+        receipt?.sha256 !== info.sha256 && proxies.product(file);
       rows.push({ rel, scope:'game', name: path.basename(file), category: category(file), ...info, present: !!info, featureMismatch,
         proxyRoute, externalOwner, nativeNeural: nativePair.has(pathKey(file)) || undefined,
         routeSha256: pinned.get(id),
@@ -253,7 +268,7 @@ class ComponentReview {
         selectionTarget: includeTargets && !!scan.chosen && (!installedExe || key(scan.chosen.path) === key(installedExe)) &&
           candidates.has(key(file)) && !externalOwner && !featureMismatch && !pinned.has(id) && !isProtected(file),
         bitness: includeTargets && info && binary(file) ? pe.getBitness(file, {dllOnly:true}) : null,
-        source: externalOwner || (receipt && receipt.sha256 === info?.sha256 ? receipt.source : original ? '游戏原有文件（曾由管理器替换）' : added.has(id) ? '管理器安装记录' : '现有文件，来源未记录'),
+        source: externalOwner || (product ? `文件标识 · ${product}` : receipt && receipt.sha256 === info?.sha256 ? receipt.source : original ? '游戏原有文件（曾由管理器替换）' : added.has(id) ? '管理器安装记录' : '现有文件，来源未记录'),
         writtenAt: receipt && receipt.sha256 === info?.sha256 ? receipt.writtenAt : null,
         loaded: 'unknown', backup,
         lockState: lock ? (lock.sha256 === info?.sha256 ? 'match' : 'drift') : null });
@@ -272,7 +287,7 @@ class ComponentReview {
         rows.push({rel:file,scope:'shared',name,category:'共享 Vulkan 图层',...info,present:!!info,loaded:'unknown',source:'管理器共享组件；可能供多个游戏使用',lockState:pin?(pin.sha256===info?.sha256?'match':'drift'):null});
       }
     rows.sort((a, b) => a.category.localeCompare(b.category) || a.rel.localeCompare(b.rel));
-    return { ok: true, dir, exePath: scan.chosen?.path, rows, lock: record.lock, lastApplied: record.lastApplied || null };
+    return { ok: true, dir, exePath: scan.chosen?.path, rows, lock: record.lock, lastApplied: applicationEvidence(record.lastApplied) };
   }
   async setLock(dir, enabled) {
     if (typeof dir !== 'string' || !path.isAbsolute(dir) || !fs.existsSync(dir)) throw err('errUnsafeTarget', '无效的游戏目录');
@@ -330,9 +345,15 @@ class ComponentReview {
     for (const [id, row] of gameRows) if (binary(row.rel) && row.after && !pins.has(id)) conflicts.push(`${row.rel}：本次操作会增加锁定组合以外的组件`);
     return conflicts;
   }
-  async plan(dir, request, work) {
-    const { state, result } = await preview.simulate(work);
-    if (result?.ok === false) throw err(result.code || 'errPreview', result.message || result.code || '无法生成预览');
+  async plan(dir, request, work, confirming) {
+    const { state, result } = await preview.simulate(async () => {
+      const value = await work();
+      if (value?.ok !== false && this.checks && isDeployment(request.kind))
+        preview.active().plannedManifest = readManifest(dir);
+      return value;
+    });
+    if (result?.ok === false) throw Object.assign(err(result.code || 'errPreview', result.message || result.code || '无法生成预览'),
+      {dependencies:result.dependencies, downloads:result.downloads}, deploymentDetails(result));
     const rows = [], internal = [];
     let backupBytes = 0;
     // A confirmation runs a fresh plan. Share file fingerprints only within this pass.
@@ -395,7 +416,20 @@ class ComponentReview {
     const ownershipConflicts = [];
     if (request.kind !== 'restore') {
       for (const row of rows) if (row.scope === 'game' && ['add','replace'].includes(row.action)) {
-        const reason = require('./reserved-proxies').reservation(journal.safePath(dir, row.rel));
+        const file = journal.safePath(dir, row.rel);
+        let reason = proxies.reservation(file);
+        // A named product is only a hint. The previous receipt or a verified
+        // game-specific pair must actually match the DLL being replaced.
+        if (!reason && isDeployment(request.kind) && row.action === 'replace' &&
+            /^(?:version|winmm)\.dll$/i.test(path.basename(file)) &&
+            !(gameRoot && state.wuwaEnginePair?.get(key(file)) === row.after.sha256)) {
+          const old = inventory.rows.find(r => r.scope === 'game' && relKey(r.rel) === relKey(row.rel));
+          const recorded = readManifest(dir)?.installedFileHashes;
+          const installedHash = Object.entries(recorded || {}).find(([rel]) => relKey(rel) === relKey(row.rel))?.[1];
+          if (!old?.externalOwner && !old?.proxyRoute &&
+              ![old?.receiptSha256, old?.routeSha256, installedHash].includes(row.before.sha256))
+            reason = `${proxies.occupied(file)} 将保留现有文件 ${row.rel}。`;
+        }
         if (reason) ownershipConflicts.push(reason);
       }
     }
@@ -425,9 +459,8 @@ class ComponentReview {
     rows.sort((a, b) => a.rel.localeCompare(b.rel));
     const conflicts = await this.lockConflicts(dir, rows, request, inspectFile);
     conflicts.push(...ownershipConflicts);
-    // Classic Install already shows a native warning. The other deployment routes
-    // share their existing confirmation dialog with the game-specific notice.
-    let antiCheat;
+    const installRisk = state.installRisk;
+    let antiCheat = installRisk?.antiCheat;
     if (['enhanced', 'component-update', 'component-rollback'].includes(request.kind) &&
         rows.some(row => row.scope === 'game' && (row.action === 'add' || row.action === 'replace'))) {
       // A reviewed backend switch may target another executable while the
@@ -446,12 +479,20 @@ class ComponentReview {
     const optionalDependencies = [...state.optionalDependencies];
     const lock = inventory.lock;
     const notices = [...state.notices];
+    let checks = [];
+    if (isDeployment(request.kind)) {
+      if (confirming) confirming.targets = collectTargets(dir, state, path.dirname(this.root));
+      if (state.touched.size) checks.push(...targetHints(dir));
+      if (this.checks) checks.push(...await this.checks({dir, request, state, result, inventory, rows, confirming:!!confirming}));
+      checks = deploymentDetails({checks}).checks || [];
+    }
     const impact = impactFor(request.kind, rows, vulkanDirectory(path.dirname(this.root)));
     const signature = hash(JSON.stringify({ request, rows: rows.map(r => [r.rel, r.action, r.before?.sha256, r.after?.sha256, r.source,r.purpose]), optionalDependencies, ownershipConflicts, notices, externalSteps: state.externalSteps, antiCheat, backupBytes,
+      installRisk,
       restoreLock:request.kind === 'restore' ? lock : undefined, impact }));
-    return { rows, conflicts, optionalDependencies, ...(notices.length && {notices}), ...(result?.clearedSelections && {clearedSelections:result.clearedSelections}),
+    return { rows, conflicts, optionalDependencies, ...(checks.length && {checks}), ...(notices.length && {notices}), ...(result?.clearedSelections && {clearedSelections:result.clearedSelections}),
       ...(ownershipConflicts.length && {ownershipConflicts}), ...(kitDirs.length && {kitDirs}),
-      signature, lock, impact, externalSteps: state.externalSteps, internalFiles: new Set(internal).size, antiCheat, backupBytes };
+      signature, lock, impact, externalSteps: state.externalSteps, internalFiles: new Set(internal).size, antiCheat, installRisk, backupBytes };
   }
   async run(dir, request, work, token) {
     if (typeof dir !== 'string' || !path.isAbsolute(dir) || !fs.existsSync(dir)) throw err('errUnsafeTarget', '无效的游戏目录');
@@ -461,22 +502,56 @@ class ComponentReview {
       const prior = this.pending.get(token);
       if (prior?.dir === pathKey(dir)) this.pending.delete(token);
       if (!prior || prior.expires < now || prior.dir !== pathKey(dir) || JSON.stringify(prior.request) !== JSON.stringify(request)) throw err('errPreviewExpired', '预览已失效或操作参数已改变，请重新预览。');
+      // A blocked preview was never eligible for approval, even if someone
+      // repairs a prerequisite while the old review is still open.
+      if (prior.blocked) throw err('errPreviewChanged', '安装前检查未通过，请解决后重新预览。');
+      // Ask once, outside the game lock. Rebuild the entire signed plan after
+      // the user responds so edits during the native dialog cannot slip in.
+      if (prior.consent) {
+        if (!this.confirmInstall || !await this.confirmInstall(dir,prior.consent)) return {ok:false,cancelled:true};
+        if (prior.expires < Date.now()) throw err('errPreviewExpired','预览已失效，请重新预览。');
+      }
       return this.confirmReviewed(dir, request, work, prior.signature);
     }
     const plan = await this.plan(dir, request, work);
     const id = crypto.randomUUID();
-    if (this.pending.size > 8) this.pending.delete(this.pending.keys().next().value);
-    this.pending.set(id, { dir: pathKey(dir), request, signature: plan.signature, expires: now + 10 * 60 * 1000 });
+    if (this.pending.size >= 8) this.pending.delete(this.pending.keys().next().value);
+    const consent = (plan.installRisk?.antiCheat || plan.installRisk?.opti) && structuredClone(plan.installRisk);
+    const blocked = plan.checks?.some(check => check.level === 'block');
+    this.pending.set(id, { dir: pathKey(dir), request, consent, blocked, signature: plan.signature, expires: now + 10 * 60 * 1000 });
     return { ok: true, preview: { ...plan, token: id, dir, kind: request.kind, expires: now + 10 * 60 * 1000 } };
   }
-  confirmReviewed(dir, request, work, signature) {
-    return require('./wuthering-waves').withRtxLock(dir, () => this.confirm(dir, request, work, signature));
+  async confirmReviewed(dir, request, work, signature) {
+    const remember = failure => {
+      const {issues, outcome} = deploymentDetails(failure);
+      if (!issues?.length && !outcome) return;
+      this.failures.delete(pathKey(dir));
+      if (this.failures.size >= 32) this.failures.delete(this.failures.keys().next().value);
+      this.failures.set(pathKey(dir), {
+        issues, outcome, code:failure.code,
+        phase:outcome === 'notStarted' ? 'preflight' : undefined,
+        route:request.config?.route || request.requestedRoute,
+        api:request.config?.apiOverride || request.requestedApi,
+      });
+    };
+    try {
+      const result = await require('./wuthering-waves').withRtxLock(dir, () => this.confirm(dir, request, work, signature));
+      if (result?.ok) this.failures.delete(pathKey(dir));
+      else remember(result);
+      return result;
+    } catch (error) {
+      remember(error);
+      throw error;
+    }
   }
   async confirm(dir, request, work, signature, locked = false) {
-    const plan = await this.plan(dir, request, work);
+    const confirming = {};
+    const plan = await this.plan(dir, request, work, confirming);
     if (plan.ownershipConflicts?.length) throw err('errExternalOwnership', plan.ownershipConflicts.join('\n'));
     if (plan.signature !== signature) throw err('errPreviewChanged', '游戏文件、组件来源或安装选择已变化，请重新查看预览后再应用。');
     if (plan.conflicts.length) throw err('errVersionLocked', '版本锁定已阻止组件变更。请在组件清单中查看差异并手动解锁。');
+    const blocked = plan.checks?.find(check => check.level === 'block');
+    if (blocked) return {ok:false, code:'errPrerequisite', outcome:'notStarted', checks:plan.checks, message:blocked.reason};
     if (!locked && process.platform === 'win32' && plan.kitDirs?.length) {
       const folders = [...new Set(plan.kitDirs.map(pathKey))].filter(folder =>
         ['wwm.exe', 'yysls.exe'].some(name => fs.existsSync(path.join(folder, name)))).sort();
@@ -489,15 +564,34 @@ class ComponentReview {
         return confirm();
       }
     }
-    const result = await preview.withReviewedFallbacks(plan.optionalDependencies, work);
+    const execute = () => preview.withReviewedFallbacks(plan.optionalDependencies, work, plan.installRisk);
+    // Restore must be able to open a pending journal. Only reviewed deployments
+    // own this outer boundary, including calls made directly by batch updates.
+    const targets = confirming.targets && buildVerificationTargets(dir, plan.rows);
+    const result = targets
+      ? await withWriteChecks(dir, confirming.targets,
+        plan.rows.filter(row => row.scope === 'game' && row.action === 'replace' && binary(row.rel)),
+        beforeWrite => journal.group(dir, execute, {
+          beforeWrite,
+          beforeCommit: targets.size ? captured => verifyDeployment(dir, targets, captured, readDiskInfo, this.waitForFiles) : undefined
+        }))
+      : await execute();
     if (result?.ok === false) return result;
-    // Receipt failures never turn a completed game install into a false failure.
+    // The journal may already have handed off external registrations. A new
+    // discrepancy here must be reported without claiming we rolled it back.
+    const verified = new Map(), issues = [];
+    if (targets) for (const target of targets.values()) {
+      const {actual, issue} = await readTarget(dir, target, readDiskInfo, 'afterCommit');
+      verified.set(relKey(target.rel), actual);
+      if (issue) issues.push(issue);
+    }
+    const failure = issues.length && verificationError(issues);
     try {
       const record = this.read(dir), at = new Date().toISOString();
       const receiptKeys = new Map(Object.keys(record.receipts).map(rel => [relKey(rel), rel]));
       for (const row of plan.rows.filter(row => row.scope === 'game')) {
         if (row.action === 'keep') continue; // Observed/preserved is not a new write.
-        const actual = await readDiskInfo(journal.safePath(dir, row.rel));
+        const actual = verified.has(relKey(row.rel)) ? verified.get(relKey(row.rel)) : await readDiskInfo(journal.safePath(dir, row.rel));
         const previous = receiptKeys.get(relKey(row.rel));
         if (previous && previous !== row.rel) delete record.receipts[previous];
         if (actual && actual.sha256 === row.after?.sha256) record.receipts[row.rel] = { ...actual, source: row.source || '管理器', writtenAt: at };
@@ -505,11 +599,15 @@ class ComponentReview {
       }
       // Reusing the same files leaves the current session and its evidence valid.
       const changedDeployment = plan.rows.some(row => row.action !== 'keep') || plan.externalSteps?.length;
-      if (changedDeployment || request.kind === 'restore')
+      if (failure) delete record.lastApplied;
+      else if (changedDeployment || request.kind === 'restore')
         record.lastApplied = { at, request, restartRequired: request.kind !== 'restore' };
       if (request.kind === 'restore') record.lock = null;
       await this.save(dir, record);
-    } catch (error) { result.recordWarning = `操作完成，但组件记录未保存：${error.message}`; }
+    } catch (error) {
+      if (!failure) result.recordWarning = `操作完成，但组件记录未保存：${error.message}`;
+    }
+    if (failure) return {ok:false, code:failure.code, message:failure.message, ...deploymentDetails(failure)};
     return result;
   }
 }

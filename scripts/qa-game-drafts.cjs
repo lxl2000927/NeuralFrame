@@ -107,6 +107,11 @@ async function lateModelPin(page) {
   await expect(model).toHaveAttribute('data-value', MODEL_DATABASE[0].id);
   await openGamePresets(page);
   await button(dialog.locator('.preset-row').filter({hasText:'延迟读取模型'}), '应用').click();
+  const review = page.getByRole('dialog', {name:'载入草稿前核对', exact:true});
+  await expect(review).toContainText('old-pin');
+  await expect(review).toContainText('恢复默认选择');
+  await expect(page.locator('[aria-label="神经渲染模型"][role="combobox"]')).toHaveAttribute('data-value', MODEL_DATABASE[0].id);
+  await button(review, '载入草稿').click();
   await expect(model).toHaveAttribute('data-value', '310.9.16');
 }
 

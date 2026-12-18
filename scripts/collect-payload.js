@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const crypto = require('crypto');
-const extractZip = require('extract-zip');
+const {unpack} = require('../src/core/component-archive');
 const { execFileSync } = require('child_process');
 const feederRelease = require('../src/core/feeder-release');
 const renodx = require('../src/core/renodx-release');
@@ -68,7 +68,15 @@ async function pinned(component) {
 async function extracted(component, folder) {
   const zip = await pinned(component);
   const dest = path.join(CACHE, folder);
-  if (!fs.existsSync(dest)) await extractZip(zip, { dir: dest });
+  if (!fs.existsSync(dest)) {
+    const temp = fs.mkdtempSync(dest + '-');
+    try {
+      await unpack(zip, temp);
+      fs.renameSync(temp, dest);
+    } finally {
+      fs.rmSync(temp, {recursive:true, force:true});
+    }
+  }
   return dest;
 }
 
@@ -294,7 +302,6 @@ copyFile(addon, path.join(PAYLOAD, 'renodx-dlss5.addon64'));
 const EXTRAS = path.join(ROOT, 'addons');
 fs.rmSync(EXTRAS, { recursive: true, force: true });
 fs.mkdirSync(EXTRAS, { recursive: true });
-const base = path.basename(addon).toLowerCase();
 const deprecated = new Set(['76e8a0c90a6b99a7']);
 let extras = 0;
 for (const dir of DEFAULT_SOURCES) {
@@ -320,33 +327,6 @@ for (const dir of DEFAULT_SOURCES) {
   if (extras) break;
 }
 
-function sha256(file) {
-  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
-}
-
-async function pinned(component) {
-  const [name, url, expected] = component;
-  fs.mkdirSync(CACHE, { recursive: true });
-  const dest = path.join(CACHE, name);
-  if (fs.existsSync(dest) && sha256(dest) === expected) return dest;
-  console.log(`  downloading ${name}`);
-  const response = await fetch(url, { headers: { 'User-Agent': 'NeuralFrame-build' } });
-  if (!response.ok) throw new Error(`Download failed (${response.status}): ${url}`);
-  fs.writeFileSync(dest, Buffer.from(await response.arrayBuffer()));
-  const actual = sha256(dest);
-  if (actual !== expected) {
-    fs.unlinkSync(dest);
-    throw new Error(`SHA-256 mismatch for ${name}: ${actual}`);
-  }
-  return dest;
-}
-
-async function extracted(component, folder) {
-  const zip = await pinned(component);
-  const dest = path.join(CACHE, folder);
-  if (!fs.existsSync(dest)) await extractZip(zip, { dir: dest });
-  return dest;
-}
 console.log(`  (${extras} optional add-on build${extras === 1 ? '' : 's'} bundled)`);
 
 // The in-game overlay's native add-on, built by scripts/build-overlay.ps1.

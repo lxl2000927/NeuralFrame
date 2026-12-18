@@ -1,5 +1,6 @@
 import { drawTrack, scaleOptics } from "./controls/glass/draw";
-import { PRESS, pressedLens, saturate, sliderOptics, stepSpring } from "./controls/glass/physics";
+import { SPRINGS, stepSpring } from "./engine";
+import { pressedLens, saturate, sliderOptics } from "./controls/glass/physics";
 import { getGlassRuntime, type GlassViewHandle, type GlassViewSpec } from "./controls/glass/runtime";
 
 const margin = { x: 64, top: 68, bottom: 132 };
@@ -29,7 +30,7 @@ export function mountSliderLens(
   };
   const knob = { w: knobPx.w / unit, h: knobPx.h / unit };
   const expanded = { w: knob.w * lensScale, h: knob.h * lensScale };
-  const optics = { ...scaleOptics(sliderOptics, expanded.h / 120), refraction: 34, dispersion: 0.14, cornerRadius: 999 };
+  const optics = { ...scaleOptics(sliderOptics, expanded.h / 120), refraction: 28, dispersion: .09, cornerRadius: 999 };
   const runtime = getGlassRuntime();
   if (!runtime) return;
 
@@ -43,7 +44,7 @@ export function mountSliderLens(
   };
   const state = { x: readFraction(), v: 0 };
   const press = { x: 0, v: 0 };
-  let held = false, bgKey = "";
+  let held = false, bgKey = "", palette = "", track = "", accent = "";
   let view: GlassViewHandle | null = null;
 
   function dispose() {
@@ -70,14 +71,17 @@ export function mountSliderLens(
         return false;
       }
       const target = readFraction();
-      const moving = stepSpring(state, target, held ? 44 : 20, held ? 0.92 : 0.74, dt);
-      const swelling = stepSpring(press, held ? 1 : 0, PRESS.omega, PRESS.zeta, dt);
+      const moving = stepSpring(state, target, held ? SPRINGS.drag : SPRINGS.slide, dt);
+      const swelling = stepSpring(press, held ? 1 : 0, SPRINGS.press, dt);
       if (!held && !moving && !swelling) dispose();
       return moving || swelling;
     },
     draw(bg, _fg, tokens, theme, { resized }) {
-      const accent = getComputedStyle(fillEl).backgroundColor || tokens.accent;
-      const track = getComputedStyle(railEl).backgroundColor || tokens.track;
+      if (palette !== theme || resized) {
+        palette = theme;
+        accent = getComputedStyle(fillEl).backgroundColor || tokens.accent;
+        track = getComputedStyle(railEl).backgroundColor || tokens.track;
+      }
       const fillFrac = saturate(state.x);
       const nextKey = `${theme}:${accent}:${track}:${Math.round(fillFrac * 1000)}`;
       const reuseBg = !resized && nextKey === bgKey;

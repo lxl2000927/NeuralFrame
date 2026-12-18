@@ -163,6 +163,7 @@
   box-shadow: var(--glass-rim), inset 0 0 0 1px color-mix(in srgb, var(--accent) 28%, var(--control-border));
 }
 .monitor-modes > div[data-pill-ready="true"] input:checked + span {
+  transition-property: color;
   background: transparent;
   box-shadow: none;
 }

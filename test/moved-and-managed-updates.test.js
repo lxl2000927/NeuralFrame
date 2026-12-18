@@ -493,7 +493,9 @@ test('ManagedGameUpdates skips locked/anti-cheat games and upgrades ready deploy
   assert.equal(preview.games.find(g => g.name === 'ReadyGame').status, 'ready');
   assert.equal(preview.games.find(g => g.name === 'LockedGame').status, 'skipped');
 
-  const applied = await updater.apply(preview.token, [readyDir]);
+  const progress = [];
+  const applied = await updater.apply(preview.token, [readyDir], event => progress.push(event));
+  assert.deepEqual(progress, [{dir:readyDir, name:'ReadyGame', index:1, total:1}]);
   assert.equal(applied.ok, true);
   assert.equal(applied.updatedCount, 1);
   assert.deepEqual(appliedDirs, [readyDir]);

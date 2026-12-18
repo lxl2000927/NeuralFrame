@@ -6,17 +6,15 @@
   min-width: 0;
   background: transparent;
   container-type: inline-size;
-  --settings-inset: clamp(16px, 1.8vw, 28px);
+  --settings-inset: clamp(16px, 1.8vw, var(--page-gutter));
 }
 .settings-tabs {
-  --selection-slide: 310ms cubic-bezier(.2,.75,.24,1.05);
   position: relative;
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
   flex: none;
   gap: 3px;
-  width: min(calc(100% - 2 * var(--settings-inset)), var(--content-max));
-  margin: 16px auto 0;
+  margin: 16px var(--settings-inset) 0;
   padding: 4px;
   border: 1px solid var(--panel-edge);
   border-radius: calc(var(--control-round) + 4px);
@@ -41,7 +39,12 @@
   transition: color var(--dur-fast) var(--ease-fluid), background-color var(--dur-fast) var(--ease-fluid);
 }
 .settings-tabs svg { flex: none; }
-.settings-tabs button:hover:enabled { background: var(--hover); color: var(--text); }
+.settings-tabs button:hover:enabled {
+  background: var(--track-hover);
+  border-color: transparent;
+  box-shadow: var(--track-hover-rim);
+  color: var(--text);
+}
 .settings-tabs button[aria-selected="true"] {
   border-color: color-mix(in srgb, var(--accent) 28%, var(--panel-edge));
   color: var(--accent-text);
@@ -51,12 +54,19 @@
 }
 .settings-tabs[data-pill-ready="true"] button[aria-selected="true"],
 .settings-tabs[data-pill-ready="true"] button[aria-selected="true"]:hover:enabled {
+  transition-property: color;
   background: transparent;
   border-color: transparent;
   box-shadow: none;
 }
 .settings-tabs button[aria-selected="true"] svg { color: var(--accent-text); }
 .settings-tabs button:focus-visible { outline-offset: -2px; }
+/* Keep error text and its actions accessible without covering a wrapped tab
+   or intercepting the release of a drag across the settings grid. */
+body:has(.page-slot:not([hidden]) > .settings-page) .toast-stack:not(dialog *) {
+  top: auto;
+  bottom: 18px;
+}
 .settings-panel button.liquid-switch {
   --switch-width: 48px; --switch-height: 22px;
   --thumb-width: 26px; --thumb-height: 18px;
@@ -66,7 +76,9 @@
   min-height: 0;
   min-width: 0;
   overflow: auto;
-  padding: 22px max(var(--settings-inset), calc((100% - var(--content-max)) / 2));
+  scrollbar-gutter: stable;
+  padding: 22px var(--settings-inset);
+  padding-inline-end: calc(var(--settings-inset) - var(--scrollbar-size));
 }
 .settings-panel[hidden] { display: none; }
 .settings-panel:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
@@ -84,8 +96,12 @@
 .settings-copy-path svg { width: 14px; height: 14px; }
 .settings-panel .setting-row { padding: 12px 16px; }
 .settings-panel .setting-label > span { font-weight: 550; }
+.settings-panel .appearance-settings .setting-row:has(.select-trigger) {
+  grid-template-columns: minmax(0, 1fr) minmax(9rem, 180px);
+}
 .settings-panel .font-scale-control { min-width: 0; width: min(100%, 200px); }
 .settings-panel .font-scale-control input { min-width: 0; accent-color: var(--accent); }
+.settings-panel .font-scale-control output { width: 46px; flex: none; line-height: 28px; font-variant-numeric: tabular-nums; }
 .settings-update-links { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; }
 .settings-update-links button { font-size: var(--text-sm); }
 .update-version { display: flex; align-items: center; gap: 10px; margin: 0 0 16px; }
@@ -96,8 +112,8 @@
 .release-notes li + li { margin-block-start: 4px; }
 .update-file { overflow-wrap: anywhere; color: var(--muted); }
 .update-progress { display: grid; gap: 6px; }
-.update-progress progress { width: 100%; accent-color: var(--accent); }
-@container (max-width: 56rem) {
+.update-progress, .reset-progress { font-variant-numeric: tabular-nums; }
+@container (max-width: 940px) {
   .settings-tabs { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 10px; }
   .settings-tabs button { min-height: 30px; padding-inline: 4px; }
   .settings-tabs[data-pill-axis] button { touch-action: none; }
@@ -113,10 +129,11 @@
   .settings-panel .setting-control { justify-content: flex-end; text-align: end; }
 }
 
+.modal footer:has(#reset-impact) { flex-wrap:wrap; align-items:center; }
+#reset-impact { flex:1 1 210px; color:var(--muted); line-height:1.5; overflow-wrap:anywhere; }
 .reset-games-choice { display: flex; align-items: center; gap: 8px; font-weight: 600; cursor: pointer; }
 .reset-games-choice:has(:disabled) { cursor: default; color: var(--muted); }
 .reset-progress { display: grid; gap: 6px; margin: 10px 0; }
-.reset-progress progress { width: 100%; accent-color: var(--accent); }
 .reset-game-list { list-style: none; margin: 12px 0; padding: 0; }
 .reset-game-list li { display: grid; gap: 3px; padding: 8px 0; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
 .reset-game-list small { color: var(--muted); }

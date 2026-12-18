@@ -42,16 +42,23 @@ test('a payload built without it still describes a working install', (t) => {
     'but the file is absent, and the route is offered only when it is there');
 });
 
-test('the two consumers have different names, so one can never overwrite the other', () => {
-  assert.notEqual('renodx-dlss.addon64', 'renodx-dlss5.addon64');
-  const apply = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'apply.js'), 'utf8');
-  // One add-on is copied, chosen once, and the same variable is what gets
-  // written into ReShade.ini - so the file installed and the file enabled
-  // cannot drift apart.
-  assert.match(apply, /const addonSource = multipass \? source\.feeder\.multipassAddon : source\.addon;/);
-  assert.match(apply, /const addonName = addonSource \? path\.basename\(addonSource\) : null;/);
-  assert.match(apply, /enableAddonInIni\(exeDir, addonName, log, gameDir, manifest, source\.payloadRoot\)/,
-    'and ReShade.ini enables that same name, not source.addon');
+test('each route installs and enables exactly its own consumer and restores the disabled list', async t => {
+  const root = temp(t), gameDir = path.join(root, 'game');
+  const exePath = writePe(path.join(gameDir, 'Game.exe'), {text:'D3D12CreateDevice'});
+  const native = 'renodx-dlss5.addon64', multipass = 'renodx-dlss.addon64';
+  const addon = writePe(path.join(root, native)), multipassAddon = writePe(path.join(root, multipass));
+  const source = {hasNeuralRendering:true, payload:[], addon, feeder:{multipassAddon}};
+  const ini = path.join(gameDir, 'ReShade.ini');
+  const original = '[ADDON]\r\nDisabledAddons=' + native + ',' + multipass + '\r\n';
+  fs.writeFileSync(ini, original);
+  const apply = require('../src/core/apply');
+  for (const [route, enabled, disabled] of [['native',native,multipass], ['renodx',multipass,native]]) {
+    await apply.applySwap({gameDir, exePath, api:'d3d12', bitness:64, route, source});
+    assert.deepEqual(fs.readdirSync(gameDir).filter(name => name.endsWith('.addon64')), [enabled]);
+    assert.equal(fs.readFileSync(ini, 'utf8'), '[ADDON]\r\nDisabledAddons=' + disabled + '\r\n');
+    await apply.restore(gameDir);
+    assert.equal(fs.readFileSync(ini, 'utf8'), original);
+  }
 });
 
 test('the route follows what the add-on says it presents on', () => {

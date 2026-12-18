@@ -36,7 +36,9 @@ const verifyPayload=()=>{
  // Electron's normal fs exposes app.asar as a virtual directory. Compare the
  // actual archive bytes and physical file list, just as the parent Node does.
  const walk=(dir,prefix='')=>physical.readdirSync(dir,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(dir,e.name),prefix+e.name+'/'):[prefix+e.name]).sort();
- if(JSON.stringify(walk(root))!==JSON.stringify(expected.map(e=>e.file).sort()))throw Error('Portable file list differs from staging');
+ const actual=new Set(walk(root)),staged=new Set(expected.map(e=>e.file));
+ const missing=[...staged].filter(f=>!actual.has(f)),extra=[...actual].filter(f=>!staged.has(f));
+ if(missing.length||extra.length)throw Error('Portable file list differs from staging '+JSON.stringify({missing,extra}));
  for(const item of expected){if(crypto.createHash('sha256').update(physical.readFileSync(path.join(root,item.file))).digest('hex')!==item.sha256)throw Error('Portable payload differs: '+item.file);}
  return {files:expected.length,allHashesMatched:true};
 };

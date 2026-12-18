@@ -30,6 +30,14 @@ async function verifyNativeSurface() {
    await expect(panel.locator('.ol-status-list dd').first()).not.toHaveCSS('user-select','none');
    const animated=await status.evaluate(el=>getComputedStyle(el).transitionDuration.split(',').some(n=>parseFloat(n)>0));
    assert.equal(animated,!safe,'The native surface must respect the active graphics mode');
+   if (!safe) {
+    await page.evaluate(() => {
+      const key = 'neuralframe.motionQuality';
+      localStorage.setItem(key, 'reduced');
+      window.dispatchEvent(new StorageEvent('storage', {key, newValue:'reduced'}));
+    });
+    await expect(status).toHaveCSS('transition-duration','0s');
+   }
    await page.emulateMedia({reducedMotion:'reduce'});
    await expect(status).toHaveCSS('transition-duration','0s');
   } finally { await close(); }
@@ -38,7 +46,10 @@ async function verifyNativeSurface() {
 }
 (async()=>{
  const failures=[];
- for(const scenario of ['repair damaged preferences','pristine refresh','invalid custom switch','invalid new custom switch','installation navigation and English tabs','preview jump, 1:1 layout and theme feedback']){
+ const scenarios=['repair damaged preferences','pristine refresh','partial save and reconnect','invalid custom switch','invalid new custom switch','installation navigation and English tabs','preview jump, 1:1 layout and theme feedback'];
+ const selected=process.argv.slice(2);
+ for (const name of selected) assert.ok(scenarios.includes(name),'Unknown overlay scenario '+name);
+ for(const scenario of selected.length ? selected : scenarios){
   const navigation=scenario==='installation navigation and English tabs';
   const previewUx=scenario==='preview jump, 1:1 layout and theme feedback';
   const { app, close } = await launchFixture(navigation ? {env:{NEURALFRAME_QA_PAUSE_LIBRARY:'1'}} : {});
@@ -261,6 +272,11 @@ async function verifyNativeSurface() {
     assert.equal(desktopSafeMotion,'0s','Desktop preview trigger transitions must stop under safe-graphics mode');
     await page.evaluate(()=>{delete document.documentElement.dataset.safeGraphics;});
     await expect(frame.locator('html')).toHaveAttribute('data-safe-graphics','false');
+    await page.evaluate(()=>{document.documentElement.dataset.motion='reduced';});
+    await expect(frame.locator('html')).toHaveAttribute('data-motion','reduced');
+    await expect(frame.locator('.ol-tab').first()).toHaveCSS('transition-duration','0s');
+    await page.evaluate(()=>{document.documentElement.dataset.motion='full';});
+    await expect(frame.locator('.ol-tab').first()).not.toHaveCSS('transition-duration','0s');
     await page.emulateMedia({reducedMotion:'reduce'});
     await expect(frame.locator('.ol-tab').first()).toHaveCSS('transition-duration','0s');
     await trigger.press('ArrowDown');
@@ -273,6 +289,42 @@ async function verifyNativeSurface() {
     const switchesAfter=await panel.evaluate(root=>Array.from(root.querySelectorAll('[role="switch"]')).map(el=>el.getAttribute('aria-checked')));
     assert.deepEqual(switchesAfter,switchesBefore,'Previewing must not alter F7 monitor switches');
     console.log('METRICS:',JSON.stringify({wide,narrow,blueHover,blueSelected,safeMotion,desktopSafeMotion}));
+   }else if(scenario==='partial save and reconnect'){
+    await themes.getByRole('button',{name:'自定义',exact:true}).click();
+    const name=panel.getByRole('textbox',{name:'主题名称',exact:true});
+    await name.fill('Local draft');
+    await panel.locator('.overlay-hotkey-trigger').click();
+    const dialog=page.getByRole('dialog',{name:'更改面板快捷键'});
+    await dialog.getByRole('button',{name:'录制面板快捷键'}).press('F9');
+    await dialog.getByRole('button',{name:'保存',exact:true}).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(name).toHaveValue('Local draft');
+    await panel.locator('.overlay-install-toggle [role=switch]').click();
+    await expect(panel.locator('.overlay-install-toggle [role=switch]')).toHaveAttribute('aria-checked','false');
+    await expect(name).toHaveValue('Local draft');
+    assert.deepEqual(await page.evaluate(()=>window.qa.audit().overlaySaves),[{hotkey:{key:120,mods:0}},{enabled:false}]);
+    await page.evaluate(async()=>{
+      await window.qa.setOverlayPreferences({custom:{name:'Other name',accent:'#123456'}});
+      window.qa.setOverlayBridge({connected:true,game:true});
+      window.dispatchEvent(new Event('blur'));
+      document.documentElement.setAttribute('data-window-hidden','');
+      document.dispatchEvent(new Event('neuralframe-window-visibility'));
+      document.documentElement.removeAttribute('data-window-hidden');
+      document.dispatchEvent(new Event('neuralframe-window-visibility'));
+      window.dispatchEvent(new Event('focus'));
+    });
+    await expect(panel.getByText('已连接 · 有运行数据',{exact:true})).toBeVisible();
+    await expect(name).toHaveValue('Local draft');
+    await expect(panel.getByLabel('强调色',{exact:true})).toHaveValue('#123456');
+    await page.evaluate(()=>window.qa.setOverlayBridge({connected:false,game:false}));
+    await revisit();
+    await expect(panel.getByText('等待游戏连接',{exact:true})).toBeVisible();
+    await expect(name).toHaveValue('Local draft');
+    await panel.getByRole('button',{name:'应用外观',exact:true}).click();
+    await expect(panel.getByText('当前外观已保存',{exact:true})).toBeVisible();
+    assert.deepEqual(await page.evaluate(()=>window.qa.readOverlayPreferences()),{
+      theme:'custom',custom:{name:'Local draft',accent:'#123456'},enabled:false,hotkey:{key:120,mods:0},
+    });
    }else if(scenario==='pristine refresh'){
     for(const select of [async()=>blue.click(),async()=>{await teal.click();await blue.click();}]){
      await select();
@@ -308,5 +360,5 @@ async function verifyNativeSurface() {
   finally{await close();}
  }
  assert.deepEqual(failures,[]);
- await verifyNativeSurface();
+ if(!selected.length) await verifyNativeSurface();
 })().catch(error=>{console.error(error);process.exitCode=1;});

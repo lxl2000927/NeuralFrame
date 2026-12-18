@@ -149,6 +149,15 @@ test('ANR and sm86 retain their own diagnostic badge with an unused incompatible
   }
 });
 
+test('an optional graphics route checks write access to its binary directory before changes', async t => {
+  const f = fixture(t, 'Binaries/Win64/game.exe');
+  const options = {...f.options,route:'anr',graphics:{multiplier:6}};
+  const request = {kind:'enhanced',config:{route:'anr',exePath:f.exePath,graphics:options.graphics}};
+  const work = async () => ({ok:true,manifest:await backends.install(options)});
+  const run = token => f.reviews.run(f.gameDir,request,work,token);
+  await require('./fixtures/denied-target').assertDeniedTarget(t, f.gameDir, path.dirname(f.exePath), run);
+});
+
 for (const route of ['anr', 'anr-addon', 'sm86', 'sm86-delta', 'hud']) {
   test(route + ' release bytes support preview, apply, reconfiguration and restore', async (t) => {
     const f = fixture(

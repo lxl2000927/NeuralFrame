@@ -1,0 +1,69 @@
+.tabs .tab-dot[data-tone="danger"] {
+  background: var(--danger-text);
+}
+
+.checks-panel .check-card[data-state="danger"] {
+  border-color: color-mix(in srgb, var(--danger-text) 45%, var(--border));
+  background: color-mix(in srgb, var(--danger-text) 7%, var(--surface));
+}
+
+.checks-panel .check-card[data-state="danger"] .check-icon {
+  color: var(--danger-text);
+}
+
+.diagnostic-conflict-level {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  margin-inline-end: 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  font-size: var(--text-2xs);
+  font-weight: 600;
+  line-height: 1.4;
+  vertical-align: middle;
+}
+
+.diagnostic-conflict-level[data-tone="danger"] {
+  color: var(--danger-text);
+  border-color: color-mix(in srgb, var(--danger-text) 42%, var(--border));
+  background: color-mix(in srgb, var(--danger-text) 12%, transparent);
+}
+
+.diagnostic-conflict-level[data-tone="warn"] {
+  color: var(--warning-text);
+  border-color: color-mix(in srgb, var(--warning-text) 38%, var(--border));
+  background: color-mix(in srgb, var(--warning-text) 11%, transparent);
+}
+
+.diagnostic-evidence li[data-first-blocker="true"] {
+  border-radius: var(--radius-sm, 6px);
+  padding: 4px 8px;
+  margin-inline: -8px;
+  transition: background-color 180ms ease, box-shadow 180ms ease;
+}
+
+.diagnostic-evidence li[data-first-blocker="true"]:focus-visible,
+.diagnostic-evidence li[data-highlighted="true"] {
+  outline: none;
+  background: color-mix(in srgb, var(--danger-text) 14%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger-text) 48%, transparent);
+}
+
+.diag-preflight-section {
+  margin-bottom: 12px;
+}
+
+:root[data-safe-graphics="true"] .check-card[data-state="danger"] {
+  background: var(--surface);
+}
+
+:root:is([data-safe-graphics="true"], [data-motion="reduced"]) .diagnostic-evidence li[data-first-blocker="true"] {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .diagnostic-evidence li[data-first-blocker="true"] {
+    transition: none;
+  }
+}

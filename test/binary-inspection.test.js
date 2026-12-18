@@ -67,6 +67,37 @@ test('NR marker shortcuts retain traditional runtime rejection and Unicode fallb
   assert.equal(identify('no recognized symbols'), 'unknown_dll');
 });
 
+test('overlapping symbol cache flushes coalesce writes and keep results found during publication', async t => {
+  const cache = require('../src/core/scan-cache');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nf-cache-write-'));
+  t.after(() => {cache.configure(null);fs.rmSync(dir,{recursive:true,force:true});});
+  const index = path.join(dir,'symbols.json'), file = path.join(dir,'Game.exe');
+  fs.writeFileSync(file,'first second third');
+  cache.configure(index);
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  const rename = fs.promises.rename;
+  let writes = 0;
+  t.mock.method(fs.promises,'rename',async (from,to) => {
+    if (to === index && ++writes === 1) {
+      started.resolve();
+      await resume.promise;
+    }
+    return rename(from,to);
+  });
+  findMarkers(file,['first']);
+  const pending = [cache.flush()];
+  await started.promise;
+  for (const name of ['second', 'second', 'third']) {
+    findMarkers(file,[name]);
+    pending.push(cache.flush());
+  }
+  resume.resolve();
+  await Promise.all(pending);
+  await cache.flush();
+  assert.equal(JSON.parse(fs.readFileSync(index,'utf8')).entries.length, 3);
+  assert.equal(writes, 2);
+});
+
 test('browsing symbol cache survives restart, notices changed bytes and is disabled for install reads', async t => {
   const cache = require('../src/core/scan-cache');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nf-symbol-cache-'));

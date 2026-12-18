@@ -172,7 +172,8 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-safe-graphics="true"]) .component-filters:not([hidden]) {
-    animation: disclosure-enter 160ms var(--ease-fluid);
+    transition: opacity var(--dur-panel) var(--ease-fluid);
+    @starting-style { opacity: 0; }
   }
 }
 .component-filters .component-filter-item {
@@ -206,7 +207,8 @@
   border-radius: var(--radius-lg);
   background: var(--surface);
   box-shadow: var(--glass-rim), var(--shade);
-  overflow: hidden;
+  overflow: clip;
+  overflow-anchor: none;
 }
 .component-list table {
   table-layout: fixed;
@@ -257,8 +259,15 @@
   background: color-mix(in srgb, var(--header) 44%, transparent);
 }
 @media (prefers-reduced-motion: no-preference) {
-  :root:not([data-safe-graphics="true"]) .component-list tr[data-history] {
-    animation: disclosure-enter 150ms var(--ease-fluid);
+  :root:not([data-safe-graphics="true"]) .component-list [data-expanded] tr[data-history]:nth-child(-n+7) {
+    transition: opacity var(--dur-panel) var(--ease-fluid), background-color var(--dur-panel) var(--ease-fluid);
+    @starting-style { opacity: 0; }
+  }
+  :root:not([data-safe-graphics="true"]) .component-list tr[inert] {
+    opacity: 0;
+  }
+  :root:not([data-safe-graphics="true"]) .component-list tr[inert]:nth-child(-n+7) {
+    transition: opacity var(--dur-menu-exit) var(--ease-fluid);
   }
 }
 .component-list tr[data-history] td {
@@ -338,9 +347,10 @@
   min-width: 0;
 }
 .component-description > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+  line-height: 1.5;
   min-width: 0;
   flex: 1;
 }
@@ -384,7 +394,14 @@
   color: var(--accent-text);
   white-space: nowrap;
 }
-.component-source,
+.component-source {
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  color: var(--muted);
+}
 .component-condition {
   display: block;
   overflow: hidden;
@@ -404,8 +421,10 @@
 }
 .component-local-state::before {
   content: "";
-  width: 6px;
-  height: 6px;
+  width: 9px;
+  height: 9px;
+  scale: .92;
+  transition: background-color var(--dur-fast), border-color var(--dur-fast), scale var(--dur-panel) var(--ease-spring);
   border: 1px solid currentColor;
   border-radius: 50%;
 }
@@ -414,9 +433,11 @@
   font-weight: 500;
 }
 .component-local-state[data-state="cached"]::before {
+  scale: 1;
   border-color: var(--ready-ink);
   background: var(--ready-ink);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--ready-ink) 45%, transparent);
+  clip-path: polygon(0 48%, 16% 32%, 39% 55%, 84% 10%, 100% 26%, 39% 89%);
+  border-radius: 0;
 }
 .component-local-state[data-state="damaged"] {
   color: var(--warning-text);
@@ -463,13 +484,11 @@
   color: var(--muted);
   line-height: 1.3;
 }
-.component-action .download-active {
-  width: 100%;
-  max-width: 190px;
+.component-action:has(> .download-active) {
+  width: min(190px, 100%);
+  min-width: 0;
 }
-.component-action .download-active span {
-  font-size: var(--text-2xs);
-}
+.component-action .download-active { width: 100%; }
 .component-catalog .component-internal-toggle {
   justify-self: start;
   color: var(--muted);
@@ -491,6 +510,26 @@
   font-size: var(--text-xs);
   color: var(--muted);
   margin: 0;
+}
+.library-stale-note {
+  color: var(--warning-text);
+}
+.component-stale {
+  display: inline-block;
+  margin-inline-start: 6px;
+  padding: 1px 5px;
+  font-size: var(--text-2xs);
+  border-radius: 4px;
+  color: var(--warning-text);
+  background: color-mix(in srgb, var(--warning-text) 12%, transparent);
+}
+.library-status-banner[data-tone="info"] {
+  border-color: color-mix(in srgb, var(--accent) 28%, var(--border));
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+  color: var(--text);
+}
+.library-status-banner[data-tone="info"] > svg {
+  color: var(--accent-text);
 }
 .recent-additions-summary small { color: var(--muted); }
 .recent-additions-list {
@@ -529,27 +568,51 @@
   container: component-list / inline-size;
   min-width: 0;
 }
-.component-list {
-  overflow-anchor: none;
+/* The library page owns scrolling. Keep the column labels under its app bar
+   without adding a nested scroll area or covering keyboard-focused rows. */
+@container component-list (width > 900px) and (min-width: 64rem) {
+  .component-list thead {
+    position: sticky;
+    /* The scrollport already includes the app bar and the page inset. */
+    top: calc(0px - var(--page-gutter));
+    z-index: 1;
+    background: var(--panel-fill), var(--header);
+    box-shadow: 0 1px var(--border);
+  }
+  .component-list tbody :is(button, [tabindex]),
+  .component-list tbody tr {
+    scroll-margin-block-start: calc(22px + 1.55rem);
+  }
 }
+/* Keep the action stack within reach and use the rest for actual version and support data. */
 .component-list th:first-child {
-  width: 24%;
+  width: 26%;
 }
 .component-list th:nth-child(2) {
-  width: 20%;
+  width: 22%;
 }
 .component-list th:nth-child(3) {
-  width: 10%;
-}
-.component-list th:nth-child(4) {
-  width: 27%;
+  width: 7.5rem;
 }
 .component-list th:last-child {
-  width: 19%;
+  width: 12rem;
+}
+.component-list:lang(en) th:nth-child(3) {
+  width: 8.5rem;
+}
+.component-list:lang(en) th:last-child {
+  width: 13.5rem;
+}
+@container component-list (min-width: 92rem) {
+  .component-list th:first-child { width: 29%; }
+  .component-list th:nth-child(2) { width: 24%; }
+  .component-list th:nth-child(3) { width: 10%; }
+  .component-list th:last-child { width: 15.5rem; }
 }
 .component-list tbody tr[data-selected="true"] {
   background: var(--selected);
 }
+.component-interface,
 .component-project-summary,
 .component-software-summary {
   display: grid;
@@ -559,18 +622,26 @@
   font-size: var(--text-xs);
   line-height: 1.6;
 }
+.component-interface > span:first-child,
 .component-project-summary > span:first-child,
 .component-software-summary > span:first-child {
   color: var(--muted);
   white-space: nowrap;
 }
+.component-interface > span:last-child,
 .component-project-summary > span:last-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .component-software-summary .component-status {
   min-height: 20px;
+  font-weight: 600;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.component-software-summary + .component-interface {
+  margin-top: 1px;
 }
 .component-row-actions {
   display: flex;
@@ -583,7 +654,7 @@
   grid-template-columns: minmax(0, 1fr) auto 14px;
   align-items: center;
   gap: 5px;
-  width: 132px;
+  width: max(132px, 9.5rem);
   max-width: 100%;
   min-height: 28px;
   padding: 3px 8px;
@@ -625,9 +696,18 @@
   text-align: center;
 }
 .page-slot:has(> .library-page) { position: relative; }
+/* Keep update notifications away from the drawer's close and navigation controls. */
+@media (min-width: 800px) {
+  body:has(.page-slot:not([hidden]) > .component-sheet) .toast-stack {
+    right: 518px;
+  }
+  body:has(.page-slot:not([hidden]) > .component-sheet) .toast {
+    max-width: min(400px, calc(100vw - 536px));
+  }
+}
 .page-slot > .component-sheet {
   position: absolute;
-  inset: var(--appbar-height) 0 0;
+  inset: 0;
   z-index: 3;
   margin: 0;
   display: flex;
@@ -751,8 +831,13 @@
   outline-offset: -2px;
   box-shadow: none;
 }
+.component-drawer-content {
+  display: flex;
+  flex-direction: column;
+}
 .component-drawer-body {
-  padding: 15px 18px 0;
+  container: component-detail / size;
+  padding: 13px 18px 0;
   overflow-y: auto;
   overscroll-behavior: contain;
   min-height: 0;
@@ -761,7 +846,8 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-safe-graphics="true"]) .component-drawer-content {
-    animation: tab-enter 160ms var(--ease-fluid);
+    transition: opacity var(--dur-panel) var(--ease-fluid), transform var(--dur-panel) var(--ease-fluid);
+    @starting-style { opacity: .86; transform: translateY(3px); }
   }
 }
 .component-copy-row {
@@ -774,30 +860,6 @@
 .component-copy-row > :first-child {
   flex: 1;
   min-width: 0;
-}
-.component-drawer .component-copy-chip {
-  flex: none;
-  width: 24px;
-  height: 24px;
-  min-height: 24px;
-  min-width: 24px;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  box-shadow: none;
-  color: var(--muted);
-}
-.component-drawer .component-copy-chip:hover:enabled {
-  background: var(--hover);
-  border-color: var(--border);
-  color: var(--text);
-  box-shadow: none;
-}
-.component-drawer .component-copy-chip[data-copied="true"] {
-  color: var(--accent-text);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  border-color: color-mix(in srgb, var(--accent) 34%, transparent);
 }
 .component-drawer > footer {
   padding: 11px 18px;
@@ -848,9 +910,34 @@
   line-height: 1.55;
 }
 .component-drawer .component-detail-purpose {
-  margin: 0 0 14px;
+  margin: 0 0 11px;
   color: var(--muted);
 }
+.component-drawer .component-essentials {
+  gap: 7px 12px;
+  padding-block: 9px;
+  margin-bottom: 12px;
+}
+.component-drawer .component-provenance {
+  margin: 14px 0 0;
+}
+.component-drawer .component-build-summary strong {
+  margin-inline-end: 4px;
+  color: var(--accent-text);
+  font-weight: 600;
+}
+/* Measure available drawer space after the title and download controls have wrapped. */
+@container component-detail (height < 30rem) {
+  .component-drawer-content > .component-verdict {
+    order: -1;
+    margin-bottom: 10px;
+  }
+  .component-drawer .component-essentials { margin-bottom: 0; }
+  .component-verdict .component-verdict-facts { gap: 4px; }
+  .component-verdict .component-verdict-facts dd { line-height: 1.45; }
+  .component-verdict .component-evidence-note { margin-top: 5px; line-height: 1.4; }
+}
+
 .component-detail-meta {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -884,7 +971,29 @@
   font-size: var(--text-md);
   font-weight: 600;
 }
+.component-detail-meta code {
+  font-variant-numeric: tabular-nums;
+  font-size: var(--text-xs);
+  color: var(--accent-text);
+}
+.component-file-details h4 {
+  margin: 16px 0 5px;
+  font-size: var(--text-sm);
+}
+.component-detail-section .component-peer {
+  color:var(--accent-text);
+  margin-top:6px;
+  max-width:100%;
+  white-space:normal;
+  overflow-wrap:anywhere;
+  text-align:start;
+}
+.component-source-role {
+  font-size: var(--text-xs);
+  color: var(--muted);
+}
 .component-source-detail {
+  flex-basis: 100%;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -909,7 +1018,7 @@
   border-bottom: 1px solid var(--border);
 }
 .component-drawer .component-detail-section {
-  padding: 15px 0;
+  padding: 12px 0;
   font-size: var(--text-sm);
 }
 .component-drawer h3 {
@@ -969,7 +1078,7 @@
 }
 .component-verdict-facts > div {
   display: grid;
-  grid-template-columns: 56px minmax(0, 1fr);
+  grid-template-columns: 4.4rem minmax(0, 1fr);
   gap: 8px;
 }
 .component-verdict-facts dt {
@@ -1100,7 +1209,7 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-safe-graphics="true"]) .component-scrim {
-    transition: opacity 220ms var(--ease-fluid);
+    transition: opacity var(--dur-dialog) var(--ease-fluid);
     @starting-style { opacity: 0; }
   }
   :root:not([data-safe-graphics="true"]) .component-sheet:has(.component-drawer.is-closing) .component-scrim {
@@ -1109,7 +1218,7 @@
   }
   :root:not([data-safe-graphics="true"]) .component-drawer {
     transform: translateX(0);
-    transition: transform 240ms var(--ease-fluid);
+    transition: transform var(--dur-dialog) var(--ease-fluid);
     @starting-style { transform: translateX(100%); }
   }
   :root:not([data-safe-graphics="true"]) .component-drawer.is-closing {
@@ -1203,7 +1312,7 @@
     max-width: 180px;
   }
 }
-@container component-list (max-width:900px) {
+@container component-list (max-width: 900px) or (width < 64rem) {
   .component-list table,
   .component-list tbody {
     display: block;
@@ -1213,7 +1322,7 @@
   }
   .component-list tr {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 110px;
+    grid-template-columns: minmax(0, 1fr) max-content;
     gap: 6px 10px;
     padding: 12px;
     border-bottom: 1px solid var(--border);
@@ -1360,6 +1469,19 @@
 .source-settings footer small { display: flex; align-items: center; gap: 6px; }
 .source-settings footer svg { flex: none; }
 .source-settings footer button { margin-inline-start: auto; }
+.component-access .access-summary, .component-access .access-entry {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+}
+.access-summary strong, .access-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.access-summary svg { color: var(--accent-text); }
+.access-actions { justify-content: flex-end; flex-wrap: wrap; }
+.component-access .error { margin: 0; }
 @container download-sources (min-width: 42rem) {
   .source-settings form { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); }
   .source-settings .source-options { grid-area: 1 / 2; }

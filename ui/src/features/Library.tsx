@@ -1,12 +1,21 @@
 import { t, dateTime } from "../i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { FileUp, HardDrive, Trash2, Globe, GitBranch, ChevronDown, ChevronRight, History, RefreshCw, TriangleAlert } from "lucide-react";
+import { FileUp, HardDrive, Trash2, Globe, GitBranch, ChevronDown, ChevronRight, History, RefreshCw, TriangleAlert, Info } from "lucide-react";
 import { getBridge } from "../bridge";
 import { useWindowReturn } from "../useWindowReturn";
 import { Checkbox, Empty, Loading, Modal, Select } from "../components";
 import { errorText, size } from "../domain";
 import { LibraryComponents } from "./LibraryComponents";
+import { ComponentAccess, VersionSource, useTimeLeft } from "./ComponentAccess";
 import { catalogAdditionResolver, groupLibrary, latestSourceAdditions, updateReadiness } from "./libraryCatalog";
+import {
+  INVALID_TOKEN_ERROR,
+  RATE_LIMIT_ERROR,
+  describeLibraryUpdates,
+  lastReleaseCheck,
+  primaryUpdateNotice,
+  type UpdateStatusBanner,
+} from "./libraryUpdateStatus";
 import type { ComponentAddition, ComponentAdditions, Library as LibraryData, MessageFn, NoticeAction, RemovableVersion, Updates } from "../types";
 import type { Run } from "./Games";
 
@@ -15,7 +24,6 @@ function additionReadiness(resolve:ReturnType<typeof catalogAdditionResolver>, i
   return t(match ? updateReadiness(match.row,gpu.sm || null,gpu.nvidiaPresent) : "待核验");
 }
 
-const rateLimitError = "GitHub 请求已限流";
 const noCandidates: Updates["candidates"] = [];
 
 
@@ -27,27 +35,40 @@ function additionLabel(item: ComponentAddition, definitions?: LibraryData["defin
   return [t(definitions?.[item.component]?.name || item.component), item.version].join(" · ");
 }
 
-function lastReleaseCheck(result?: Updates | null) {
-  const index = result?.checkedAt || "";
-  const published = result?.publishedCheck?.checked ? result.publishedCheck.at : "";
-  return published > index ? published : index;
+function StatusBannerRow({ banner, active }: { banner: UpdateStatusBanner; active: boolean }) {
+  const ms = useTimeLeft(active ? banner.countdownUntil : undefined);
+  const ready = !!(active && banner.countdownUntil && ms <= 0);
+  if (ready && banner.id === "api-cooldown-background") return null;
+  const tone = ready ? "info" : banner.tone;
+  const Icon = tone === "info" ? Info : TriangleAlert;
+  return (
+    <div
+      className="warning-banner library-status-banner"
+      data-status-kind={banner.kind}
+      data-tone={tone}
+      role="status"
+      title={banner.title}
+    >
+      <Icon size={16} aria-hidden="true" />
+      <span>
+        {ready ? t("上次刷新遇到 GitHub 限流，现在可以重新检查版本。") : banner.text}
+        {banner.countdownUntil && ms > 0 && " " + (ms > 60000
+          ? t("约剩 {0} 分钟。", [Math.ceil(ms / 60000)])
+          : t("剩余约 {0} 秒", [Math.ceil(ms / 1000)]))}
+      </span>
+    </div>
+  );
 }
 
-function rateLimitNotice(result: Updates) {
-  if (
-    !result.nextCheckAt ||
-    !result.errors.some((e) => e.message === rateLimitError)
-  )
-    return "";
-  if (Date.now() >= result.nextCheckAt) return t("上次刷新遇到 GitHub 限流，现在可以重新检查版本。");
-  if (result.publishedCheck?.checked) {
-    const {checked,total} = result.publishedCheck;
-    return t("已从 {0}/{1} 个项目发布页核对最新正式版。完整版本列表可在 {2} 后刷新，已有校验值的版本仍可下载。",
-      [String(checked),String(total),dateTime(result.nextCheckAt)]);
-  }
-  return t("GitHub 暂时限制了版本查询，{0} 后可重新检查。已有校验值的版本仍可下载。", [
-    dateTime(result.nextCheckAt),
-  ]);
+function UpdateStatusBanners({ active, banners }: { active: boolean; banners: UpdateStatusBanner[] }) {
+  if (!banners.length) return null;
+  return (
+    <>
+      {banners.map(banner => (
+        <StatusBannerRow key={banner.id} banner={banner} active={active} />
+      ))}
+    </>
+  );
 }
 
 function libraryError(
@@ -100,8 +121,13 @@ export function Library({
     if (!active) {
       setViewingAdditions(null);
       setLocation(null);
+      cacheRequest.current++;
+      setCache(undefined);
+      setLoadingCache(false);
     }
   }, [active]);
+  const cacheButton = useRef<HTMLButtonElement>(null);
+  const cacheRequest = useRef(0);
   const [cache, setCache] = useState<LibraryData["cache"]>();
   const [loadingCache, setLoadingCache] = useState(false);
   const [removalOpen, setRemovalOpen] = useState(false);
@@ -137,7 +163,7 @@ export function Library({
     if (!active) return;
     let alive = true;
     getBridge()
-      .libraryComponents()
+      .libraryComponents(undefined, "catalog")
       .then((r) => {
         if (alive) {
           if (!r.ok) throw Error(libraryError(r, t("组件读取失败")));
@@ -162,30 +188,35 @@ export function Library({
     let alive = true;
     // Use the physical GPU, never the user's chosen tuning profile. This cached
     // hardware read runs independently and does not hold up the component list.
+    const updateGpu = (sm?: string | null, nvidiaPresent?: boolean | null) => {
+      if (!alive) return;
+      // A warm tab switch normally gets the same adapter before the catalog.
+      // Avoid rendering the previous catalog again while the new one loads.
+      setGpu(current => current.sm === sm && current.nvidiaPresent === nvidiaPresent
+        ? current : {sm, nvidiaPresent});
+    };
     getBridge()
       .enhancedHardware(false, false)
       .then((result) => {
-        if (alive) {
-          const adapter = result.ok ? result.hardware?.gpu : undefined;
-          setGpu({sm: adapter?.architecture?.sm, nvidiaPresent: adapter?.nvidiaPresent});
-        }
+        const adapter = result.ok ? result.hardware?.gpu : undefined;
+        updateGpu(adapter?.architecture?.sm, adapter?.nvidiaPresent);
       })
-      .catch(() => {
-        if (alive) setGpu({});
-      });
+      .catch(() => updateGpu());
     return () => {
       alive = false;
     };
   }, [active, rev, refreshToken, returnRevision]);
   const refresh = () => setRev((v) => v + 1);
   const openCache = async () => {
+    const request = ++cacheRequest.current;
     setLoadingCache(true);
     try {
       const result = await getBridge().libraryCacheInfo();
+      if (request !== cacheRequest.current) return;
       if (!result.ok || !result.cache) throw Error(libraryError(result,t("组件读取失败")));
       setCache(result.cache);
-    } catch (cause) { message(errorText(cause),"error"); }
-    finally { setLoadingCache(false); }
+    } catch (cause) { if (request === cacheRequest.current) message(errorText(cause),"error"); }
+    finally { if (request === cacheRequest.current) setLoadingCache(false); }
   };
   const cleanCache = async () => {
     setCleaning(true);
@@ -202,9 +233,6 @@ export function Library({
   const cacheRows = cache?.packages.filter(row=>(!cacheComponent||row.component===cacheComponent) &&
     (cacheAge==="0"||Date.parse(row.lastUsedAt||row.at||"")<Date.now()-Number(cacheAge)*86400000)) || [];
   const cacheComponents = [...new Set(cache?.packages.map(row=>row.component)||[])];
-  const visibleErrors = updates ? updates.errors : [];
-  const rateNotice =
-    updates && rateLimitNotice({ ...updates, errors: visibleErrors });
   const checkUpdates = useCallback(
     async (notify = true, definitions?: LibraryData["definitions"]) => {
       setChecking(true);
@@ -215,11 +243,10 @@ export function Library({
         if (r.cancelled) {
           if (notify) message(r.message || t("已取消检查，保留上次结果。"), "info");
         } else if (notify) {
-          const errors = r.errors;
-          let sourceNotice = rateLimitNotice({...r, errors});
+          let sourceNotice = primaryUpdateNotice(r);
           if (!sourceNotice && r.cached && r.nextCheckAt)
             sourceNotice = t("已显示上次检查结果。可在 {0} 后重新检查。", [dateTime(r.nextCheckAt)]);
-          if (!sourceNotice && errors.length)
+          if (!sourceNotice && r.errors.length)
             sourceNotice = t("部分来源检查失败，请查看组件库中的来源提示。");
           let releaseNotice = "";
           const fresh = r.freshAdditions || [];
@@ -265,6 +292,7 @@ export function Library({
     },
     [message, locate, navigate, data, gpu],
   );
+  const updateSummary = useMemo(() => describeLibraryUpdates(updates), [updates]);
   const toolbar = (
     <div className="inline-actions library-actions">
       {checking ? (
@@ -281,7 +309,7 @@ export function Library({
       <button type="button" onClick={() => setViewingAdditions(recent || {checkedAt: "", items: []})} data-recent-additions="">
         <History size={15} aria-hidden="true" />{t("最近新增")}{!!recent?.items.length && <span className="managed-count">{recent.items.length}</span>}
       </button>
-      <button type="button" disabled={busy || checking || loadingCache || !data} onClick={() => void openCache()}>
+      <button type="button" ref={cacheButton} aria-busy={loadingCache || undefined} disabled={busy || checking || loadingCache || !data} onClick={() => void openCache()}>
         <HardDrive size={15} aria-hidden="true" />
         {t("缓存管理")}
       </button>
@@ -309,11 +337,26 @@ export function Library({
           {t("下载只加入组件库；选择版本和应用配置请前往游戏页。")}
         </p>
         <small className="library-update-status">
-          {lastReleaseCheck(updates)
-            ? t("上次检查：{0}", [dateTime(lastReleaseCheck(updates))])
+          {updateSummary.lastCheckAt
+            ? t("上次检查：{0}", [dateTime(updateSummary.lastCheckAt)])
             : t("尚未获取组件版本，可检查更新。")}
         </small>
+        {!updateSummary.neverChecked && (
+          <small className="library-update-status" data-last-success="">
+            {updateSummary.lastSuccessAt
+              ? updateSummary.lastSuccessScope === "partial"
+                ? t("最后成功时间：{0}（部分来源）", [dateTime(updateSummary.lastSuccessAt)])
+                : t("最后成功同步：{0}", [dateTime(updateSummary.lastSuccessAt)])
+              : t("最后成功时间：尚无记录（首次无缓存）")}
+          </small>
+        )}
+        {updateSummary.staleCount > 0 && (updateSummary.indexProblem || updateSummary.partialSources || updateSummary.rateLimited) && (
+          <small className="library-update-status library-stale-note" data-stale-count={updateSummary.staleCount}>
+            {t("保留旧记录 {0} 条", [updateSummary.staleCount])}
+          </small>
+        )}
         {recent && <small className="library-update-status">{t("最近新增于 {0}", [dateTime(recent.checkedAt)])}</small>}
+        {updates && <VersionSource updates={updates}/>}
       </div>
       {updates?.withdrawn?.map(row =>
         <div className="warning-banner" role="note" key={row.provider + row.tag + row.packageId}>
@@ -321,7 +364,12 @@ export function Library({
           <span>{t("{0} {1} 已退出上游正式发布列表。本地版本已保留，可在游戏页选择其他版本并预览。",
             [t(data?.definitions[row.component]?.name || row.component), row.tag])}</span>
         </div>)}
-      <DownloadSources message={message}/>
+      <DownloadSources message={message}>
+        {active && updates?.access && <ComponentAccess access={updates.access} quota={updates.quota}
+          disabled={busy || checking} message={message} changed={(access, quota) =>
+            setUpdates(prev => prev && {...prev, access, quota, accessProblem:undefined, apiNextCheckAt:undefined,
+              errors:prev.errors.filter(e=>e.message !== INVALID_TOKEN_ERROR && e.message !== RATE_LIMIT_ERROR)})}/>}
+      </DownloadSources>
       {!data && toolbar}
       {active && viewingAdditions && (
         <Modal title={viewingAdditions.sourceSummary ? "版本适配状态" : "最近新增"} onClose={() => setViewingAdditions(null)}>
@@ -384,9 +432,9 @@ export function Library({
         onVersionsRemoved();
         message(t("已删除 {0} 个本地版本。", [count]) + (warning ? ' ' + warning : ''), warning ? 'info' : 'ok');
       }}/>}
-      {cache && data && (
+      {active && cache && data && (
         <Modal
-          title="组件缓存管理"
+          title="组件缓存管理" returnFocus={cacheButton}
           onClose={() => !cleaning && setCache(undefined)}
           closeDisabled={cleaning}
           footer={<>
@@ -423,15 +471,7 @@ export function Library({
       ) : (
         data && (
           <>
-            {rateNotice && <div className="warning-banner" role="status"><TriangleAlert size={16} aria-hidden="true" /><span>{rateNotice}</span></div>}
-            {visibleErrors
-              .filter((e) => !(rateNotice && e.message === rateLimitError))
-              .map((e) => (
-                <div key={e.provider} className="warning-banner" role="status">
-                  <TriangleAlert size={16} aria-hidden="true" />
-                  <span>{e.provider}: {t(e.message)}</span>
-                </div>
-              ))}
+            {updates && <UpdateStatusBanners active={active} banners={updateSummary.banners} />}
             <LibraryComponents
               active={active}
               data={data}
@@ -516,7 +556,8 @@ function VersionRemoval({onClose, onRemoved}: {onClose:()=>void; onRemoved:(coun
   </Modal>;
 }
 
-function DownloadSources({ message }: { message: MessageFn }) {
+function DownloadSources({ message, children }: { message: MessageFn; children: React.ReactNode }) {
+  const [open,setOpen] = useState(false);
   const [saved,setSaved] = useState(()=>({
     mirror:localStorage.getItem("neuralframe.githubMirror") || "",
     priority:localStorage.getItem("neuralframe.downloadSourcePriority") === "official" ? "official" : "mirror"
@@ -543,7 +584,7 @@ function DownloadSources({ message }: { message: MessageFn }) {
     setSaved(next);setDraft(next);setError("");
     message(t("下载设置已保存。"), "ok");
   };
-  return <details className="source-settings">
+  return <details className="source-settings" onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary><Globe size={17}/><strong>{t("下载源设置")}</strong><span>{t(!saved.mirror ? "GitHub 直连" : saved.priority==="official" ? "GitHub 优先" : "镜像优先")}</span><ChevronDown size={16}/></summary>
     <form onSubmit={save} noValidate>
       <label className="source-address"><span>{t("自定义下载镜像前缀")}</span>
@@ -559,5 +600,6 @@ function DownloadSources({ message }: { message: MessageFn }) {
       <footer><small><GitBranch size={14}/>{t(prefix ? "文件指纹来自官方元数据" : "未配置镜像，使用 GitHub 直连。")}</small>
         <button type="submit" className="primary" disabled={!changed}>{t("保存下载设置")}</button></footer>
     </form>
+    {open && children}
   </details>;
 }

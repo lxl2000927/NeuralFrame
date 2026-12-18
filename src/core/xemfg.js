@@ -149,6 +149,8 @@ async function install(options) {
     const manifest = apply.beginManifest(gameDir, exePath, api, { requireSameExe: true });
     if (manifest.route && manifest.route !== 'xemfg') throw conflict(manifest.route);
     const old = manifest.graphicsRoute;
+    const reserved = require('./reserved-proxies').reservation(local(PROXY));
+    if (reserved && !old) throw fail(reserved);
     const packageId = graphics.mfgPackageId ?? old?.mfgPackageId;
     const selected = await require('./engine-packages').xeMfgSelection(packageId,options);
     const intelPackageId=graphics.intelPackageId ?? old?.intelPackageId;
@@ -172,7 +174,10 @@ async function install(options) {
       const rel = path.relative(gameDir,dest);
       const owned=old?.files?.[rel];
       if (fs.existsSync(dest) && !(owned && (name===PROXY && require('./engine-packages').identify('mfg-universal',owned,options.userDataDir).verified ||
-          pack===intel && owned===(old.intelPackageId ? old.intelFiles?.[member]?.sha256 : release.item.sha256)))) throw conflict(name);
+          pack===intel && owned===(old.intelPackageId ? old.intelFiles?.[member]?.sha256 : release.item.sha256)))) {
+        if (name === PROXY) throw fail(require('./reserved-proxies').occupied(dest) + ' XeMFG 需要此入口，请在原工具中核对。');
+        throw conflict(name);
+      }
       const src = name === PROXY && selected ? selected.filePath : pack===intel && sdk ? sdk.source(member) : journal.safePath(options.payloadDir, item.path);
       if (!matches(src, item)) {
         throw Object.assign(fail('请重新准备组件：' + pack.name), { dependencies: ['runtime:' + pack.id] });

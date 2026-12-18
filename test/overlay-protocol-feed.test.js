@@ -7,6 +7,22 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const protocol = require('../src/overlay-protocol');
 
+test('overlay conversion preserves every color and alpha pair and the frame header', () => {
+  const height = Math.ceil(65536 / protocol.WIDTH);
+  const input = Buffer.alloc(protocol.WIDTH * height * 4);
+  const expected = Buffer.alloc(input.length);
+  for (let pair = 0; pair < 65536; pair++) {
+    const alpha = pair >> 8, blue = pair & 255, green = 255 - blue, red = blue ^ 85;
+    const convert = channel => Math.min(255, Math.round(channel * (alpha ? 255 / alpha : 0)));
+    input.set([blue,green,red,alpha], pair * 4);
+    expected.set([convert(red),convert(green),convert(blue),alpha], pair * 4);
+  }
+  const packet = protocol.frame(input,protocol.WIDTH,height,42);
+  assert.deepEqual(Array.from({length:6}, (_, i) => packet.readUInt32LE(i*4)),
+    [protocol.FRAME_MAGIC,1,42,protocol.WIDTH,height,input.length]);
+  assert.deepEqual(packet.subarray(24), expected);
+});
+
 const tool = (i, over = {}) => ({
   id: 301 + i, kind: i === 0 ? 1 : 0, effect: 'Feeder 0.15.1', name: 'Control ' + i,
   min: 0, max: 1, step: 1, value: 0, available: true, ...over

@@ -7,6 +7,31 @@ const path = require('node:path');
 const { GameInspection } = require('../src/core/game-inspection');
 const { writePe } = require('./fixtures/pe');
 
+test('worker title probes read only the selected PE and retain trusted layouts without a version name',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nf-title-evidence-'));
+  const service=new GameInspection();
+  t.after(async()=>{await service.close();fs.rmSync(dir,{recursive:true,force:true});});
+  const exe=writePe(path.join(dir,'Satisfactory.exe'),{text:'D3D12CreateDevice',version:'1.2.3.4'});
+  const bytes=fs.readFileSync(exe);
+  bytes.writeUInt32LE(256,0x264);
+  bytes.write('ProductName\0Satisfactory\0',0x320,'utf16le');
+  fs.writeFileSync(exe,bytes);
+  const read=rel=>service.run('title',dir,{exe:rel});
+  assert.deepEqual(await read(path.basename(exe)),{productName:'Satisfactory'});
+  assert.equal((await service.run('scan',dir,{readProduct:true})).productName,'Satisfactory');
+  assert.equal((await service.run('scan',dir)).productName,undefined);
+  for (const bad of ['../Satisfactory.exe',exe,'Satisfactory.dll',null]) assert.deepEqual(await read(bad),{});
+  const silver=path.join('SilverPalace','Binaries','Win64','SilverPalaceClient-Win64-Shipping.exe');
+  writePe(path.join(dir,silver),{bitness:32});
+  assert.equal((await read(silver)).clientTitle,undefined);
+  writePe(path.join(dir,silver));
+  assert.deepEqual(await read(silver),{clientTitle:'Silver Palace'});
+  writePe(path.join(dir,'AzurPromilia.exe'));
+  assert.equal((await read('AzurPromilia.exe')).clientTitle,undefined);
+  fs.mkdirSync(path.join(dir,'AzurPromilia_Data'));
+  assert.deepEqual(await read('AzurPromilia.exe'),{clientTitle:'Azur Promilia'});
+});
+
 test('background-only scans persist symbol results and invalidate changed executables after restart', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nf-background-symbols-'));
   let service = new GameInspection();
@@ -86,6 +111,17 @@ test('background inspection shares pending reads but refresh sees changed files'
   assert.equal((await failedStatus).status.ok, false);
   service.setHardware(hardware('RTX 5090', 32768));
   assert.equal((await service.run('inspect', dir, {payloadDir})).status.ok, true);
+});
+
+test('invalid scan options fail only the offending request, not the queued selection', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nf-inspection-options-'));
+  const service = new GameInspection();
+  t.after(async () => {await service.close(); fs.rmSync(dir, {recursive:true, force:true});});
+  writePe(path.join(dir, 'Game.exe'), {text:'D3D12CreateDevice'});
+  const failed = assert.rejects(service.run('scan', dir, {userDataDir:42}), {code:'ERR_INVALID_ARG_TYPE'});
+  const next = service.run('scan', dir, {}, 'selection');
+  const [, result] = await Promise.all([failed, next]);
+  assert.equal(result.chosen.apiLabel, 'DirectX 12');
 });
 
 test('stopping inspection settles pending work and rejects further requests', async () => {

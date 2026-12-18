@@ -7,6 +7,7 @@ const {DEFINITIONS,builtins,requiredPackageFiles}=require('./component-definitio
 const {componentCompatibility,modelRequirements}=require('./component-compatibility');
 const { componentRecordPath } = require('./component-record-path');
 const { pathKey } = require('./path-key');
+const {catalogPresence,validMember}=require('./catalog-presence');
 const key=p=>path.resolve(p).toLowerCase();
 const hash=x=>crypto.createHash('sha256').update(x).digest('hex');
 const fail=m=>Object.assign(Error(m),{code:'errComponentLibrary'});
@@ -33,7 +34,7 @@ function readSeed(file) {
     throw error;
   }
 }
-function safe(root,rel){if(typeof rel!=='string'||!rel||path.isAbsolute(rel)||rel.split(/[\\/]/).some(p=>!p||p==='..'||p==='.'||/[:<>"|?*]/.test(p)))throw fail('无效的组件路径');return journal.safePath(root,rel);}
+function safe(root,rel){if(!validMember(rel))throw fail('无效的组件路径');return journal.safePath(root,rel);}
 function temporaryCacheDirectories(root) {
   return ['partial-downloads', 'runtime/partial-downloads', 'downloads', 'staging'].map(rel => safe(root, rel));
 }
@@ -294,6 +295,24 @@ class ComponentLibrary {
   profileFile(dir){if(typeof dir!=='string'||!path.isAbsolute(dir)||!fs.existsSync(dir))throw fail('无效的游戏目录');return componentRecordPath(path.join(this.root,'games'),dir);}
   profile(dir) {
     const p = read(this.profileFile(dir), {schema:1,dir:path.resolve(dir),selected:{},history:[]});
+    return this.resolveProfile(dir,p);
+  }
+  // Slow or disconnected game volumes must not block the desktop while the
+  // editor reads the selected versions. Mutations still use profile() above.
+  async profileForView(dir) {
+    if(typeof dir!=='string'||!path.isAbsolute(dir)) throw fail('无效的游戏目录');
+    const stat=await fs.promises.stat(dir).catch(()=>null);
+    if (!stat?.isDirectory()) throw fail('无效的游戏目录');
+    const file=componentRecordPath(path.join(this.root,'games'),dir);
+    let p;
+    try { p=JSON.parse(await fs.promises.readFile(file,'utf8')); }
+    catch(error) {
+      if (error.code!=='ENOENT') throw fail('组件记录损坏：'+path.basename(file));
+      p={schema:1,dir:path.resolve(dir),selected:{},history:[]};
+    }
+    return this.resolveProfile(dir,p);
+  }
+  resolveProfile(dir,p) {
     if (p?.schema !== 1 || typeof p.dir !== 'string' || !path.isAbsolute(p.dir) ||
         pathKey(p.dir) !== pathKey(dir) || !p.selected || !Array.isArray(p.history)) throw fail('游戏组件选择记录损坏');
     if (!p.pendingPreset) return p;
@@ -351,16 +370,24 @@ class ComponentLibrary {
     }
     return clean;
   }
-  async select(dir, selection, reviewed) {
-    const clean = await this.validateSelection(selection);
-    const catalog = this.catalog(), used = new Set(Object.values(clean));
+  async markUsed(selection) {
+    const used = new Set(Object.values(selection).filter(Boolean));
     if (used.size) {
+      const catalog = this.catalog();
       const at = new Date().toISOString();
       for (const pkg of catalog.packages) if (used.has(pkg.id)) pkg.lastUsedAt = at;
       await journal.atomicJson(path.join(this.root,'catalog.json'),catalog);
     }
+  }
+  async select(dir, selection, reviewed) {
+    const clean = await this.validateSelection(selection);
+    // A reviewed deployment records usage only after confirmation and disk
+    // verification. The local marker keeps the selection tied to rollback.
     if (reviewed) await this.savePresetChoices(dir,reviewed.changes,reviewed.expected);
-    else await journal.atomicJson(this.profileFile(dir),{...this.profile(dir),selected:clean});
+    else {
+      await journal.atomicJson(this.profileFile(dir),{...this.profile(dir),selected:clean});
+      await this.markUsed(clean);
+    }
     return {ok:true};
   }
   referencedPackages(packages, extraGameDirectories = [], inspectManifest) {
@@ -508,15 +535,22 @@ class ComponentLibrary {
     } catch { warning = '组件记录已更新，部分临时文件稍后重试清理。'; }
     return warning;
   }
-  async list(dir){await this.init();const checks=require('./component-patches').index(this.userData);
-    const packages=this.catalog().packages.map(p=>({...p,compatibility:this.compatibility(p,checks),engine:['encore','mfg-universal'].includes(p.component)?require('./engine-packages').describe(p.component,p,this.userData,checks):undefined,modelRequirements:modelRequirements(p),present:p.files.every(f=>{
-    try {
-      const stat = fs.statSync(safe(this.directory(p),f.rel));
-      return stat.isFile() && (f.size == null || stat.size === f.size);
-    } catch { return false; }
-  })}));
+  async list(dir,{includeCache=true}={}) {
+    await this.init();
+    const checks=require('./component-patches').index(this.userData);
+    const root=path.join(this.root,'packages');
+    const present=catalogPresence(root);
+    const packages=this.catalog().packages.map(p=>{
+      const base=validMember(p.id) && path.join(root,p.id);
+      return {...p,compatibility:this.compatibility(p,checks),
+        engine:['encore','mfg-universal'].includes(p.component)
+          ? require('./engine-packages').describe(p.component,p,this.userData,checks) : undefined,
+        modelRequirements:modelRequirements(p),
+        present:!!base && p.files.every(f=>present(base,f.rel,f.size))};
+    });
     return {ok:true,root:this.root,definitions:DEFINITIONS,packages,warnings:this.warnings||[],profile:dir?this.profile(dir):null,
-      ...(!dir && {cache:this.cacheInfo(undefined, packages)})};}
+      ...(!dir && includeCache && {cache:this.cacheInfo(undefined, packages)})};
+  }
   async apply(dir,selection,options){return require('./component-deploy').applySelection(this,dir,selection,options);}
   async rollback(dir,snapshotId){return require('./component-deploy').rollback(this,dir,snapshotId);}
 }

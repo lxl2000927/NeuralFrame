@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Activity,
   ArrowRight,
@@ -11,19 +11,20 @@ import {
   SunMedium,
 } from "lucide-react";
 import { t } from "../i18n";
-import { diagnosticChecks, diagnosticConflicts, vramEstimateLevel } from "../diagnostics";
+import { motionEnabled } from "../motion";
+import { type diagnosticSummary, type graphicsBlockers, vramMeter } from "../diagnostics";
 import { formatForeignInstall } from "./GameSetup";
-import type { StatusDiagnostics } from "../types";
+import type { Details, Status, StatusDiagnostics } from "../types";
+import { Facts, targetArchitecture, workingResolution } from "./TechnicalFacts";
+import { frameModeLabel } from "./PendingSetting";
+import { PreflightCheckList } from "./PreflightChecks";
+import { savedFrameMode } from "./runtimeReadings";
+import "./GameReports.css";
 
-const checkIcons = [
-  ShieldAlert,
-  Link2,
-  Activity,
-  SunMedium,
-  HardDrive,
-  Gauge,
-  RotateCcw,
-];
+const checkIcons = {
+  conflicts: ShieldAlert, streamline: Link2, motion: Activity, hud: SunMedium,
+  memory: HardDrive, reflex: Gauge, backup: RotateCcw,
+};
 
 function DiagnosticValue({ text }: { text: string }) {
   const last = text.slice(-1);
@@ -33,7 +34,14 @@ function DiagnosticValue({ text }: { text: string }) {
 }
 
 export function DiagnosticsPanel({
+  report,
   diagnostics,
+  status,
+  details,
+  pending,
+  pendingMode,
+  selectedBlocks,
+  selectedTarget,
   busy = false,
   onRefresh,
   onFixEarlyLoad,
@@ -41,6 +49,13 @@ export function DiagnosticsPanel({
   onOpenComponents,
 }: {
   diagnostics: StatusDiagnostics;
+  report: ReturnType<typeof diagnosticSummary>;
+  status: Status;
+  details?: Details;
+  pending: boolean;
+  pendingMode?: string | number;
+  selectedBlocks?: ReturnType<typeof graphicsBlockers>;
+  selectedTarget?: string;
   busy?: boolean;
   onRefresh?: () => void;
   onFixEarlyLoad?: () => void;
@@ -48,49 +63,98 @@ export function DiagnosticsPanel({
   onOpenComponents?: () => void;
 }) {
   const evidenceRef = useRef<HTMLDetailsElement>(null);
+  const firstBlockerRef = useRef<HTMLLIElement>(null);
+  const highlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [highlightedBlocker, setHighlightedBlocker] = useState(false);
+  useEffect(() => () => {
+    if (highlightTimer.current !== null) clearTimeout(highlightTimer.current);
+  }, []);
   const d = diagnostics.coExecution || {};
-  const conflictRows = diagnosticConflicts(diagnostics);
+  const {conflictRows, preflightChecks, preflightBlockers, errorLogs, blockers, firstBlocker, budgetLevel, checks, attention} = report;
   const conflicts = conflictRows?.length || 0;
-  const errors = diagnostics.errorLogs?.length || 0;
+  const errors = errorLogs?.length || 0;
+  const blockingConflict = blockers > 0;
+  // Keep the focused row mounted when the full diagnostic probe resolves.
+  // Two EXEs can each have a different missing file with the same check ID.
+  const selectionChecks = selectedBlocks?.checks || [];
+  const hasPreflightBlock = preflightBlockers > 0 || selectionChecks.length > 0;
+  const installedChecks = preflightChecks.filter(item => selectedTarget || !selectionChecks.some(check => check.id === item.id));
+  const focusId = selectionChecks[0]?.id;
   const foreignInstalls = diagnostics.foreignInstalls || [];
   const earlyLoad = diagnostics.reshadeEarlyLoad;
   const budget = d.vramBudget;
-  const budgetLevel = vramEstimateLevel(budget);
-  const combinedTone = diagnostics.combinedStatus === "verified" ? "ok"
+  const verified = diagnostics.combinedStatus === "verified";
+  const combinedTone = blockingConflict || hasPreflightBlock
+    ? "danger"
+    : verified ? (attention ? "warn" : "ok")
     : diagnostics.combinedStatus === "incompatible" ? "danger"
     : diagnostics.combinedStatus === "experimental" ? "warn" : "";
-  const usagePct = Math.max(0, Number(budget?.usagePercent) || 0);
-  const pct = Math.min(100, usagePct);
-  const totalMb = Number(budget?.vramTotalMB) || 0;
-  const estTotalMb = Number(budget?.estimatedTotalMB) || 0;
-  const nrMb = Math.max(0, Number(budget?.neuralOverheadMB) || 0);
-  const mfgMb = Math.max(0, Number(budget?.mfgOverheadMB) || 0);
-  const baseMb = Math.max(0, estTotalMb - nrMb - mfgMb);
-  const hasSegments = totalMb > 0 && budget?.usagePercent != null;
-  const rawBasePct = hasSegments ? (baseMb / totalMb) * 100 : 0;
-  const rawNrPct = hasSegments ? (nrMb / totalMb) * 100 : 0;
-  const rawMfgPct = hasSegments ? (mfgMb / totalMb) * 100 : 0;
-  const rawSum = rawBasePct + rawNrPct + rawMfgPct;
-  const segmentScale = rawSum > 0 ? pct / rawSum : 0;
-  const basePct = rawBasePct * segmentScale;
-  const nrPct = rawNrPct * segmentScale;
-  const mfgPct = rawMfgPct * segmentScale;
+  const combinedLabel = selectedBlocks && selectionChecks.length
+    ? t("所选方案有 {0} 项阻断",[String(selectedBlocks.count)])
+    : blockingConflict
+    ? t("存在阻断冲突")
+    : hasPreflightBlock
+      ? t("存在前置条件阻断")
+      : t(verified ? (attention ? "需注意" : "配置检查通过") : diagnostics.combinedBadge || "");
+  const meter = vramMeter(budget);
+  const { usage: usagePct, base: baseMb, basePct, nrPct, mfgPct } = meter || {
+    usage: 0, base: budget?.baseGame1080pMB ?? 0, basePct: 0, nrPct: 0, mfgPct: 0,
+  };
   const vramTone = budgetLevel === "critical" ? "danger" : budgetLevel === "caution" ? "warn" : budgetLevel === "safe" ? "ok" : "";
-  const resourceLabel = diagnostics.resourceLabel || (diagnostics.resourceTier === "full" ? "100% 原生满血" : diagnostics.resourceTier === "saving" ? "75% 省显存" : undefined);
+  const headroom = meter?.headroom;
+  const memoryDelta = headroom == null ? t("余量未知")
+    : t(headroom < 0 ? "预计超出 {0} MiB" : "预计余量 {0} MiB", [Math.abs(headroom)]);
+  const gpu = status.hardware?.gpu;
+  const tier = diagnostics.resourceTier ?? status.resourceTier;
+  const resourceLabel = tier ? [
+    diagnostics.resourcePreset === "auto" && t("自动"),
+    workingResolution(tier, !status.launcherProtected && ["native", "feeder"].includes(status.installedRoute || details?.installedRoute || "")),
+  ].filter(Boolean).join(" · ") : t(diagnostics.resourceLabel || "未记录");
+  const configMode = savedFrameMode(status);
+  const gpuLabel = [gpu?.architecture?.family, gpu?.architecture?.sm && "sm_" + gpu.architecture.sm]
+    .filter(Boolean).join(" · ") || gpu?.name || t("未识别");
+  const limits = meter?.thresholds.map(({kind, mb, position}) => ({
+    kind, position, label: t(kind === "warning" ? "余量 < {0} MiB 提醒" : "余量 < {0} MiB 高风险", [mb]),
+  }));
   const rows: [string, string, ("ok" | "warn" | "danger")?][] = [
     [t("神经渲染状态"), diagnostics.neuralStatus || "—"],
     [t("MFG 状态"), diagnostics.mfgStatus || "—"],
     [t("无 DLSS / 低版本 / 破解兼容"), d.dlssCompat?.summary || "—"],
-    [t("DLL 冲突"), !conflictRows ? t("尚无检查数据") : conflicts ? t("{0} 项冲突", [String(conflicts)]) : t("无冲突（0 项冲突）"), !conflictRows ? undefined : conflicts ? "danger" : "ok"],
-    [t("错误日志"), !diagnostics.errorLogs ? t("尚无检查数据") : errors ? t("{0} 项异常", [String(errors)]) : t("无错误记录（0 项异常）"), !diagnostics.errorLogs ? undefined : errors ? "warn" : "ok"],
+    [
+      t("DLL 冲突"),
+      !conflictRows
+        ? t("尚无检查数据")
+        : blockingConflict
+          ? blockers === conflicts
+            ? t("{0} 项阻断冲突", [String(blockers)])
+            : t("{0} 项阻断 · 共 {1} 项冲突", [String(blockers), String(conflicts)])
+          : conflicts
+            ? t("{0} 项冲突", [String(conflicts)])
+            : t("无冲突（0 项冲突）"),
+      !conflictRows ? undefined : blockingConflict ? "danger" : conflicts ? "warn" : "ok",
+    ],
+    [t("错误日志"), !errorLogs ? t("尚无检查数据") : errors ? t("{0} 项异常", [String(errors)]) : t("无错误记录（0 项异常）"), !errorLogs ? undefined : errors ? "warn" : "ok"],
     [t("备份状态"), diagnostics.backupStatus || "—", d.backupCheck?.ok === false ? "warn" : d.backupCheck?.hasManifest ? "ok" : undefined],
   ];
-  const scrollToEvidence = () => {
+  const scrollToEvidence = (focusFirstBlocker = false) => {
     const el = evidenceRef.current;
     if (!el) return;
     el.open = true;
-    const instant = document.documentElement.dataset.safeGraphics === "true" || matchMedia("(prefers-reduced-motion: reduce)").matches;
-    el.scrollIntoView({ behavior: instant ? "auto" : "smooth", block: "nearest" });
+    const behavior = motionEnabled() ? "smooth" : "instant";
+    if (focusFirstBlocker && firstBlockerRef.current) {
+      const target = firstBlockerRef.current;
+      target.scrollIntoView({ behavior, block: "center" });
+      target.focus({ preventScroll: true });
+      setHighlightedBlocker(true);
+      if (highlightTimer.current !== null) clearTimeout(highlightTimer.current);
+      highlightTimer.current = setTimeout(() => {
+        highlightTimer.current = null;
+        setHighlightedBlocker(false);
+      }, 1800);
+      return;
+    }
+    el.querySelector("summary")?.focus({preventScroll:true});
+    el.scrollIntoView({ behavior, block: "nearest" });
   };
   return (
     <section className="runtime-block checks-panel">
@@ -102,9 +166,17 @@ export function DiagnosticsPanel({
           </p>
         </div>
         <div className="inline-actions">
-          {diagnostics.combinedBadge && (
+          {!!(conflicts || errors) && (
+            <button type="button" className="diagnostic-jump" data-blocking={blockingConflict || undefined}
+              onClick={() => scrollToEvidence(blockingConflict)}>
+              <ShieldAlert size={14} aria-hidden="true"/>
+              {blockers ? t("定位首个阻断冲突（{0} 项）", [blockers]) : t("查看 {0} 项冲突与异常", [conflicts + errors])}
+              <ArrowRight size={13} aria-hidden="true"/>
+            </button>
+          )}
+          {(diagnostics.combinedBadge || blockingConflict || hasPreflightBlock) && (
             <span className={`module-badge ${combinedTone}`}>
-              {t(diagnostics.combinedStatus === "verified" ? "配置检查通过" : diagnostics.combinedBadge)}
+              {combinedLabel}
             </span>
           )}
           {onRefresh && (
@@ -115,12 +187,14 @@ export function DiagnosticsPanel({
           )}
         </div>
       </div>
-      {(resourceLabel || diagnostics.graphicsApi) && (
-        <div className="diag-context-strip">
-          {resourceLabel && <span className="diag-context-chip">{t("渲染资源开销")} · <strong>{t(resourceLabel)}</strong></span>}
-          {diagnostics.graphicsApi && <span className="diag-context-chip">{t("图形 API")} · <strong>{t(diagnostics.graphicsApi)}</strong></span>}
-        </div>
-      )}
+      <Facts className="diag-specs" rows={[
+        ["目标架构", targetArchitecture(status, details)],
+        ["显卡架构", gpuLabel, true],
+        ["资源档位", resourceLabel],
+        ["估算依据", pending ? t("磁盘配置 · 未计入草稿") : t("磁盘配置 · 静态估算"), false, pending ? "warn" : undefined],
+        ["已保存倍率", configMode && frameModeLabel(configMode)],
+        ["待应用倍率", pendingMode != null ? frameModeLabel(pendingMode) : undefined, false, "warn"],
+      ]} />
       <div className="diag-overview">
         <div className="diag-table">
           {rows.map(([label, value, tone]) => (
@@ -135,47 +209,74 @@ export function DiagnosticsPanel({
             <div className="vram-head">
               <span>
                 {t("1080p 显存参考估算")}
-                {budget.totalAddedOverheadMB != null
+                {budget.totalAddedOverheadMB != null && Number.isFinite(budget.totalAddedOverheadMB) && budget.totalAddedOverheadMB >= 0
                   ? ` · ${t("附加开销 +{0} MiB", [budget.totalAddedOverheadMB])}`
                   : ""}
               </span>
-              {hasSegments ? (
+              {meter ? (
                 <div className="vram-hero">
                   <strong className="vram-pct num-flash" key={usagePct} data-tone={vramTone || undefined}>{usagePct}%</strong>
+                  <strong className="vram-headroom" data-tone={vramTone || undefined}>{memoryDelta}</strong>
                   <span className="vram-hero-detail">
-                    <DiagnosticValue text={t("参考占用 {0} / {1} MiB（预计余量 {2} MiB）", [
-                      budget.estimatedTotalMB ?? "—", budget.vramTotalMB, budget.headroomMB ?? "—",
-                    ])} />
+                    <DiagnosticValue text={t("参考占用 {0} / {1} MiB", [budget.estimatedTotalMB ?? "—", budget.vramTotalMB])} />
                   </span>
                 </div>
               ) : (
-                <DiagnosticValue text={budget.estimatedTotalMB == null ? t(budget.summary || "暂无显存估算") : t("参考占用 {0} MiB，未检测到显存容量", [budget.estimatedTotalMB ?? "—"])} />
+                <DiagnosticValue text={budget.estimatedTotalMB != null && Number.isFinite(budget.estimatedTotalMB) &&
+                  budget.estimatedTotalMB >= 0 && !budget.vramTotalMB
+                  ? t("参考占用 {0} MiB，未检测到显存容量", [budget.estimatedTotalMB])
+                  : t(budget.summary || "暂无显存估算")} />
               )}
             </div>
-            {hasSegments && (
-              <div className="vram-track" role="meter" aria-label={t("1080p 显存参考估算")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct} aria-valuetext={`${usagePct}%`}>
+            {meter && (
+              <div className="vram-track" role="meter" aria-label={t("1080p 显存参考估算")} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, usagePct)} aria-valuetext={`${usagePct}%`}>
                 {basePct > 0 && (
                   <i
                     className={`vram-seg-base ${budgetLevel === "critical" ? "danger" : budgetLevel === "caution" ? "warn" : ""}`}
-                    style={{ width: `${basePct}%` }}
+                    style={{ transform: `scaleX(${basePct / 100})` }}
                   />
                 )}
-                {nrPct > 0 && <i className="vram-seg-nr" style={{ width: `${nrPct}%` }} />}
-                {mfgPct > 0 && <i className="vram-seg-mfg" style={{ width: `${mfgPct}%` }} />}
-                <span className="vram-threshold" aria-hidden="true" title={t("92% 高占用警戒线")} />
+                {nrPct > 0 && <i className="vram-seg-nr" style={{ transform: `translateX(${basePct}%) scaleX(${nrPct / 100})` }} />}
+                {mfgPct > 0 && <i className="vram-seg-mfg" style={{ transform: `translateX(${basePct + nrPct}%) scaleX(${mfgPct / 100})` }} />}
+                {limits?.map(({kind, position, label}) => (
+                  <span className="vram-threshold" key={kind} data-limit={kind} style={{left:position + "%"}} aria-hidden="true" title={label} />
+                ))}
               </div>
             )}
-            {budget.neuralOverheadMB != null && budget.mfgOverheadMB != null && (
+            {budget.neuralOverheadMB != null && budget.mfgOverheadMB != null &&
+              [baseMb, budget.neuralOverheadMB, budget.mfgOverheadMB].every(value => Number.isFinite(value) && value >= 0) && (
               <div className="vram-legend">
                 {baseMb > 0 && <span className="vram-legend-item"><i className={`vram-dot-base ${vramTone}`} />{t("游戏基线 {0} MiB", [baseMb])}</span>}
                 <span className="vram-legend-item"><i className="vram-dot-nr" />{t("神经渲染 +{0} MiB", [budget.neuralOverheadMB])}</span>
                 <span className="vram-legend-item"><i className="vram-dot-mfg" />{t("多帧生成 +{0} MiB", [budget.mfgOverheadMB])}</span>
               </div>
             )}
-            <small className="vram-res-note">{t("1440p / 4K 分辨率下显存占用会进一步升高，实际余量以游戏运行为准。")}</small>
+            {!!limits?.length && (
+              <div className="vram-limits">{limits.map(({kind, label}) =>
+                <span key={kind} data-limit={kind}>{label}</span>)}</div>
+            )}
+            {budget.estimatedTotalMB != null && (
+              <small className="vram-res-note">
+                {t("以上仅为 1080p 静态参考估算；1440p / 4K 下显存占用会升高，显示器分辨率不代表游戏实际渲染分辨率。")}
+              </small>
+            )}
           </div>
         )}
       </div>
+      {selectionChecks.length > 0 && (
+        <div className="diag-preflight-section" data-scope="selection">
+          <PreflightCheckList checks={selectionChecks} focusId={focusId}
+            title={selectedTarget ? t("所选方案前置条件 · {0}",[selectedTarget]) : t("所选方案前置条件")}/>
+        </div>
+      )}
+      {installedChecks.length > 0 && (
+        <div className="diag-preflight-section">
+          <PreflightCheckList
+            checks={installedChecks}
+            title={t(installedChecks.some(check => check.level === "block") ? "当前路线前置条件检查（存在阻断项）" : "当前路线环境与显存提示")}
+          />
+        </div>
+      )}
       {earlyLoad?.needed && (
         <div className="warning-banner early-load-banner" role="alert">
           <div>
@@ -207,36 +308,67 @@ export function DiagnosticsPanel({
       )}
       {!!(conflicts || errors) && <details className="diagnostic-evidence" ref={evidenceRef} open>
         <summary>{t("冲突与错误详情")}</summary>
-        <ul data-copyable>{conflictRows?.map((c, i) => <li key={`conflict-${i}`}><strong>{c.code || t("DLL 冲突")}</strong> · {t(c.message || t("未知冲突"))}</li>)}
-          {(diagnostics.errorLogs || []).map((text, i) => <li key={`error-${i}`}>{t(text)}</li>)}
+        <ul data-copyable>
+          {conflictRows?.map((c, i) => {
+            const isBlocker = c.severity === "error";
+            const isFirstBlocker = c === firstBlocker;
+            return (
+              <li
+                key={`conflict-${i}`}
+                ref={isFirstBlocker ? firstBlockerRef : undefined}
+                data-verification-target={!focusId && c === selectedBlocks?.conflicts[0] ? "blocker" : undefined}
+                tabIndex={isFirstBlocker ? -1 : undefined}
+                data-tone={isBlocker ? "danger" : "warn"}
+                data-first-blocker={isFirstBlocker ? "true" : undefined}
+                data-highlighted={isFirstBlocker && highlightedBlocker ? "true" : undefined}
+              >
+                <span className="diagnostic-conflict-level" data-tone={isBlocker ? "danger" : "warn"}>
+                  {t(isBlocker ? "阻断" : "提醒")}
+                </span>
+                <strong>{c.code || t("DLL 冲突")}</strong> {t(c.message || "未知冲突")}
+              </li>
+            );
+          })}
+          {errorLogs?.map((text, i) => <li key={`error-${i}`}>{t(text)}</li>)}
         </ul>
       </details>}
       <div className="check-grid">
-        {diagnosticChecks(diagnostics).map((check, index) => {
-          const title = check.title;
-          const Icon = checkIcons[index] || ShieldAlert;
+        {checks.map(check => {
+          const { id, title, state:cardState } = check;
+          const Icon = checkIcons[id];
+          const isBlockingCard = cardState === "danger";
+          const badgeTone = cardState === "pass" ? "ok" : cardState === "danger" ? "danger" : cardState === "warn" ? "warn" : "";
+          const badgeLabel = cardState === "danger"
+            ? t("阻断冲突")
+            : t(check.state === "pass" ? "配置检查通过" : check.state === "warn" ? "需注意" : check.state === "estimate" ? "参考估算" : check.state === "idle" ? "无需检查" : "尚未确认");
           const action =
-            check.state !== "warn"
+            cardState !== "warn" && cardState !== "danger"
               ? null
-              : index === 0 && (conflicts || errors)
-                ? { label: t("查看冲突详情"), onClick: scrollToEvidence }
-                : (index === 2 || index === 3 || index === 4) && onOpenGraphics
+              : id === "conflicts" && (conflicts || errors)
+                ? {
+                    label: t(isBlockingCard ? "定位首个阻断" : "查看冲突详情"),
+                    onClick: () => scrollToEvidence(isBlockingCard),
+                  }
+                : (id === "motion" || id === "hud" || id === "memory") && onOpenGraphics
                   ? { label: t("前往画质与补帧"), onClick: onOpenGraphics }
-                  : index === 6 && onOpenComponents
+                  : id === "backup" && onOpenComponents
                     ? { label: t("前往组件与版本"), onClick: onOpenComponents }
                     : null;
           return (
-            <div className="check-card" key={title} data-state={check.state}>
+            <div className="check-card" key={id} data-check={id} data-state={cardState} data-blocking={isBlockingCard || undefined}>
               <div className="check-head">
                 <strong>
                   <Icon size={14} className="check-icon" aria-hidden="true" />
                   <span>{t(title)}</span>
                 </strong>
-                <span className={`module-badge ${check.state === "pass" ? "ok" : check.state === "warn" ? "warn" : ""}`}>
-                  {t(check.state === "pass" ? "配置检查通过" : check.state === "warn" ? "需注意" : check.state === "estimate" ? "参考估算" : check.state === "idle" ? "无需检查" : "尚未确认")}
+                <span className={`module-badge ${badgeTone}`}>
+                  {badgeLabel}
                 </span>
               </div>
-              <small>{t(check.message)}</small>
+              {id === "conflicts" && !!conflictRows?.length && (
+                <strong className="check-conflicts">{[...new Set(conflictRows.map(item => item.code || t("DLL 冲突")))].join(" · ")}</strong>
+              )}
+              {check.message !== "尚无检查数据" && <small>{t(check.message)}</small>}
               {action && (
                 <button type="button" className="check-action-btn" onClick={action.onClick}>
                   {action.label}

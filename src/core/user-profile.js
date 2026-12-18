@@ -4,7 +4,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {fileURLToPath, pathToFileURL} = require('node:url');
-const {userDataDirectory} = require('../../package.json').distribution;
+const {version, distribution} = require('../../package.json');
+const {isPreview, previewProfile} = require('./distribution');
+const preview = isPreview(version, distribution);
+const userDataDirectory = preview ? previewProfile : distribution.userDataDirectory;
 const legacyName = 'dlss5-swapper-enhanced';
 const migrationFile = '.neuralframe-profile-migration-v1';
 const ignored = new Set(['lockfile', 'SingletonLock', 'SingletonCookie', 'SingletonSocket', 'DevToolsActivePort',
@@ -20,7 +23,15 @@ function defaultAppData() {
 }
 
 function userDataPath(appData = defaultAppData()) {
-  return process.env.NEURALFRAME_USER_DATA || path.join(appData, userDataDirectory);
+  const override = process.env.NEURALFRAME_USER_DATA;
+  if (!override) return path.join(appData, userDataDirectory);
+  if (!preview) return override;
+  // A launcher may pass the same environment to both channels. Keep a
+  // custom test root isolated too, without nesting under a regular profile.
+  if (['NeuralFrame', legacyName].some(name => path.relative(path.join(appData, name), override) === '')) {
+    return path.join(appData, userDataDirectory);
+  }
+  return path.join(override, userDataDirectory);
 }
 
 function directoryEntries(dir) {
@@ -37,7 +48,7 @@ function hasAppData(entries) {
 // Read-only tooling may run before the desktop's first migration.
 function existingUserDataPath(appData = defaultAppData()) {
   const target = userDataPath(appData), old = path.join(appData, legacyName);
-  if (process.env.NEURALFRAME_USER_DATA || hasAppData(directoryEntries(target))) return target;
+  if (preview || process.env.NEURALFRAME_USER_DATA || hasAppData(directoryEntries(target))) return target;
   return hasAppData(directoryEntries(old)) ? old : target;
 }
 
@@ -52,7 +63,7 @@ function migrationInfo(dir) {
 }
 
 function migratedLegacyDir(profile) {
-  if (path.basename(profile) !== userDataDirectory || !migrationInfo(profile)) return null;
+  if (preview || path.basename(profile) !== userDataDirectory || !migrationInfo(profile)) return null;
   const old = path.join(path.dirname(profile), legacyName);
   const stat = fs.lstatSync(old, {throwIfNoEntry:false});
   return stat?.isDirectory() && !stat.isSymbolicLink() ? old : null;
@@ -62,7 +73,7 @@ function migratedLegacyDir(profile) {
 // Continue servicing an already registered layer until the last game releases it.
 function vulkanDirectory(profile) {
   const current = path.join(profile, 'reshade-vulkan');
-  if (path.basename(profile) !== userDataDirectory || !migrationInfo(profile)?.pinnedVulkan || fs.existsSync(path.join(current, 'installs.json'))) return current;
+  if (preview || path.basename(profile) !== userDataDirectory || !migrationInfo(profile)?.pinnedVulkan || fs.existsSync(path.join(current, 'installs.json'))) return current;
   const old = path.join(path.dirname(profile), legacyName);
   const layer = path.join(old, 'reshade-vulkan');
   if (fs.lstatSync(old, {throwIfNoEntry:false})?.isDirectory() &&
@@ -97,6 +108,7 @@ function relocateIndex(file, source, target, pinnedVulkan) {
 // Publish it by one same-volume rename. Never move or overwrite the original
 // files: older games and a rollback to the previous app can still use them.
 function migrateProfile(appData) {
+  if (preview) return;
   const source = path.join(appData, legacyName), target = path.join(appData, userDataDirectory);
   const existing = directoryEntries(target);
   if (hasAppData(existing)) return;
@@ -154,7 +166,7 @@ function claimApplicationProfile(app, data, handoff = false) {
   if (!app.setPath) return claim();
   const appData = app.getPath('appData');
   const target = userDataPath(appData), old = path.join(appData, legacyName);
-  if (!process.env.NEURALFRAME_USER_DATA && !hasAppData(directoryEntries(target)) && directoryEntries(old)) {
+  if (!preview && !process.env.NEURALFRAME_USER_DATA && !hasAppData(directoryEntries(target)) && directoryEntries(old)) {
     app.setPath('userData', old);
     if (!claim()) return false;
     try {

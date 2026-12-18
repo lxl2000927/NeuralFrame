@@ -8,6 +8,7 @@ const fs = require('./preview-fs').fs;
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
+const waitForSetup = require('./setup-process');
 const pe = require('./pe');
 const { scanGame, inspectReShade } = require('./scan');
 const feederConfig = require('./feeder-config');
@@ -169,18 +170,7 @@ function compareVersions(a, b) {
   return 0;
 }
 
-// A game under Program Files needs an elevated app; find that out before
-// touching anything rather than half-way through the swap.
-function canWrite(dir) {
-  const probe = path.join(dir, `.dlss5_write_test_${Date.now()}`);
-  try {
-    fs.writeFileSync(probe, 'x');
-    fs.unlinkSync(probe);
-    return true;
-  } catch {
-    return false;
-  }
-}
+const { canWrite } = require('./target-preflight');
 
 async function copyOver(src, dest) {
   await fs.promises.mkdir(path.dirname(dest), { recursive: true });
@@ -191,19 +181,10 @@ async function copyOver(src, dest) {
   await replaceFile.copyFile(src, dest, { writable: true, clearReadOnly: true });
 }
 
-function runSetup(setupExe, args, log) {
+async function runSetup(setupExe, args, log) {
   require('./preview-fs').external('此安装需要外部 ReShade 安装器，无法生成完整文件预览。请使用包含离线 ReShade DLL 的完整便携包。');
-  return new Promise((resolve) => {
-    log('runningSetup', { setup: path.basename(setupExe), args: args.slice(1).join(' ') });
-    const child = spawn(setupExe, args, { windowsHide: true });
-    let output = '';
-    child.stdout.on('data', (d) => { output += d.toString(); });
-    child.stderr.on('data', (d) => { output += d.toString(); });
-    child.on('error', (err) => resolve({ code: -1, output: err.message }));
-    child.on('close', (code) => resolve({ code, output: output.trim() }));
-    // The installer is a GUI app in headless mode; it should never take long.
-    setTimeout(() => { try { child.kill(); } catch {} }, 120000);
-  });
+  log('runningSetup', { setup: path.basename(setupExe), args: args.slice(1).join(' ') });
+  return waitForSetup(spawn(setupExe, args, { windowsHide: true }));
 }
 
 // Files the ReShade installer creates on its own. Anything it drops that was
@@ -266,11 +247,11 @@ function rememberMissingParents(manifest, gameDir, target) {
   for (const rel of missing.reverse()) rememberAddedDir(manifest, rel);
 }
 
-async function trackBeforeWrite(manifest, gameDir, target, meta = {}) {
+async function trackBeforeWrite(manifest, gameDir, target, meta = {}, expected) {
   const rel = path.relative(gameDir, target);
   journal.safePath(gameDir, rel);
   if (rel.split(path.sep)[0].toLowerCase() === BACKUP_DIR.toLowerCase()) throw fail('errUnsafeTarget', { rel });
-  await journal.capture(gameDir, target);
+  await journal.capture(gameDir, target, expected);
   delete manifest.installedFileHashes?.[receiptKey(rel)];
   rememberMissingParents(manifest, gameDir, target);
   if (fs.existsSync(target)) {
@@ -334,8 +315,8 @@ async function copyTracked(manifest, gameDir, src, dest, meta = {}) {
     throw fail('errRuntimeArchitecture', { rel: path.relative(gameDir, dest) });
   }
   if (meta.newVersion) meta = { ...meta, newVersion: pe.getFileVersion(src) };
-  const rel = await trackBeforeWrite(manifest, gameDir, dest, meta);
   const installed = await require('./component-deploy').digest(src);
+  const rel = await trackBeforeWrite(manifest, gameDir, dest, meta, installed);
   (manifest.installedFileHashes ||= {})[receiptKey(rel)] = installed;
   if (nrConsumer.test(path.basename(dest))) {
     (manifest.neuralConsumers ||= {})[relKey(rel)] = installed;
@@ -346,8 +327,9 @@ async function copyTracked(manifest, gameDir, src, dest, meta = {}) {
 }
 
 async function writeTracked(manifest, gameDir, dest, text, meta = {}) {
-  const rel = await trackBeforeWrite(manifest, gameDir, dest, meta);
-  (manifest.installedFileHashes ||= {})[receiptKey(rel)] = crypto.createHash('sha256').update(text).digest('hex');
+  const installed = crypto.createHash('sha256').update(text).digest('hex');
+  const rel = await trackBeforeWrite(manifest, gameDir, dest, meta, installed);
+  (manifest.installedFileHashes ||= {})[receiptKey(rel)] = installed;
   await saveActiveManifest(gameDir, manifest);
   await fs.promises.mkdir(path.dirname(dest), { recursive: true });
   await replaceFile.writeText(dest, text);
@@ -442,11 +424,10 @@ function selectSafeReShadeHook(exeDir, api = 'dxgi', apiLabel = '', requestedPro
       };
     }
   }
-  return {
-    hook: preferred,
-    proxy: preferred.replace(/\.dll$/i, '').toLowerCase(),
-    avoidedConflict: null
-  };
+  // Status queries can still describe the conflict. A write must never fall
+  // back to overwriting the preferred DLL when every usable name is taken.
+  return {hook: preferred, proxy: preferred.replace(/\.dll$/i, '').toLowerCase(),
+    avoidedConflict: null, unavailable: true};
 }
 
 // Microsoft Store/GDK executables may remain encrypted even in an otherwise
@@ -508,6 +489,9 @@ async function installReShadeAt(options) {
   // names its own file.
   const hook = hookForApi(api, direct ? options.reshadeProxy : null);
   const hookPath = path.join(exeDir, hook);
+  if (gameInstance && isForeignProxyDll(hookPath)) {
+    throw Object.assign(new Error(require('./reserved-proxies').occupied(hookPath)), {code:'errLoaderConflict'});
+  }
   if (direct) {
     if (pe.getBitness(bundled) !== bitness || !isAddonReShade(bundled)) throw fail('errReShadeArchitecture');
     const existed = fs.existsSync(hookPath);
@@ -685,6 +669,9 @@ async function applyFeeder(config, log) {
       const configPath = path.join(exeDir, legacyCompat.CONFIG);
       await writeTracked(manifest, gameDir, configPath,
         legacyCompat.configure(feederConfig.readText(configPath), exePath, legacyRegistration?.info), { kind: 'config' });
+    } else if (winmmSrc && fs.existsSync(winmmSrc) && fs.existsSync(winmmDest)) {
+      const reason = require('./reserved-proxies').occupied(winmmDest);
+      require('./preview-fs').active()?.notices.add(`${reason} 已保留原文件，跳过可选的 32 位预加载器。`);
     }
   }
   if (['d3d8', 'd3d9', 'ddraw'].includes(api)) reshadeApi = 'dxgi';
@@ -895,16 +882,18 @@ async function applyFeeder(config, log) {
 
 // Keeps ReShade from starting with our add-on switched off, and clears stale
 // multi-pass NRPasses>1 left behind by an earlier renodx-dlss.addon64 run.
-async function enableAddonInIni(exeDir, addonName, log, gameDir, manifest, payloadRoot) {
+async function enableAddonInIni(exeDir, addons, log, gameDir, manifest, payloadRoot) {
+  const names = Array.isArray(addons) ? addons : [addons];
+  if (!names.length) return;
+  const localization = /\.addon32$/i.test(names[0]) ? 'dlss5-zh-cn.addon32' : 'dlss5-zh-cn.addon64';
   // 自动同步部署游戏内 Home 菜单全量简体中文化与 32 位神经渲染面板插件 (dlss5-zh-cn.addon64 / dlss5-zh-cn.addon32)
   const tmpRoot = path.resolve(require('os').tmpdir()).toLowerCase();
   const normExeDir = path.resolve(exeDir).toLowerCase();
   const isRealGameDir = !normExeDir.startsWith(tmpRoot);
   if ((payloadRoot || isRealGameDir) && gameDir && manifest) {
-    const name = /\.addon32$/i.test(addonName) ? 'dlss5-zh-cn.addon32' : 'dlss5-zh-cn.addon64';
-    const source = path.join(require('./payload-root').resolvePayloadDir(payloadRoot), 'enhanced', 'zh-cn', name);
+    const source = path.join(require('./payload-root').resolvePayloadDir(payloadRoot), 'enhanced', 'zh-cn', localization);
     if (fs.existsSync(source) && fs.existsSync(exeDir)) {
-      await copyTracked(manifest, gameDir, source, path.join(exeDir, name), { kind: 'addon' });
+      await copyTracked(manifest, gameDir, source, path.join(exeDir, localization), { kind: 'addon' });
     }
   }
 
@@ -912,15 +901,14 @@ async function enableAddonInIni(exeDir, addonName, log, gameDir, manifest, paylo
   if (!fs.existsSync(ini)) return;
   let text = fs.readFileSync(ini, 'utf8');
   let changed = false;
-  const localization = /\.addon32$/i.test(addonName) ? 'dlss5-zh-cn.addon32' : 'dlss5-zh-cn.addon64';
-  const enabled = feederConfig.enableAddons(text, [addonName,
+  const enabled = feederConfig.enableAddons(text, [...names,
     ...(fs.existsSync(path.join(exeDir, localization)) ? [localization] : [])]);
   if (enabled !== text) {
     text = enabled;
     changed = true;
     log('addonEnabledInIni');
   }
-  if (/^renodx-dlss5\.addon64$/i.test(addonName)) {
+  if (names.some(name => /^renodx-dlss5\.addon64$/i.test(name))) {
     const isDesktopProfile = manifest && (
       manifest.neuralRendering?.resourceTier === 'full' ||
       manifest.hardwareProfile === 'rtx40_desktop' ||
@@ -1280,9 +1268,15 @@ async function applySwap(config, onLog) {
     if (setupIsNewer) log('reshadeNewerAvailable', { version: setupVersion });
   }
 
-  // The file enabled is the file installed. This used to name source.addon,
-  // which on the multipass route is not the add-on that was copied.
-  if (addonName) await enableAddonInIni(exeDir, addonName, log, gameDir, manifest, source.payloadRoot);
+  // Enable exactly the installed files together, including the chosen consumer.
+  // Localization and ReShade.ini only need one tracked update per directory.
+  const installedAddons = addonName ? [addonName] : [];
+  for (const companion of config.route === 'native' ? (config.companions || []) : []) {
+    const name = path.basename(companion);
+    await copyTracked(manifest, gameDir, companion, path.join(exeDir, name), { kind: 'addon' });
+    installedAddons.push(name);
+  }
+  await enableAddonInIni(exeDir, installedAddons, log, gameDir, manifest, source.payloadRoot);
   // The multipass tool's settings are not on ReShade's Home tab, where "No
   // effect files found" sends people looking in the wrong place (#336).
   if (multipass) log('multipassNext', { dlss: existing.some((file) => /^nvngx_dlss\.dll$/i.test(file.name)) ? 'yes' : 'no' });
@@ -1336,7 +1330,7 @@ async function restoreFiles(gameDir, manifest, onLog, { archived = false, skipLe
   if (!archived && !skipLegacyRegistry && manifest.legacyRegistry) {
     const info = manifest.legacyRegistry;
     const detach = () => legacyRegistry.detach(info, gameDir, registryRunner, userDataDir, manifest);
-    if (!journal.deferExternal(gameDir, 'legacy-registry', detach)) await detach();
+    if (!journal.deferExternal(gameDir, 'legacy-registry', detach, 'legacy-registry')) await detach();
   }
   for (const item of manifest.replaced) {
     const backupPath = originalPath(gameDir, manifest, item.rel);

@@ -28,6 +28,7 @@ const {
 
 // 硬件环境缓存（避免每次刷新面板重复调用外部进程）
 let cachedHardwareInfo = null;
+let hardwareInFlight;
 
 function runCmd(file, args, timeout = 8000) {
   return new Promise((resolve, reject) => {
@@ -40,8 +41,18 @@ function runCmd(file, args, timeout = 8000) {
 
 // 显示器随窗口变化，由主进程单独读取。
 async function detectHardwareEnvironment(forceRefresh = false) {
+  if (hardwareInFlight) return hardwareInFlight;
   if (cachedHardwareInfo && !forceRefresh) return cachedHardwareInfo;
+  hardwareInFlight = probeHardware();
+  try {
+    cachedHardwareInfo = await hardwareInFlight;
+    return cachedHardwareInfo;
+  } finally {
+    hardwareInFlight = undefined;
+  }
+}
 
+async function probeHardware() {
   const cpus = os.cpus() || [];
   const cpuModel = cpus[0] ? cpus[0].model.trim() : 'Unknown CPU';
   const totalRamGB = Math.round((os.totalmem() / (1024 ** 3)) * 10) / 10;
@@ -80,7 +91,8 @@ async function detectHardwareEnvironment(forceRefresh = false) {
     nvidiaPresent = adapters.nvidiaPresent;
   }
   const gpuArch = neuralModels.detectGpuArchitecture(gpuName);
-  cachedHardwareInfo = {
+  return {
+    checkedAt: Date.now(),
     os: `${os.type()} ${os.release()} (${os.arch()})`,
     cpu: cpuModel,
     cpuCores: cpus.length,
@@ -99,7 +111,6 @@ async function detectHardwareEnvironment(forceRefresh = false) {
     },
     display: null
   };
-  return cachedHardwareInfo;
 }
 
 function manifestForTarget(gameDir, scan, manifest) {
@@ -132,7 +143,7 @@ function resolveHardwareProfile(requestedProfile, gpuName = '', manifestProfile 
   return selectHardwareProfile({ requestedProfile, manifestProfile, defaultProfile, gpu: { name: gpuName, vramTotalMB } }).id;
 }
 
-// 评估不同资源开销档位（75% 省显存 / 100% 满血）下同时或单独开启 DLSS 5 与 MFG 的显存预算
+// 1080p 参考模型。工作分辨率档位不等于显存占用比例。
 function estimateVramBudget({
   neuralMode = 'off', mfgMode = 'off', vramTotalMB, hardwareProfile = 'rtx40_laptop', resourceTier = null
 } = {}) {
@@ -150,16 +161,20 @@ function estimateVramBudget({
   const measured = Number.isFinite(vramTotalMB) && vramTotalMB > 0;
   const headroomMB = measured ? vramTotalMB - estimatedTotalMB : null;
   const usagePercent = measured ? Math.round(100 * estimatedTotalMB / vramTotalMB) : null;
+  // Return the exact boundaries used for this configuration. A light saving-tier
+  // configuration skips the caution band entirely, even on a small GPU.
+  const criticalHeadroomMB = 400;
+  const warningHeadroomMB = desktop ? 800 : totalAddedOverheadMB > 800 ? 1000 : null;
   let level = 'unknown';
   if (measured) {
-    if (headroomMB < 400) level = 'critical';
-    else if (desktop ? headroomMB < 800 : headroomMB < 1000 && totalAddedOverheadMB > 800) level = 'caution';
+    if (headroomMB < criticalHeadroomMB) level = 'critical';
+    else if (warningHeadroomMB !== null && headroomMB < warningHeadroomMB) level = 'caution';
     else level = 'safe';
   }
   return {
     resolution: '1920x1080',
     hardwareProfile, baseGame1080pMB, neuralOverheadMB, mfgOverheadMB, totalAddedOverheadMB, estimatedTotalMB,
-    vramTotalMB: measured ? vramTotalMB : null, headroomMB, usagePercent, level,
+    vramTotalMB: measured ? vramTotalMB : null, headroomMB, usagePercent, level, criticalHeadroomMB, warningHeadroomMB,
     summary: measured
       ? `1080p 参考占用 ${estimatedTotalMB} / ${vramTotalMB} MiB，参考余量 ${headroomMB} MiB。`
       : `1080p 参考占用 ${estimatedTotalMB} MiB，未检测到显存容量。`
@@ -620,7 +635,6 @@ async function applyCombinedStages(gameDir, config, onLog) {
     neuralMode, // 'off' | 'legacy' | 'latest_compatible'
     mfgMode, // 'off' | 'x2' | 'x3' | 'x4'
     hdrCompatibility = false,
-    ensureStreamline = true,
     hardwareProfile,
     resourcePreset,
     payloadDir,
@@ -630,6 +644,8 @@ async function applyCombinedStages(gameDir, config, onLog) {
   const effectivePayloadDir = require('./payload-root').resolvePayloadDir(payloadDir);
 
   const hardware = await detectHardwareEnvironment();
+  const preview = require('./preview-fs').active();
+  if (preview) preview.deploymentGpu = hardware.gpu;
   const gpuName = hardware.gpu.name;
   const existingManifest = backends.readManifest(gameDir);
   const detected = await (config.scanDeployment || scanGame)(gameDir, config.exePath);
@@ -715,7 +731,7 @@ async function applyCombinedStages(gameDir, config, onLog) {
     const sameTarget = existingManifest?.route === config.route && existingManifest.game?.exe &&
       path.relative(path.resolve(gameDir,existingManifest.game.exe),exePath) === '';
     const previous = sameTarget && existingManifest.graphicsRoute;
-    const graphics = {...(previous?.buildId && {buildId:previous.buildId}),
+    const graphics = {...(sameTarget && config.route.startsWith('sm86') && {buildId:previous?.buildId ?? config.route}),
       ...(previous?.intelPackageId && {intelPackageId:previous.intelPackageId}),
       ...(previous?.mfgPackageId && {mfgPackageId:previous.mfgPackageId}), ...config.graphics};
     const options = {gameDir, exePath, route:config.route, target:scan.chosen, api:scan.chosen.api,

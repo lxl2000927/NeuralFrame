@@ -5,8 +5,8 @@ import { errorText } from "../domain";
 import { t } from "../i18n";
 import type { EngineInfo, Library } from "../types";
 
-// Only read the library catalog here. Passing a game path would trigger a
-// second inventory scan beside the game's existing status request.
+// The picker needs local packages, runtime packs and the latest engine
+// releases. Leave cache statistics and the full catalog to the library.
 export function useEngineLibrary(enabled:boolean, revision:number) {
   const [data,setData] = useState<Library>();
   const [error,setError] = useState("");
@@ -14,7 +14,7 @@ export function useEngineLibrary(enabled:boolean, revision:number) {
   useEffect(()=>{
     if (!enabled) return;
     let live = true;
-    void getBridge().libraryComponents().then(result=>{
+    void getBridge().libraryComponents(undefined, "engines").then(result=>{
       if (!live) return;
       if (!result.ok) throw Error(result.message || t("读取组件失败"));
       setData(result); setError("");
@@ -59,7 +59,9 @@ export function EngineVersion({component,library,current,value,onChange,onBrowse
       value={value === undefined ? "__keep__" : value} options={options} onChange={v=>onChange(v==='__keep__'?undefined:v)}/>
     <p className="footnote" data-copyable={!!(current?.version || recommendation?.version || selected?.version)}>{t("已安装：{0} · 推荐：{1}",[current?.version || t("未安装"),recommendation?.version || "—"])}
       {value !== undefined && selected?.version ? ` · ${t("待应用：{0}",[selected.version])}` : ""}</p>
-    <p className="footnote" data-copyable={!!(latest?.engine?.version || latest?.tag)}>{t("上游最新（上次检查）：{0}",[latest?.engine?.version || latest?.tag || t("尚未检查")])}</p>
+    {library?.updates && (
+      <p className="footnote" data-copyable={!!(latest?.engine?.version || latest?.tag)}>{t("上游最新（上次检查）：{0}",[latest?.engine?.version || latest?.tag || t("尚未检查")])}</p>
+    )}
     <p className="footnote">{t("推荐版本可以更换。仅列出已入库且完成适配的版本；调整参数不会自动升级引擎。")}</p>
     {error && <p className="error" role="alert">{error} <button onClick={onRetry}>{t("重试")}</button></p>}
     <button onClick={onBrowse}>{t("管理引擎版本与更新")}</button>

@@ -1,10 +1,10 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { getBridge } from "../bridge";
 import { Activity, ChevronDown, Download, ExternalLink } from "lucide-react";
-import { errorText, gamePathKey, sameExecutable } from "../domain";
+import { displayGameName, errorText, gamePathKey, launcherLabel, sameExecutable } from "../domain";
 import { Select } from "../components";
 import { SlidingPill } from "../SlidingPill";
-import { t } from "../i18n";
+import { locale, t } from "../i18n";
 import type { Game, GameExecutable } from "../types";
 import type { Run } from "./Games";
 import { useGameDetails } from "./useGameInspection";
@@ -22,6 +22,23 @@ type Props = {
 export type MonitorControls = Omit<Props,"active" | "refreshToken">;
 
 export function PerformanceMonitor({games,dir,onGame,target,onTarget,active,refreshToken,busy,run}:Props) {
+  const language = locale();
+  const gameOptions = useMemo<[string, string][]>(() => {
+    const labels = games.map(game => {
+      const title = displayGameName(game, language);
+      return {title, platform:[title,t(launcherLabel(game.launcher))].filter(Boolean).join(" · ")};
+    });
+    const counts = new Map<string, number>();
+    const platforms = new Map<string, number>();
+    for (const {title,platform} of labels) {
+      counts.set(title, (counts.get(title) || 0) + 1);
+      platforms.set(platform, (platforms.get(platform) || 0) + 1);
+    }
+    return games.map((game, index) => {
+      const {title,platform} = labels[index];
+      return [game.dir, counts.get(title) === 1 ? title : platforms.get(platform) === 1 ? platform : platform + " · " + game.dir];
+    });
+  }, [games, language]);
   const [drafts,setDrafts] = useState<Record<string,MonitorDraft>>({});
   const [retry,setRetry] = useState(0);
   const [exportBits,setExportBits] = useState("");
@@ -74,7 +91,7 @@ export function PerformanceMonitor({games,dir,onGame,target,onTarget,active,refr
     <fieldset className="monitor-body" disabled={busy}>
       <div className="monitor-target">
         <label><span>{t("目标游戏")}</span><Select label={t("目标游戏")} value={dir} disabled={!games.length}
-          options={games.map(game=>[game.dir,game.name])} onChange={onGame}/></label>
+          options={gameOptions} onChange={onGame}/></label>
         {!!exes.length && <label><span>{t("可执行文件")}</span><Select label={t("可执行文件")} value={exe?.path || explicit || ""} disabled={!!exe && exes.length < 2}
           options={exes.map(item=>[item.path,item.rel])} onChange={path=>onTarget({dir,path})}/></label>}
       </div>

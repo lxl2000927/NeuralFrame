@@ -182,7 +182,6 @@ test('an unlisted engine is verified, survives restart and is only installed by 
 });
 
 const fixtures=process.env.NEURALFRAME_COMPONENT_UPDATE_FIXTURES;
-const manager=process.env.NEURALFRAME_RTX_MANAGER_FIXTURES;
 test('all three sm86 channels preserve their own archive mapping, dependencies and settings',{skip:!fixtures || process.platform!=='win32'},async t=>{
   const root=temp(t), userDataDir=path.join(root,'profile'), {unpack}=require('../src/core/component-archive');
   const {RuntimePayload,requiredPacks}=require('../src/core/runtime-payload');
@@ -250,7 +249,7 @@ test('all three sm86 channels preserve their own archive mapping, dependencies a
     }
   }
 });
-test('OptiScaler keeps an unresolved base offline and exposes its exact build after a successful retry',{skip:!fixtures || !manager || process.platform!=='win32'},async t=>{
+test('OptiScaler keeps an unresolved base offline and exposes its exact build after a successful retry',{skip:!fixtures || process.platform!=='win32'},async t=>{
   const root=temp(t),profile=path.join(root,'profile');
   const opti=require('../src/core/optiscaler'), original=opti.releaseFor('0.10.0');
   const archive=fs.readFileSync(path.join(fixtures,path.basename(original.url)));
@@ -261,39 +260,33 @@ test('OptiScaler keeps an unresolved base offline and exposes its exact build af
   archive.writeUInt16LE(note.length,archive.length-2);
   const bytes=Buffer.concat([archive,note]), sha=hash(bytes);
   const row=candidate('optiscaler-presr','payloads','optiscaler-nr-0.10.1-base-'+sha.slice(0,12)+'.zip',sha,bytes.length);
-  let companionKnown=false,baseDownloads=0;
-  const dependency=original.layout.streamline, lib=new ComponentLibrary(profile);
-  const source='https://raw.githubusercontent.com/pandaligx/RTX-FG-Manager/main/rust/';
+  let baseDownloads=0;
+  const lib=new ComponentLibrary(profile);
   const fetcher=async (url,options)=>{
-    if (url.startsWith(source)) {
-      const rel=url.slice(source.length), file=path.join(manager,'rust',rel);
-      if (rel==='cloud-catalog.json') {
-        const catalog=JSON.parse(fs.readFileSync(file));
-        const base=catalog.packages.find(p=>p.sha256===original.sha256);
-        catalog.packages.push({...base,version:'0.10.1',archive:row.name,sha256:row.sha256,bytes:row.size});
-        return Response.json(catalog);
-      }
-      if (rel==='assets/runtime-files.json' && !companionKnown) return Response.json([]);
-      return new Response(fs.readFileSync(file));
-    }
-    if (url===row.url) { baseDownloads++; return fetchArchives(new Map([[url,bytes]]))(url,options); }
-    assert.equal(url,dependency.url);
-    return fetchArchives(new Map([[url,fs.readFileSync(path.join(fixtures,'private-streamline.zip'))]]))(url,options);
+    assert.equal(url,row.url,'no distributor source or private runtime request');
+    baseDownloads++;
+    return fetchArchives(new Map([[url,bytes]]))(url,options);
   };
+  const assembly=require('../src/core/optiscaler-streamline');
+  const resolve=assembly.resolveFiles;
+  let companionKnown=false;
+  t.mock.method(assembly,'resolveFiles',companion=>companionKnown ? resolve(companion) : null);
   const updates=new ComponentUpdates(lib,{fetcher});
   await require('../src/core/file-journal').atomicJson(updates.cache,{sourcesVersion:7,candidates:[row],errors:[]});
   const pe=require('../src/core/pe'), actualVersion=pe.getFileVersion;
   t.mock.method(pe,'getFileVersion',file=>path.basename(file)==='dxgi.dll'?'0.10.1.0':actualVersion(file));
-  assert.ok(!opti.availableBuilds(profile).some(b=>b.label.startsWith('0.10.1')));
+  assert.ok(!opti.availableBuilds(profile).some(b=>b.version==='0.10.1+nf.'+sha));
   const retained=await updates.download(row.id,{priority:'github'});
   assert.ok(!retained.compatibility.gameSelectable); assert.equal(retained.compatibility.reason,policy.reasons.companion);
-  assert.ok(!opti.availableBuilds(profile).some(b=>b.label.startsWith('0.10.1')));
+  assert.ok(!opti.availableBuilds(profile).some(b=>b.version==='0.10.1+nf.'+sha));
   const calls=baseDownloads; companionKnown=true;
+  const {RuntimePayload}=require('../src/core/runtime-payload');
+  await new RuntimePayload(profile,{legacyRoots:[payload.root],fetcher}).prepare(['sm86-native-fg','sm86-native-streamline']);
   const verified=await updates.download(row.id,{priority:'github'});
   assert.equal(verified.package.id,retained.package.id);
   assert.equal(baseDownloads,calls,'retry reused the verified local ZIP');
   assert.equal(verified.compatibility.gameSelectable,true);
-  const build=opti.availableBuilds(profile).find(b=>b.label.startsWith('0.10.1'));
+  const build=opti.availableBuilds(profile).find(b=>b.version==='0.10.1+nf.'+sha);
   assert.equal(opti.releaseFor(build.version,profile).sha256,sha);
   assert.equal(updates.status().candidates[0].compatibility.gameSelectable,true);
   assert.throws(()=>opti.releaseFor(build.version,path.join(root,'other')),/核验记录/);

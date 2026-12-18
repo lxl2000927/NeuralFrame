@@ -192,7 +192,10 @@ function epic() {
       // A manifest survives an uninstall, so the folder has to be checked.
       if (!j.InstallLocation || !fs.existsSync(j.InstallLocation)) continue;
       if (NOT_A_GAME.test(j.DisplayName || '')) continue;
-      games.push({ launcher: 'Epic Games', id: j.AppName, name: j.DisplayName, dir: j.InstallLocation, poster: null });
+      const baseGame=!j.bIsIncompleteInstall && (!j.MainGameAppName || j.MainGameAppName===j.AppName) &&
+        !/\b(?:DLC|soundtrack|artbook)\b/i.test(j.DisplayName || '');
+      games.push({ launcher:'Epic Games',id:j.AppName,name:j.DisplayName || j.AppName || path.basename(j.InstallLocation),
+        dir:j.InstallLocation,poster:null,...(baseGame && {epicSlug:j.ProductSlug,manifestTitle:!!j.DisplayName && !!j.AppName}) });
     } catch {}
   }
   return games;
@@ -569,9 +572,10 @@ function standalone(options = {}) {
     const location = typeof record.location === 'string' ? record.location.trim().replace(/^"(.*)"$/, '$1') : '';
     const icon = standaloneGames.commandExecutable(record.icon);
     const iconDir = icon && path.dirname(icon);
-    if (/Wuthering|Star.?Rail|Honkai|hkrpg|HoYoPlay|Starward|鸣潮|星穹/i.test(record.name)) {
+    if (standaloneGames.knownRegistration.test(record.name+' '+(record.title || ''))) {
       for (const dir of [location, iconDir, standaloneGames.commandDirectory(record.uninstall)]) {
-        if (dir && path.isAbsolute(dir)) candidates.push(dir);
+        if (dir && path.isAbsolute(dir) && !/^[\\/]{2}/.test(dir) && path.dirname(dir)!==dir &&
+            !/[\\/]steamapps(?:[\\/]|$)/i.test(dir)) candidates.push(dir);
       }
     }
     const name = standaloneGames.neteaseTitle(record);

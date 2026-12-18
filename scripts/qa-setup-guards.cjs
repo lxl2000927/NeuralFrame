@@ -233,6 +233,7 @@ const assert=require('node:assert/strict');
     await p.waitForFunction(()=>document.querySelector('[aria-label="渲染 API"][data-value="d3d12"]'));
     assert.equal(await scheme.getAttribute('data-value'),'feeder','DX12 executable without SR keeps its own Feeder recommendation');
     await scheme.getByRole('radio',{name:/RTX Encore/}).click();
+    await expect(p.locator('.graphics-stage')).toHaveCount(0);
     await scheme.getByRole('radio',{name:/Feeder \+ ReShade/}).click();
     assert.equal(await scheme.getAttribute('data-value'),'feeder','Returning to ReShade uses the selected executable recommendation');
     await expect(p.getByRole('radiogroup',{name:'补帧倍率'}).getByRole('radio')).toHaveCount(0);
@@ -245,7 +246,66 @@ const assert=require('node:assert/strict');
     const bar=p.locator('.apply-bar'),install=bar.getByRole('button',{name:'预览并应用安装方式',exact:true});
     await build.click();
     await expect(p.getByRole('option',{name:/^0\.10\.0/})).toHaveCount(0);
-    await p.keyboard.press('Escape');
+    await p.getByRole('option',{name:/^0\.10\.10 · ShyVortex/}).click();
+    const settings=setup.getByRole('group',{name:'OptiScaler 神经渲染参数',exact:true});
+    const scale=settings.getByRole('combobox',{name:'模型工作分辨率',exact:true});
+    const passes=settings.getByRole('combobox',{name:'渲染次数',exact:true});
+    await passes.click();
+    await p.getByRole('option',{name:'3 次',exact:true}).click();
+    await expect(passes).toHaveAttribute('data-value','3');
+    await scale.click();await p.getByRole('option',{name:'75%',exact:true}).click();
+    await expect(scale).toHaveAttribute('data-value','0.75');
+    const games=p.locator('.game-list');
+    await games.getByRole('button',{name:/Unconfigured game/}).click();
+    await expect(settings).toHaveCount(0);
+    await games.getByRole('button',{name:/Workflow test/}).click();
+    await expect(build).toHaveAttribute('data-value','0.10.10');
+    await expect(scale).toHaveAttribute('data-value','0.75');
+    if(process.env.NEURALFRAME_QA_OUT) {
+     await settings.scrollIntoViewIfNeeded();
+     await p.screenshot({path:require('node:path').join(process.env.NEURALFRAME_QA_OUT,'opti-controls.png')});
+    }
+    const originalInstalls=await p.evaluate(()=>window.qa.audit().installRequests.filter(r=>r.token).length);
+    const preview=p.getByRole('dialog',{name:'应用前变更预览'});
+    for(const blocked of [true,false]){
+     await p.evaluate(blocked=>{
+      const antiCheat={components:['Easy Anti-Cheat']};
+      const opti={version:'0.10.0',devices:['RTX 4060 — 555.00'],warnings:['当前显卡驱动版本较旧。'],notes:['请先确认游戏的兼容性。']};
+      window.qa.setInstallReview({antiCheat,installRisk:{antiCheat,opti},
+       checks:blocked?[{id:'vc-missing',feature:'OptiScaler',level:'block',action:'vcRuntime',
+        reason:'缺少必需的 x64（64 位）Microsoft Visual C++ 运行库文件，请安装对应运行库后重试。',files:['vcruntime140_1.dll']}]:[]});
+     },blocked);
+     await install.click();
+     await expect(preview.getByRole('note').filter({hasText:'Easy Anti-Cheat'})).toHaveCount(1);
+     const risk=preview.getByRole('region',{name:'OptiScaler 安装条件'});
+     await expect(risk).toContainText('0.10.0');
+     await expect(risk).toContainText('RTX 4060 — 555.00');
+     await expect(risk).toContainText('当前显卡驱动版本较旧。');
+     await risk.locator('summary').click();
+     await expect(risk.getByText('请先确认游戏的兼容性。')).toBeVisible();
+     const confirm=preview.getByRole('button',{name:'确认应用',exact:true});
+     await expect(preview.getByText(/下一步会弹出风险确认窗口/)).toHaveCount(blocked?0:1);
+     if(blocked){
+      await expect(confirm).toBeDisabled();
+      await expect(preview.getByText('vcruntime140_1.dll',{exact:true})).toBeVisible();
+      await preview.getByRole('button',{name:'查看运行库指引'}).click();
+      await expect(preview.locator('.preflight-check-guidance')).toContainText('Visual C++');
+     }else await expect(confirm).toBeEnabled();
+     if(process.env.NEURALFRAME_QA_OUT)await p.screenshot({path:require('node:path').join(process.env.NEURALFRAME_QA_OUT,blocked?'install-blocked.png':'install-risk.png')});
+     await preview.getByRole('button',{name:'取消',exact:true}).click();
+     await expect(install).toBeEnabled();
+     assert.equal(await p.evaluate(()=>window.qa.audit().installRequests.filter(r=>r.token).length),originalInstalls);
+    }
+    await p.evaluate(()=>window.qa.setInstallReview(null));
+    assert.deepEqual(await p.evaluate(()=>window.qa.audit().installRequests.at(-1).optiSettings),
+      {version:'0.10.10',values:{WorkingScale:'0.75',Passes:'3'}});
+    await expect(scale).toHaveAttribute('data-value','0.75');
+    await settings.getByRole('button',{name:'撤销参数修改',exact:true}).click();
+    await expect(scale).toHaveAttribute('data-value','auto');
+    await expect(passes).toHaveAttribute('data-value','auto');
+    await bar.getByRole('button',{name:'撤销',exact:true}).click();
+    await expect(build).toHaveAttribute('data-value','0.2.0-patch1');
+    await expect(settings).toHaveCount(0);
     await p.evaluate(()=>window.qa.setComponentStatusFixture({root:'QA',warnings:[],definitions:{optiscaler:{name:'OptiScaler'}},packages:[],runtimePacks:[],
       updates:{checkedAt:new Date().toISOString(),errors:[],candidates:[{id:'qa-opti-0100',component:'optiscaler',provider:'optiscaler-presr',
         tag:'payloads',version:'0.10.0',repo:'pandaligx/RTX-FG-Manager',name:'optiscaler-nr-0.10.0-base.zip',size:1024,downloadable:true,
@@ -285,21 +345,26 @@ const assert=require('node:assert/strict');
     const patch=await p.evaluate(()=>window.qa.audit().requests.at(-1).patch);
     assert.equal(patch.exePath,'D:\\QA\\Game\\game.exe','A graphics operation must pin the executable displayed to the user');
    }else{
+    const stage=p.locator('.graphics-stage');
+    await expect(stage).toContainText('请先预览并应用安装方式，再应用该路线的参数。');
+    await expect(stage).toContainText(scenario==='pending executable'?'可执行文件已切换':'安装方式待应用');
+    await stage.getByRole('button',{name:'定位到底栏'}).click();
+    await expect(p.locator('.apply-bar .primary')).toBeFocused();
     for(const name of ['仅应用神经渲染设置','仅应用补帧设置','重新应用当前配置']){
-     if(scenario==='pending executable' && name==='仅应用神经渲染设置'){
-      await expect(p.getByRole('button',{name,exact:true})).toBeDisabled();continue;
-     }
      if(scenario==='pending executable' && name==='仅应用补帧设置'){
       await expect(p.getByRole('button',{name,exact:true})).toHaveCount(0);continue;
      }
      if(name==='重新应用当前配置')await p.locator('.apply-bar').getByRole('button',{name:'更多操作',exact:true}).click();
-     await p.getByRole('button',{name,exact:true}).click();
-     await p.waitForFunction(()=>window.qa.audit().requests.length>0 || document.body.textContent.includes('请先预览并应用安装方式，再应用该路线的参数。'));
+     const action=p.getByRole('button',{name,exact:true});
+     await expect(action).toBeDisabled();
+     await expect(action).toHaveAttribute('title',/请先预览并应用安装方式/);
+     await action.evaluate(el=>el.click());
      assert.equal((await p.evaluate(()=>window.qa.audit())).requests.length,0,name+' must not modify the old target while installation selection is pending');
     }
     assert.equal((await p.evaluate(()=>window.qa.audit())).installRequests?.length||0,0);
     assert.equal(await p.locator('.apply-bar').getByRole('button',{name:'预览并应用安装方式',exact:true}).isEnabled(),true,'The reviewed installation action remains available');
     if(scenario==='pending route'){
+     await p.keyboard.press('Escape');
      const stack=p.getByRole('combobox',{name:'底层 DLSS 运行库',exact:true});
      const scheme=setup.getByRole('radiogroup',{name:'实现方案',exact:true});
      await stack.click();

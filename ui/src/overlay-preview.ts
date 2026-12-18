@@ -10,6 +10,7 @@ import "./overlay-preview.css";
 import "../../src/renderer/overlay-panel.js";
 import "../../src/renderer/overlay-live.js";
 import { setLanguage, t } from "./i18n";
+import { motionQuality } from "./motionPreferences";
 import type { OverlayPrefs } from "./types";
 
 const runtime = window as typeof window & {
@@ -41,6 +42,7 @@ window.addEventListener("message", (event) => {
     config.custom && /^#[0-9a-f]{6}$/i.test(config.custom.accent)
       ? config.custom
       : null;
+  document.documentElement.dataset.motion = motionQuality(config.motion);
   document.documentElement.dataset.safeGraphics = String(
     Boolean(config.safeGraphics),
   );

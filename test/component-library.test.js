@@ -859,7 +859,6 @@ test('GitHub quota or secondary limits pause remaining repositories and persist 
 });
 const {zip} = require('./fixtures/component-zip');
 const modelRepo = 'SmarterGamers/SmarterGamers-DLSS5-Swapper';
-const modelProvider = 'smartergamers-nr';
 const modelFile = 'nvngx_dlssnr.dll';
 function modelRelease(tag, names = []) {
   return {id:1, tag_name:tag, assets:names.map(([name,bytes],id) => ({
@@ -1114,7 +1113,7 @@ test('archive mapping checks duplicate notices and keeps archive-only components
 });
 
 test('cancel aborts a transfer without publishing a package or leaving partial files',async t=>{const f=fixture(t),updater=new ComponentUpdates(f.library,{fetcher:async(_url,{signal})=>new Promise((_resolve,reject)=>{signal.addEventListener('abort',()=>reject(Error('aborted')),{once:true});setTimeout(()=>updater.cancel(),10);})});
- await journal.atomicJson(updater.cache,{candidates:[{id:'x',provider:'mfg',component:'mfg-renodx',name:'renodx-mfgunlock.addon64',url:'https://github.com/mavismmg/MFGAdaUnlock-RenoDx/releases/download/1/file',size:100,sha256:'a'.repeat(64),downloadable:true}],errors:[]});
+ await journal.atomicJson(updater.cache,{candidates:[{id:'x',provider:'mfg',component:'mfg-renodx',name:'renodx-mfgunlock.addon64',tag:'1',url:'https://github.com/mavismmg/MFGAdaUnlock-RenoDx/releases/download/1/renodx-mfgunlock.addon64',size:100,sha256:'a'.repeat(64),downloadable:true}],errors:[]});
  // A cancellation is reported back as an outcome, so the window can close
  // quietly instead of surfacing an error the person did not cause.
  const cancelled=await updater.download('x');assert.equal(cancelled.cancelled,true);
@@ -1139,7 +1138,7 @@ for (const discard of [false, true]) {
         headers:{'Content-Range':`bytes ${start}-${end}/${size}`}});
     }});
     await journal.atomicJson(updater.cache,{candidates:[{id:'pause',provider:'mfg',component:'mfg-renodx',
-      name:'renodx-mfgunlock.addon64',url:'https://github.com/mavismmg/MFGAdaUnlock-RenoDx/releases/download/1/file',
+      name:'renodx-mfgunlock.addon64',tag:'1',url:'https://github.com/mavismmg/MFGAdaUnlock-RenoDx/releases/download/1/renodx-mfgunlock.addon64',
       size,sha256,downloadable:true}],errors:[]});
     const cancelled = await updater.download('pause');
     assert.equal(cancelled.cancelled, true);
@@ -1257,7 +1256,7 @@ test('cancel during verification leaves the optional download out of the catalog
     onProgress: event => { if (event.stage === 'verify') updater.cancel(); }
   });
   const candidate = { id: 'one', provider: 'mfg', component: 'mfg-renodx',
-    name: 'renodx-mfgunlock.addon64', url: 'https://github.com/mavismmg/MFGAdaUnlock-RenoDx/releases/download/1/file',
+    name: 'renodx-mfgunlock.addon64', tag:'1',url:'https://github.com/mavismmg/MFGAdaUnlock-RenoDx/releases/download/1/renodx-mfgunlock.addon64',
     size: bytes.length, sha256: hash(bytes), downloadable: true };
   await journal.atomicJson(updater.cache, {candidates:[candidate], errors:[]});
   const cancelled = await updater.download(candidate.id);

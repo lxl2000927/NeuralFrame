@@ -212,8 +212,35 @@ const snapshot = {
       await expect.poll(() => history.count()).toBeGreaterThan(previous);
     }
     await expect(history).toHaveCount(117);
+    await p.emulateMedia({reducedMotion:"no-preference"});
+    const closing = await reshade.evaluate(async group => {
+      const trigger = group.querySelector(".component-history-toggle");
+      const first = group.querySelector("[data-history]");
+      await Promise.allSettled(first.getAnimations().map(a => a.finished));
+      trigger.click();
+      await Promise.resolve();
+      const check = {
+        expanded: trigger.ariaExpanded,
+        inactive: [...group.rows].slice(1).filter(row => row.inert).length,
+        fading: [...group.rows].filter(row => row.getAnimations().some(a => a.transitionProperty === "opacity")).length,
+      };
+      // Re-open before the exit completes. A late transition callback must
+      // not discard already paged data or close the group a second time.
+      trigger.click();
+      await Promise.resolve();
+      await Promise.allSettled(first.getAnimations().map(a => a.finished));
+      return check;
+    });
+    assert.deepEqual(closing, {expanded:"false", inactive:116, fading:6});
+    await expect(history).toHaveCount(117);
+    await expect(reshade.locator("tr[inert]")).toHaveCount(0);
     await reshadeToggle.click();
     await expect(history).toHaveCount(1);
+    await p.emulateMedia({reducedMotion:"reduce"});
+    await reshadeToggle.click();
+    await reshadeToggle.click();
+    assert.equal(await history.count(), 1, "Reduced motion collapses without an exit frame");
+    await p.emulateMedia({reducedMotion:"no-preference"});
     await toggle.click();
     await expect(first.locator("[data-version-id]")).toHaveCount(3);
     const release = first.locator('[data-version-id="release:mfg-test"]');

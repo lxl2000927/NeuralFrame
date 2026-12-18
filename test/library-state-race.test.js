@@ -90,6 +90,44 @@ test('cold scan batches persist once per chunk, preserve newer writes and discar
   assert.equal(fs.existsSync(file),false);
 });
 
+test('existing non-Steam cards use one title probe without rewalking the game or replacing rendering evidence',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'nf-title-migration-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const main=path.resolve(__dirname,'../main.js'), realRequire=createRequire(main), handlers=new Map();
+  const electron={app:{setAppUserModelId(){},whenReady:()=>({then(){}}),on(){},getPath:()=>root},ipcMain:{handle:(key,fn)=>handlers.set(key,fn)}};
+  const dir=path.join(root,'SilverPalace');
+  const game={dir,name:'SilverPalace',launcher:'Added by hand',searchAliases:[],storeId:null};
+  const calls=[];
+  const inspection={run:async(task,dir,options)=>{
+    calls.push([task,options.exe]);
+    return {clientTitle:'Silver Palace'};
+  }};
+  const titles={...realRequire('./src/core/game-search-aliases')};
+  const ctx=vm.createContext({require:name=>name==='electron'?electron:name==='./src/core/game-search-aliases'?titles:realRequire(name),
+    dir,game,inspection,__dirname:path.dirname(main),process,Buffer,console,setTimeout,clearTimeout});
+  vm.runInContext(fs.readFileSync(main,'utf8'),ctx,{filename:main});
+  vm.runInContext('gameInspection=inspection; gameByDirectory.set(pathKey(dir),game); loadState().scans[keyFor(dir)]={dir,exe:"game.exe",api:"DirectX 12",scannedAt:73,rules:SCAN_RULES}',ctx);
+  const cached=()=>vm.runInContext('cachedCard(loadState().scans[keyFor(dir)],game)',ctx);
+  assert.equal(cached().titlePending,true);
+  const [updated]=await handlers.get('scan-cards')({},[dir]);
+  assert.deepEqual(calls,[['title','game.exe']]);
+  assert.equal(updated.api,'DirectX 12');
+  assert.equal(updated.scannedAt,73);
+  assert.equal(cached().titlePending,undefined);
+  assert.deepEqual(cached().searchAliases,['白银之城','Silver Palace']);
+  assert.deepEqual(updated.searchAliases,['白银之城','Silver Palace']);
+  assert.equal(vm.runInContext("Object.hasOwn(loadState().scans[keyFor(dir)],'searchAliases')",ctx),false);
+  titles.verifiedTitle=()=>[];
+  assert.equal(cached().searchAliases,undefined);
+  titles.verifiedTitle=title=>title==='Silver Palace' ? ['修订译名',title] : [];
+  assert.deepEqual(cached().searchAliases,['修订译名','Silver Palace']);
+  assert.deepEqual(calls,[['title','game.exe']]);
+  assert.equal(cached().scannedAt,73);
+  game.launcher='Steam';
+  assert.equal(cached().searchAliases,undefined);
+  assert.equal(cached().titlePending,undefined);
+});
+
 test('a setting saved while a scan is in flight is not rolled back by it', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'swapper-state-setting-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

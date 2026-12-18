@@ -8,12 +8,12 @@ const path = require('path');
 const crypto = require('crypto');
 const replaceFile = require('./replace-file');
 const publishFile = require('./publish-file');
+const { pathKey } = require('./path-key');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const ownership = new AsyncLocalStorage();
 const active = new Map();
-const rootKey = dir => path.resolve(dir).toLowerCase();
 const pendingPath = dir => path.join(dir, '_DLSS5_Backup', 'pending-switch.json');
-function error(code) { return Object.assign(new Error(code), { code }); }
+function error(code, message = code) { return Object.assign(new Error(message), { code }); }
 
 function safePath(root, rel) {
   if (typeof rel !== 'string' || !rel || path.isAbsolute(rel) || rel.includes(':')) throw error('errUnsafeTarget');
@@ -22,12 +22,13 @@ function safePath(root, rel) {
   if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) throw error('errUnsafeTarget');
   // Refuse junctions/symlinks, including the selected root. A lexical prefix
   // alone does not guarantee that a write stays in the selected game folder.
+  const rootKey = pathKey(root);
   let item = dest;
   while (true) {
     try {
       if (fs.lstatSync(item).isSymbolicLink()) throw error('errUnsafeTarget');
     } catch (cause) { if (cause.code !== 'ENOENT') throw cause; }
-    if (rootKey(item) === rootKey(root)) break;
+    if (pathKey(item) === rootKey) break;
     item = path.dirname(item);
   }
   return dest;
@@ -53,12 +54,24 @@ async function atomicJson(file, data) {
     throw cause;
   }
 }
-async function captureFile(gameDir, target, state) {
+const digest = file => require('./component-deploy').digest(file);
+async function captureFile(gameDir, target, {state, captured}, expected) {
   const rel = path.relative(gameDir, target);
-  safePath(gameDir, rel);
-  if (state.files.some(f => f.rel.toLowerCase() === rel.toLowerCase())) return;
+  target = safePath(gameDir, rel);
+  const key = pathKey(target);
+  const first = captured.get(key);
+  if (first) {
+    // Retain the first rollback point, but record the latest intended bytes
+    // before a subsequent stage can overwrite the same file.
+    if (expected && first.expected !== expected) {
+      first.expected = expected;
+      await atomicJson(pendingPath(gameDir), state);
+    }
+    return;
+  }
   let parent = path.dirname(target);
-  while (rootKey(parent) !== rootKey(gameDir)) {
+  const rootKey = pathKey(gameDir);
+  while (pathKey(parent) !== rootKey) {
     const dir = path.relative(gameDir, parent);
     if (!fs.existsSync(parent) && !state.dirs.includes(dir) && !state.removedDirs?.includes(dir)) state.dirs.push(dir);
     parent = path.dirname(parent);
@@ -66,24 +79,27 @@ async function captureFile(gameDir, target, state) {
   const existed = fs.existsSync(target);
   if (existed && !fs.statSync(target).isFile()) throw error('errUnsafeTarget');
   const snapshot = `${state.folder}/${state.files.length}.bin`;
+  const entry = { rel, existed, snapshot, expected };
   if (existed) {
     const copy = safePath(gameDir, snapshot);
     await fs.promises.mkdir(path.dirname(copy), { recursive: true });
     await fs.promises.copyFile(target, copy, fs.constants.COPYFILE_EXCL);
+    entry.sha256 = await digest(copy);
   }
-  state.files.push({ rel, existed, snapshot });
+  state.files.push(entry);
   await atomicJson(pendingPath(gameDir), state);
+  captured.set(key, entry);
 }
 function owns(gameDir) {
   const owner = ownership.getStore();
-  return !!owner && active.get(rootKey(gameDir)) === owner;
+  return !!owner && active.get(pathKey(gameDir)) === owner;
 }
 function hasPendingRecovery(gameDir) {
   return !owns(gameDir) && fs.existsSync(pendingPath(gameDir));
 }
-function deferExternal(gameDir, key, work) {
+function deferExternal(gameDir, key, work, cleanup) {
   if (!owns(gameDir) || !ownership.getStore().started) return false;
-  ownership.getStore().external.set(key, work);
+  ownership.getStore().external.set(key, { work, cleanup });
   return true;
 }
 // A profile may publish a durable choice conditional on a game-local journal
@@ -96,26 +112,28 @@ function afterSettlement(gameDir, work) {
 }
 async function startJournal(gameDir, owner) {
   safePath(gameDir, '_DLSS5_Backup/pending-switch.json');
+  owner.beforeWrite?.();
   await atomicJson(pendingPath(gameDir), owner.state);
-  await captureFile(gameDir, path.join(gameDir, '_DLSS5_Backup', 'manifest.json'), owner.state);
+  owner.published = true;
+  await captureFile(gameDir, path.join(gameDir, '_DLSS5_Backup', 'manifest.json'), owner);
 }
 async function queueCapture(gameDir, save) {
-  const owner = active.get(rootKey(gameDir));
+  const owner = active.get(pathKey(gameDir));
   if (!owner) return;
   if (!owns(gameDir)) throw error('errJobBusy');
   owner.started ||= startJournal(gameDir, owner);
   // Concurrent writes in this operation must allocate distinct snapshot slots.
-  owner.captures = (owner.captures || owner.started).then(() => save(owner.state));
+  owner.captures = (owner.captures || owner.started).then(() => save(owner));
   await owner.captures;
 }
-function capture(gameDir, target) {
-  return queueCapture(gameDir, state => captureFile(gameDir, target, state));
+function capture(gameDir, target, expected) {
+  return queueCapture(gameDir, owner => captureFile(gameDir, target, owner, expected));
 }
 async function removeEmptyDirectory(gameDir, target) {
   const rel = path.relative(gameDir, target);
   safePath(gameDir, rel);
   if (!fs.existsSync(target) || !fs.statSync(target).isDirectory() || fs.readdirSync(target).length) return false;
-  await queueCapture(gameDir, async state => {
+  await queueCapture(gameDir, async ({state}) => {
     if (state.dirs.includes(rel) || state.removedDirs?.includes(rel)) return;
     (state.removedDirs ||= []).push(rel);
     await atomicJson(pendingPath(gameDir), state);
@@ -136,38 +154,66 @@ async function cleanup(gameDir, state) {
   }
   try { await fs.promises.rmdir(safePath(gameDir, state.folder)); } catch {}
 }
-async function recover(gameDir) {
-  const key = rootKey(gameDir);
+async function recover(gameDir, options = {}) {
+  return !!(await recoverForRestore(gameDir, options));
+}
+async function recoverForRestore(gameDir, options = {}) {
+  const key = pathKey(gameDir);
   if (active.has(key)) throw error('errJobBusy');
   active.set(key, {});
-  try { return await recoverPending(gameDir); }
+  try { return await recoverPending(gameDir, options); }
   finally { active.delete(key); }
 }
-async function recoverPending(gameDir) {
+async function recoverPending(gameDir, options) {
   const pending = pendingPath(gameDir);
   if (!fs.existsSync(pending)) return false;
   safePath(gameDir, path.relative(gameDir, pending));
-  const state = JSON.parse(await fs.promises.readFile(pending, 'utf8'));
-  if (!state || state.version !== 1 || !Array.isArray(state.files) || !Array.isArray(state.dirs) ||
+  const json = await fs.promises.readFile(pending, 'utf8');
+  let state;
+  try { state = JSON.parse(json); }
+  catch { throw error('errBackupInvalid'); }
+  if (!state || ![1, 2].includes(state.version) || !Array.isArray(state.files) || !Array.isArray(state.dirs) ||
+      (state.phase !== undefined && state.phase !== 'external-commit') ||
+      (!state.phase && ['cleanup','originalSha256','manifestSha256'].some(field => Object.hasOwn(state, field))) ||
       !/^_DLSS5_Backup\/\.transactions\/[a-f0-9-]+$/.test(state.folder)) throw error('errBackupInvalid');
   // Validate everything before changing anything. Missing rollback bytes are
   // not permission to silently discard the journal and report success.
+  const targets = new Set([pathKey(pending)]);
+  const manifest = pathKey(path.join(gameDir,'_DLSS5_Backup','manifest.json'));
+  let expectManifest = false;
   for (const [index, item] of state.files.entries()) {
-    // Version 1 always writes each snapshot directly into this transaction folder.
+    // Both journal versions number the snapshots in write order.
     if (!item || typeof item.existed !== 'boolean' || item.snapshot !== state.folder + '/' + index + '.bin') throw error('errBackupInvalid');
-    safePath(gameDir, item.rel);
+    const target = safePath(gameDir, item.rel);
     const copy = safePath(gameDir, item.snapshot);
-    if (item.existed && (!fs.existsSync(copy) || !fs.statSync(copy).isFile())) throw error('errBackendRecovery');
+    if (pathKey(target) === manifest) expectManifest = item.existed;
+    if (state.version === 2 && ((index === 0 && pathKey(target) !== manifest) ||
+        (item.expected !== undefined && (typeof item.expected !== 'string' || !/^[0-9a-f]{64}$/.test(item.expected))) ||
+        (!item.existed && item.sha256 !== undefined))) throw error('errBackupInvalid');
+    for (const key of [pathKey(target), pathKey(copy)]) {
+      if (targets.has(key)) throw error('errBackupInvalid');
+      targets.add(key);
+    }
+    if (fs.existsSync(target) && !fs.statSync(target).isFile())
+      throw error('errBackendRecovery');
+    if (item.existed && (!fs.existsSync(copy) || !fs.statSync(copy).isFile()))
+      throw error('errBackendRecovery','操作前的文件快照缺失。');
+    if (state.version === 2 && item.existed && (!item.sha256 || item.sha256 !== await digest(copy)))
+      throw error('errBackendRecovery','文件快照与操作前记录的指纹不一致。');
+    if (!item.existed && fs.existsSync(copy)) throw error('errBackendRecovery');
   }
   const removedDirs = state.removedDirs ?? [];
   if (!Array.isArray(removedDirs)) throw error('errBackupInvalid');
   for (const dir of [...state.dirs, ...removedDirs]) safePath(gameDir, dir);
+  // A delayed verifier can observe third-party changes even in the same
+  // process. Preserve them just as we do when resuming after a restart.
+  if (options) await require('./journal-recovery').prepare(gameDir, state, options);
   // Once shared registration has started, the installed manifest owns its
   // cleanup. Preserve that manifest for Restore, including after a restart.
   if (state.phase === 'external-commit') {
     await fs.promises.unlink(pending);
     await cleanup(gameDir, state).catch(() => {});
-    return true;
+    return {expectManifest:true};
   }
   for (const item of [...state.files].reverse()) {
     const target = safePath(gameDir, item.rel);
@@ -178,21 +224,29 @@ async function recoverPending(gameDir) {
       // owned target; copying the snapshot restores its original attribute.
       await replaceFile.copyFile(snapshot, target, { clearReadOnly: true });
       const plan = require('./preview-fs').active();
-      if (plan) (plan.recoveredSources ||= new Map()).set(rootKey(target), rootKey(snapshot));
+      // Preview entries use folded absolute paths for Windows game files.
+      if (plan) (plan.recoveredSources ||= new Map()).set(target.toLowerCase(), snapshot.toLowerCase());
     } else if (fs.existsSync(target)) await fs.promises.unlink(target);
   }
   for (const dir of removedDirs) await fs.promises.mkdir(safePath(gameDir, dir), { recursive: true });
   for (const dir of [...state.dirs].sort((a, b) => b.length - a.length)) {
     try { await fs.promises.rmdir(safePath(gameDir, dir)); } catch {}
   }
+  if (options?.verifyRollback && state.version === 2) {
+    for (const item of state.files) {
+      const target = safePath(gameDir, item.rel);
+      if (item.existed ? await digest(target) !== item.sha256 : fs.existsSync(target))
+        throw error('errBackendRecovery', '恢复后文件与快照不符，已保留恢复记录。');
+    }
+  }
   await fs.promises.unlink(pending);
   await cleanup(gameDir, state).catch(() => {});
-  return true;
+  return {expectManifest};
 }
 // A composite operation can perform read-only preflight before its first
 // transactional stage. Stages belonging to this owner share one rollback point.
-async function group(gameDir, work) {
-  const key = rootKey(gameDir);
+async function group(gameDir, work, {beforeWrite, beforeCommit} = {}) {
+  const key = pathKey(gameDir);
   if (owns(gameDir)) {
     const owner = ownership.getStore();
     try {
@@ -208,8 +262,9 @@ async function group(gameDir, work) {
   }
   if (active.has(key)) throw error('errJobBusy');
   if (fs.existsSync(pendingPath(gameDir))) throw error('errBackendRecovery');
-  const state = { version: 1, folder: `_DLSS5_Backup/.transactions/${crypto.randomUUID()}`, files: [], dirs: [] };
-  const owner = { state, external: new Map(), afterSettlement: [] };
+  const state = { version: 2, folder: `_DLSS5_Backup/.transactions/${crypto.randomUUID()}`, files: [], dirs: [] };
+  const owner = { state, captured: new Map(), external: new Map(), afterSettlement: [], beforeWrite };
+  const recovery = beforeCommit ? {verifyRollback:true} : undefined;
   active.set(key, owner);
   try {
     let result = await ownership.run(owner, work);
@@ -218,14 +273,30 @@ async function group(gameDir, work) {
       else throw owner.failure.cause;
     }
     if (owner.started) {
-      await owner.captures;
-      if (result?.ok === false) await recoverPending(gameDir);
+      await (owner.captures || owner.started);
+      if (result?.ok === false) {
+        if (beforeWrite) require('./deployment-result').describeWriteFailure(gameDir,result,owner.failure?.cause || result,owner.published);
+        owner.recovering = result;
+        if (!await recoverPending(gameDir, recovery)) throw error('errBackendRecovery');
+        if (result.issues?.length) result.outcome = 'rolledBack';
+      }
       else {
+        // All nested writers have settled. Keep the original snapshots and
+        // pending journal until critical game files pass the reviewed plan.
+        if (beforeCommit) await beforeCommit(owner.captured);
         if (owner.external.size) {
+          Object.assign(state, await require('./journal-recovery').recordHandoff(gameDir));
+          state.cleanup = [...owner.external.values()].map(step => step.cleanup).filter(Boolean);
           state.phase = 'external-commit';
           await atomicJson(pendingPath(gameDir), state);
           owner.externalStarted = true;
-          for (const commit of owner.external.values()) await commit();
+          for (const {work, cleanup} of owner.external.values()) {
+            await work();
+            if (cleanup) {
+              state.cleanup = state.cleanup.filter(item => item !== cleanup);
+              await atomicJson(pendingPath(gameDir), state);
+            }
+          }
         }
         await fs.promises.unlink(pendingPath(gameDir));
         await cleanup(gameDir, state).catch(() => {});
@@ -233,9 +304,22 @@ async function group(gameDir, work) {
     }
     return result;
   } catch (cause) {
-    if (owner.externalStarted) throw Object.assign(error('errBackendRecovery'), { cause });
-    try { if (owner.started) await recoverPending(gameDir); }
-    catch (recoveryError) { throw Object.assign(error('errBackendRecovery'), { cause, recoveryError }); }
+    if (beforeWrite && !owner.recovering) require('./deployment-result').describeWriteFailure(gameDir,cause,cause,owner.published);
+    const original = owner.recovering || cause;
+    const pending = recoveryError => Object.assign(error('errBackendRecovery'), {
+      cause:original, recoveryError, outcome:'recoveryPending', ...(original.issues && {issues:original.issues})
+    });
+    if (owner.externalStarted || owner.recovering) throw pending(cause);
+    // Promise.all can reject while another stage is still publishing a snapshot.
+    // Settle that queue before reading or removing the on-disk journal.
+    await (owner.captures || owner.started)?.catch(() => {});
+    try {
+      if (owner.published) {
+        const restored = await recoverPending(gameDir, recovery);
+        if (!restored) throw error('errBackendRecovery');
+        if (cause.issues?.length) cause.outcome = 'rolledBack';
+      }
+    } catch (recoveryError) { throw pending(recoveryError); }
     throw cause;
   } finally {
     try {
@@ -253,4 +337,4 @@ async function transaction(gameDir, work) {
     return work();
   });
 }
-module.exports = { safePath, capture, removeEmptyDirectory, group, transaction, recover, hasPendingRecovery, deferExternal, afterSettlement, pendingPath, atomicJson };
+module.exports = { safePath, capture, removeEmptyDirectory, group, transaction, recover, recoverForRestore, hasPendingRecovery, deferExternal, afterSettlement, pendingPath, atomicJson };

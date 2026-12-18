@@ -128,11 +128,15 @@ const copies = new Map<string, HTMLImageElement>()
 function imageCopy(src: string) {
   let image = copies.get(src)
   if (!image) {
-    if (copies.size > 200) copies.clear()
+    // Evict one old image instead of dropping and reloading the entire cache.
+    if (copies.size >= 32) copies.delete(copies.keys().next().value!)
     image = new Image()
     if (!isSameOrigin(src)) image.crossOrigin = 'anonymous'
     image.decoding = 'async'
     image.src = src
+    copies.set(src, image)
+  } else {
+    copies.delete(src)
     copies.set(src, image)
   }
   return image
@@ -277,7 +281,7 @@ function imagesOf(style: CSSStyleDeclaration) {
   const key = /currentcolor/i.test(value) ? `${value}|${style.color}` : value
   let images = parsed.get(key)
   if (!images) {
-    if (parsed.size > 300) parsed.clear()
+    if (parsed.size >= 192) parsed.delete(parsed.keys().next().value!)
     images = splitTop(value, ',').map((image) => parseImage(image, style.color))
     parsed.set(key, images)
   }

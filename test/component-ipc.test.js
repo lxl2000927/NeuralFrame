@@ -402,6 +402,7 @@ test('component browsers share reads during update checks and wait for committed
   const game = path.join(os.tmpdir(), 'preset-game');
   let saved = { example:'old' }, finishSelection;
   context.library.profile = () => ({selected:saved});
+  context.library.profileForView = async () => context.library.profile();
   context.library.select = async (_dir, selection) => {
     await new Promise(resolve => { finishSelection = resolve; });
     saved = selection;

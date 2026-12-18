@@ -128,6 +128,7 @@ module.exports = async function startOverlayBridge({ BrowserWindow, userData, le
     if (closed) return; closed = true;
     preferences.events.removeListener('change',preferenceChanged);
     client?.destroy(); server?.close(); legacyServer?.close();
+    disconnectClient();
     for (const socket of authenticating) socket.destroy();
     ipcMain.removeListener('lab-overlay-control', control);
     ipcMain.removeListener('lab-overlay-resize', resize);
@@ -138,6 +139,9 @@ module.exports = async function startOverlayBridge({ BrowserWindow, userData, le
   }
   win.webContents.on('render-process-gone', (_event, details) => { console.error('Lab overlay renderer stopped:', details.reason); close(); });
   win.on('closed', close);
+  function assertOpen() {
+    if (closed || win.isDestroyed()) throw Error('Overlay window closed during startup');
+  }
   try {
   if (devUI) win.webContents.on('did-finish-load', () => {
     if (ready) {
@@ -146,10 +150,12 @@ module.exports = async function startOverlayBridge({ BrowserWindow, userData, le
     }
   });
   await win.loadFile(panelFile);
+  assertOpen();
   refreshPreferences();
   preferences.events.on('change',preferenceChanged);
   const height = Math.ceil(await win.webContents.executeJavaScript(`document.querySelector('#panel').getBoundingClientRect().height`));
-  if (height < 1 || height > protocol.MAX_HEIGHT) { win.destroy(); throw Error('Overlay panel height exceeds its bounded surface'); }
+  assertOpen();
+  if (!Number.isInteger(height) || height < 1 || height > protocol.MAX_HEIGHT) throw Error('Overlay panel height exceeds its bounded surface');
   panelHeight = height;
   win.setContentSize(protocol.WIDTH, height);
   // Fixed CSS pixels regardless of desktop DPI. No scaling/reflow in the native UI.
@@ -247,6 +253,7 @@ module.exports = async function startOverlayBridge({ BrowserWindow, userData, le
     server = net.createServer(tcp ? authenticate : acceptClient);
     const address = tcp ? {host:'127.0.0.1', port:0} : pipeName;
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(address, resolve); });
+    assertOpen();
     server.on('error', error => { console.error('Lab overlay transport:', error.message); close(); });
     fs.mkdirSync(userData, { recursive: true, mode:0o700 });
     if (tcp) endpointValue = 'tcp4 ' + server.address().port + ' ' + token;
@@ -265,11 +272,13 @@ module.exports = async function startOverlayBridge({ BrowserWindow, userData, le
             legacyServer.once('error', reject);
             legacyServer.listen('\\\\.\\pipe\\' + prefix + token, resolve);
           });
+          assertOpen();
           legacyServer.on('error', error => console.warn('Legacy overlay transport:', error.message));
           publishEndpoint(legacyEndpoint);
           refreshPreferences();
         }
       } catch (error) {
+        if (closed) throw error;
         legacyServer?.close();
         console.warn('Legacy overlay bridge:', error.message);
       }

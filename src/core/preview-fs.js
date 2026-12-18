@@ -19,13 +19,16 @@ function optionalFallback(dependency, available) {
     if (!available) state.optionalDependencies.add(dependency);
     return !available;
   }
-  const fallbacks = confirmation.getStore();
+  const fallbacks = confirmation.getStore()?.dependencies;
   if (!fallbacks) return false;
   if (fallbacks.includes(dependency)) return true;
   if (!available) throw Object.assign(new Error('组件缓存已变化，请重新预览。'), {code:'errPreviewChanged'});
   return false;
 }
-function withReviewedFallbacks(dependencies, work) { return confirmation.run(dependencies, work); }
+function withReviewedFallbacks(dependencies, work, installRisk) {
+  return confirmation.run({dependencies, installRisk}, work);
+}
+function reviewedInstall() { return confirmation.getStore()?.installRisk; }
 function external(message, dependency) {
   if (active()) { active().blocked.add(message); if (dependency) active().dependencies.add(dependency); throw failure(message); }
 }
@@ -136,4 +139,4 @@ async function simulate(work) {
   if (cause) throw cause;
   return { state, result };
 }
-module.exports = { fs, active, filePurpose, external, optionalFallback, withReviewedFallbacks, simulate, bytes, stats, readSource };
+module.exports = { fs, active, filePurpose, external, optionalFallback, withReviewedFallbacks, reviewedInstall, simulate, bytes, stats, readSource };

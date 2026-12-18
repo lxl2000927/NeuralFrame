@@ -19,7 +19,10 @@ test('every pinned build carries a URL and a digest, exactly as the single one d
     // Its licence is either fetched beside the archive under a pinned digest,
     // or carried inside the archive the digest above already covers.
     if (release.layout.files) {
-      assert.ok(release.layout.files.some(file=>file.path.endsWith('/THIRD-PARTY-NOTICES.txt') && file.sha256.length===64));
+      if (release.layout.streamline.embedded) {
+        assert.ok(release.layout.files.some(file=>file.path==='LICENSE' && file.to==='OptiScaler/licenses/LICENSE.GPL-3.0.txt'));
+        assert.ok(release.layout.files.some(file=>file.path.endsWith('/Streamline-3rd-party-licenses.md')));
+      } else assert.ok(release.layout.files.some(file=>file.path.endsWith('/THIRD-PARTY-NOTICES.txt') && file.sha256.length===64));
       assert.equal(release.layout.streamline.files.filter(file=>file.path.endsWith('.dll')).length,6);
       continue;
     }

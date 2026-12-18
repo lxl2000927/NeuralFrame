@@ -1,3 +1,4 @@
+import { ProgressBar } from "../ProgressBar";
 import { useEffect, useState } from "react";
 import {
   ArrowRight,
@@ -7,12 +8,13 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { getBridge } from "../bridge";
-import { Modal, Row } from "../components";
+import { Modal, Row, Switch } from "../components";
 import { errorText, size } from "../domain";
 import { t } from "../i18n";
 import type { MessageFn, UpdateInfo } from "../types";
 
 function releaseText(update: UpdateInfo) {
+  if (update.staged && update.latest) return t("更新 {0} 已就绪",[update.latest]);
   if (update.newer && update.latest)
     return t("发现新版本 {0}（当前 {1}）", [update.latest, update.current]);
   if (update.latest && update.latest !== update.current)
@@ -62,16 +64,39 @@ export function SoftwareUpdate({
   const [task, setTask] = useState<
     "check" | "download" | "apply" | "rollback"
   >();
-  const [progress, setProgress] = useState<{
+  const [received, setProgress] = useState<{
     received: number;
     total: number;
   }>();
   const [error, setError] = useState("");
-  useEffect(() => getBridge().onUpdateProgress(setProgress), []);
+  const [saving,setSaving]=useState(false);
+  useEffect(() => {
+    const bridge=getBridge();
+    let current=true;
+    const stop=bridge.onUpdateProgress(value=>{ current=false; setProgress(value); });
+    // Settings can remount halfway through a transfer. Read the current
+    // snapshot without starting another check or overwriting a newer event.
+    if (result?.downloading) void bridge.checkUpdate().then(snapshot=>{
+      if (current && snapshot.downloading && snapshot.progress) setProgress(snapshot.progress);
+    }).catch(()=>{});
+    return ()=>{current=false;stop();};
+  },[result?.downloading]);
+  const downloading=task==="download" || !!result?.downloading;
+  const progress=received || result?.progress;
+  const issue=error || result?.downloadMessage || result?.updateMessage;
+  useEffect(()=>{ if (!downloading) setProgress(undefined); },[downloading]);
   const linux = result?.platform === "linux-appimage";
   const portable = result?.platform === "windows-portable";
+  const saveBackground=async (enabled:boolean)=>{
+    if (saving) return;
+    setSaving(true);
+    setError("");
+    try { onResult(await getBridge().setBackgroundUpdates(enabled)); }
+    catch (cause) { setError(errorText(cause)); }
+    finally { setSaving(false); }
+  };
   const act = async (type: NonNullable<typeof task>) => {
-    if (task) return;
+    if (task || downloading || saving) return;
     if (
       type === "apply" &&
       linux &&
@@ -135,7 +160,7 @@ export function SoftwareUpdate({
           copyLabel
           copyHint={!!result?.latest}
           hint={
-            task === "download" && !open
+            downloading && !open
               ? progress
                 ? t("正在后台下载更新：{0} / {1} MB", [
                     (progress.received / 1048576).toFixed(1),
@@ -152,26 +177,32 @@ export function SoftwareUpdate({
               {t(result.newer ? "查看更新" : "版本说明")}
             </button>
           )}
-          <button type="button" disabled={!!task} onClick={() => void act("check")}>
+          {result?.status !== "manual" && <button type="button" disabled={!!task || downloading || saving} onClick={() => void act("check")}>
             <RefreshCw size={15} className={task === "check" ? "refresh-spinning" : undefined} aria-hidden="true" />
             {t(task === "check" ? "检查中…" : "检查更新")}
-          </button>
+          </button>}
         </Row>
+        {result?.status !== "manual" && (linux || result?.platform?.startsWith("windows-")) && <Row label={t("自动预下载更新")}
+          hint={t("启动或检查更新时，后台下载并校验新版本。不会自动安装或重启。关闭后停止本次自动下载。")}>
+          <Switch aria-label={t("自动预下载更新")} checked={!!result?.backgroundUpdates}
+            disabled={saving || task==="check" || task==="apply" || task==="rollback"}
+            onChange={value=>void saveBackground(value)} />
+        </Row>}
         {result?.rollbackAvailable && (
           <Row
             label={t("恢复上一版本")}
             hint={t("使用更新前保留的 AppImage 备份并重启。")}
           >
-            <button type="button" disabled={!!task} onClick={() => void act("rollback")}>
+            <button type="button" disabled={!!task || downloading || saving} onClick={() => void act("rollback")}>
               <RotateCcw size={15} aria-hidden="true" />
               {t("恢复并重启")}
             </button>
           </Row>
         )}
       </div>
-      {!open && (error || result?.updateMessage) && (
+      {!open && issue && (
         <p className="error" role="alert">
-          {t(error || result?.updateMessage)}
+          {t(issue)}
         </p>
       )}
       <div className="settings-update-links">
@@ -206,24 +237,23 @@ export function SoftwareUpdate({
               >
                 {t(result.newer ? "稍后再说" : "关闭")}
               </button>
-              {result.newer &&
-                linux && task === "download" && (
-                  <button type="button" onClick={() => void getBridge().cancelUpdateDownload().catch(cause => setError(errorText(cause)))}>
-                    {t("取消下载")}
-                  </button>
-                )}
+              {result.newer && downloading && (
+                <button type="button" onClick={() => void getBridge().cancelUpdateDownload().catch(cause => setError(errorText(cause)))}>
+                  {t("取消下载")}
+                </button>
+              )}
               {result.newer &&
                 (result.canInstall ? (
                   <button
                     type="button"
                     className="primary"
-                    disabled={!!task}
+                    disabled={!!task || downloading || saving}
                     onClick={() =>
                       void act(result.staged ? "apply" : "download")
                     }
                   >
                     <Download size={15} aria-hidden="true" />
-                    {t(task === "download" ? "正在下载…" : action)}
+                    {t(downloading ? "正在下载…" : action)}
                   </button>
                 ) : (
                   <button
@@ -251,12 +281,12 @@ export function SoftwareUpdate({
               {result.assetName}{result.size ? ` · ${size(result.size)}` : ""}
             </p>
           )}
-          {task === "download" && (
+          {downloading && (
             <div className="update-progress" role="status">
-              <progress
+              <ProgressBar
                 aria-label={t("下载更新")}
                 value={progress?.received}
-                max={progress?.total || 1}
+                max={progress?.total || 0}
               />
               {progress &&
                 t("已下载 {0} / {1} MB", [
@@ -268,15 +298,17 @@ export function SoftwareUpdate({
           {result.staged && (
             <p role="status">
               {t(
-                linux
+                result.prefetched
+                  ? "更新已在后台下载并校验。确认后才会导出到下载文件夹。"
+                  : linux
                   ? "更新已下载并通过校验"
                   : "已校验并保存到下载文件夹中的 NeuralFrame 目录。",
               )}
             </p>
           )}
-          {(error || result.updateMessage) && (
+          {issue && (
             <p className="error" role="alert">
-              {t(error || result.updateMessage)}
+              {t(issue)}
             </p>
           )}
           {result.notes && <ReleaseNotes text={result.notes} />}

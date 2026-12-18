@@ -10,7 +10,8 @@ const snapshot={root:'QA',warnings:[],definitions:{'mfg-renodx':{name:'MFG 解�
    downloaded:false,size:512,compatibility:{kind:'route',ready:false,assessment:'route'}}],
  packages:[{id:'cached',component:'mfg-renodx',version:'cached',source:'mavismmg/MFGAdaUnlock-RenoDx',present:true,compatibility}],
  cache:{totalBytes:4096,removableBytes:2048,partialBytes:0,packages:[{id:'cached',component:'mfg-renodx',version:'cached',source:'test',size:2048,removable:true,selected:false,bundled:false,protectedReason:'',at:'2026-01-01T00:00:00Z',lastUsedAt:null}]},
- updates:{checkedAt:new Date().toISOString(),errors:[],candidates:[
+ updates:{checkedAt:new Date().toISOString(),versionSource:'public',indexGeneratedAt:new Date().toISOString(),
+ access:{configured:false,available:true},errors:[],candidates:[
   release('invalid',{downloadable:false,size:0,cachedPackageId:'cached'}),
   release('mfg-test',{stale:true,cachedPackageId:'cached',publishedAt:'2026-11-10T12:00:00Z'}),
   release('mfg-second',{sha256:'b'.repeat(64)}),
@@ -24,7 +25,30 @@ const snapshot={root:'QA',warnings:[],definitions:{'mfg-renodx':{name:'MFG 解�
   await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].show());
   await p.evaluate(value=>window.qa.setComponentStatusFixture(value),snapshot);
   await p.getByRole('navigation').getByRole('button',{name:'组件',exact:true}).click();
-  await p.getByText('下载源设置',{exact:true}).click();
+  await expect(p.getByText(/公共索引 · 5 条版本记录/)).toBeVisible();
+  const sources=p.getByText('下载源设置',{exact:true});
+  await sources.click();
+  const token=p.getByLabel('GitHub Token（可选）');
+  const verify=p.getByRole('button',{name:'验证并保存'});
+  await expect(token).toHaveAttribute('type','password');
+  await expect(verify).toBeDisabled();
+  await token.fill('unsaved');
+  await sources.click();
+  await expect(token).toHaveCount(0);
+  await sources.click();
+  await expect(token).toHaveValue('');
+  await token.fill('invalid');
+  await verify.click();
+  await expect(p.locator('.component-access [role=alert]')).toContainText('Token 无效');
+  await expect(token).toHaveValue('');
+  await token.fill('fixture-read-only');
+  await verify.click();
+  await expect(p.getByLabel('更换 GitHub Token')).toHaveValue('');
+  await expect(p.locator('.component-access')).toContainText('4988/5000');
+  assert.equal(await p.evaluate(()=>JSON.stringify([localStorage,sessionStorage,window.qa.audit()]).includes('fixture-read-only')),false);
+  await p.getByRole('button',{name:'移除 Token'}).click();
+  await expect(token).toHaveValue('');
+  await expect(p.locator('.component-access')).not.toContainText('4988/5000');
   const mirror=p.getByRole('textbox',{name:'自定义下载镜像前缀'}),save=p.getByRole('button',{name:'保存下载设置'});
   await mirror.fill('http://invalid.example');await save.click();
   await expect(mirror).toHaveAttribute('aria-invalid','true');
@@ -51,6 +75,9 @@ const snapshot={root:'QA',warnings:[],definitions:{'mfg-renodx':{name:'MFG 解�
   await expect(drawer.getByRole('button',{name:'校验缓存',exact:true})).toBeDisabled();
   await p.evaluate(()=>window.qa.releaseUpdateCheck());
   await expect(p.locator('.toast').filter({hasText:'检查完成，组件库未发现新的发布版本。'})).toBeVisible();
+  const toastBox=await p.locator('.toast').filter({hasText:'检查完成，组件库未发现新的发布版本。'}).boundingBox();
+  const detailBox=await drawer.boundingBox();
+  assert.ok(toastBox.x+toastBox.width<=detailBox.x,'The update notice must not cover the component drawer');
   await expect(drawer.getByRole('button',{name:'校验缓存',exact:true})).toBeEnabled();
   await expect(drawer.locator('.component-download-note')).toContainText('仍可校验本地缓存');
   await expect(drawer.getByText(/发布时间：/)).toContainText('2026');
@@ -101,6 +128,29 @@ const snapshot={root:'QA',warnings:[],definitions:{'mfg-renodx':{name:'MFG 解�
   await expect(current).toContainText('GitHub');
   await expect(queuedButton(thirdDownload)).toBeEnabled();
   if(output)await catalog.screenshot({path:path.join(output,'inline-downloads.png'),animations:'disabled'});
+  // A multi-package row stays at the aggregate byte count when just one
+  // package reports ready. A terminal check never appears for partial work.
+  const bounds = () => current.evaluate(node => {
+    const rect = node.getBoundingClientRect(), meter = node.querySelector('.progress-meter').getBoundingClientRect();
+    return [rect.x,rect.y,rect.width,rect.height,meter.width].map(Math.round);
+  });
+  const start = await bounds();
+  const notice = (stage,index,overallLoaded) => p.evaluate(({stage,index,overallLoaded}) =>
+    window.qa.emitLibraryProgress({stage,index,count:2,overallLoaded,overallTotal:32768,
+      loaded:stage==='ready'?8192:0,total:8192,name:'MFG Unlocker · RenoDX'}), {stage,index,overallLoaded});
+  await notice('ready',1,8192);
+  await expect(progress).toHaveAttribute('value','25');
+  await expect(current).toContainText('总进度 25%');
+  await expect(current.locator('span:first-child svg')).toHaveCount(0);
+  await notice('prepare',2,8192);
+  await expect(progress).toHaveAttribute('value','25');
+  await expect(current).toContainText('准备中');
+  await notice('ready',2,32768);
+  await expect(progress).toHaveAttribute('value','100');
+  await expect(current.getByRole('button')).toHaveCount(0);
+  assert.deepEqual(await bounds(),start,'A ready check should not move the meter or adjacent rows');
+  await expect(current).toContainText('已就绪');
+  await expect(current.locator('span:first-child svg')).toHaveCount(1);
   await queuedButton(secondDownload).click();
   await secondDownload.getByRole('button',{name:'加入下载队列',exact:true}).click();
   await p.evaluate(()=>window.qa.releaseLibraryDownload('mfg-test'));
@@ -120,7 +170,8 @@ const snapshot={root:'QA',warnings:[],definitions:{'mfg-renodx':{name:'MFG 解�
   const overflow=await drawer.evaluate(el=>({width:el.clientWidth,content:el.scrollWidth}));
   assert.ok(overflow.content<=overflow.width+1,JSON.stringify(overflow));
   if(output)await p.screenshot({path:path.join(output,'component-details-compact.png'),animations:'disabled'});
-  await expect(drawer.getByText(/需要对应的原生帧生成链路/)).toBeVisible();
+  await expect(drawer.getByText(/DLSS-G.*原生帧生成输入.*ReShade.*RenoDX/)).toBeVisible();
+  await expect(drawer.getByText('暂未收录该构建的测试记录',{exact:true})).toBeVisible();
   await drawer.getByRole('button',{name:'关闭详情'}).click();
   await p.emulateMedia({reducedMotion:'no-preference'});
   const dialogMotion=await p.addStyleTag({content:'.modal[open] { transition-duration: 5s !important; }'});
@@ -277,6 +328,23 @@ const snapshot={root:'QA',warnings:[],definitions:{'mfg-renodx':{name:'MFG 解�
   await expect(row('unchecked').getByRole('button',{name:'下载并校验',exact:true})).toBeEnabled();
   await expect(row('denied').getByRole('button',{name:'待适配',exact:true})).toBeVisible();
   if (output) await versions.screenshot({path:path.join(output,'release-verdicts.png'),animations:'disabled'});
+  await search.fill('');
+  for (const retained of [0,1]) {
+    const extra=release('custom',{repo:'pandaligx/RTX-FG-Manager',provider:'sm86-complete',component:'sm86',stale:true});
+    const offline={...snapshot.updates,optionalSourceStaleCount:retained,
+      unavailableRepos:[extra.repo],repositoryChecks:retained ? {[extra.repo]:{at:'2026-01-02T00:00:00Z',completeAt:'2026-01-02T00:00:00Z',coverage:'full'}} : {},
+      errors:['sm86-complete','sm86-delta','optiscaler-presr'].map(provider=>({provider,message:'offline'})),
+      candidates:[approved,...(retained ? [extra] : [])]};
+    await p.evaluate(value=>window.qa.setComponentStatusFixture(value),{...snapshot,updates:offline});
+    await catalog.getByRole('button',{name:'检查更新',exact:true}).click();
+    await expect(p.locator('.library-intro')).toContainText('公共索引 · 1 条版本记录');
+    const source=p.locator('.library-intro .library-update-status').filter({hasText:'公共索引'});
+    await expect(source).toHaveAttribute('title',retained ? /RTX-FG-Manager · 上次完整核对/ : /RTX-FG-Manager · 暂未取得完整记录/);
+    const status=p.locator('.library-page .warning-banner').filter({hasText:'RTXManager 定制包'});
+    await expect(status).toHaveCount(1);
+    await expect(status).toContainText(retained ? '已保留 1 条历史记录' : '其他来源正常');
+    await expect(status).not.toContainText('限流');
+  }
   assert.equal((await p.evaluate(()=>window.qa.audit())).requests.length,0);assert.deepEqual(errors,[]);
   console.log('Update UI passed: scoped recent additions, toast and history navigation, filter restoration, download state and offline verification.');
  }finally{await close();}

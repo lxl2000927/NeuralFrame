@@ -1,7 +1,9 @@
 'use strict';
 
 const SCHEMA = 'neuralframe-game-preset';
+const {parseBuilds} = require('./preset-builds');
 const VERSION = 1;
+const MAX_PRESET_BYTES = 160 * 1024;
 const classicRoutes = ['native','feeder','renodx','optiscaler'];
 const componentRoutes = ['anr','anr-addon','sm86','sm86-delta','xemfg','xemfg-optiscaler','optifg'];
 const supportedRoutes = new Set([...classicRoutes,...componentRoutes,'encore','wuwa-proxy','streamline']);
@@ -39,7 +41,8 @@ function text(value, label, maximum) {
 const oneOf = (...values) => value => values.includes(value);
 const number = (min,max,integer=false) => value => Number.isFinite(value) && value>=min && value<=max && (!integer || Number.isInteger(value));
 const bool = value => typeof value==='boolean';
-const id = value => typeof value==='string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,159}$/.test(value);
+const id = value => typeof value==='string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,159}$/.test(value) &&
+  !/(?:github_pat_|gh[pousr]_)[a-z0-9_]{16,}/i.test(value);
 const packageId = value => value==='' || id(value);
 const neuralMode = oneOf('off','legacy','latest_compatible');
 const mfgMode = oneOf('off','x2','x3','x4','x5','x6','dynamic','follow');
@@ -119,8 +122,9 @@ function settings(route,value, imported = false) {
       if (!bundled && !(typeof build==='string' && build.startsWith(route+'-patch-') &&
           /^[a-f0-9]{64}$/.test(build.slice((route+'-patch-').length)))) fail('所选 sm86 版本与当前路线不匹配。');
       graphicsFields.buildId=oneOf(build);
-      graphicsFields.srMode=oneOf(...require('../shared/sm86-modes').srModes(route,build));
-      if (build!==route) Object.assign(graphicsFields,{dlssQuality:oneOf('Quality','Performance'),
+      const modes=require('../shared/sm86-modes');
+      graphicsFields.srMode=oneOf(...modes.srModes(route,build));
+      if (modes.supportsQuality(route,build)) Object.assign(graphicsFields,{dlssQuality:oneOf('Quality','Performance'),
         xessQuality:oneOf('Quality','Performance'),rrMode:oneOf('Off','Mixed','Performance')});
       graphicsFields.engine=oneOf('DLSS','XeSS');
       graphicsFields.nativeRuntimes=value=>Array.isArray(value) && new Set(value).size===value.length &&
@@ -150,26 +154,38 @@ function presetMatches(preset,route,gameName) {
 }
 function createPreset(input) {
   const route=text(input.route, '配置路线',64);
-  return {
+  return parseBuilds({
     schema:SCHEMA, version:VERSION,
     name:text(input.name, '预设名称', 80),
     gameName:text(input.gameName, '游戏名称', 160),
     route,
     createdAt:input.createdAt || new Date().toISOString(),
     settings:settings(route,input.settings),
-  };
+  },input.builds);
+}
+function fitsFile(encoded) {
+  return encoded.length <= MAX_PRESET_BYTES &&
+    (encoded.length <= MAX_PRESET_BYTES / 3 || new TextEncoder().encode(encoded).length <= MAX_PRESET_BYTES);
 }
 function parsePreset(encoded) {
-  if (typeof encoded !== 'string' || encoded.length > 160 * 1024) fail('预设文件超过大小限制');
+  if (typeof encoded !== 'string' || !fitsFile(encoded)) fail('预设文件超过大小限制');
   let value;
   try { value = JSON.parse(encoded); } catch { fail('预设文件不是有效 JSON'); }
   if (!value || value.schema !== SCHEMA || value.version !== VERSION) fail('预设格式或版本不受支持');
   const route=text(value.route,'配置路线',64);
-  return {
+  return parseBuilds({
     schema:SCHEMA, version:VERSION,
     name:text(value.name, '预设名称', 80), gameName:text(value.gameName, '游戏名称', 160),
     route, createdAt:text(value.createdAt, '创建时间', 40),
     settings:settings(route,value.settings, true),
-  };
+  },value.builds);
 }
-module.exports = {SCHEMA, VERSION, createPreset, parsePreset, presetMatches, normalizePresetModel};
+// Whitespace in the readable export can put a valid preset over the import cap.
+function encodePreset(preset) {
+  const pretty = JSON.stringify(preset,null,2) + '\n';
+  if (fitsFile(pretty)) return pretty;
+  const compact = JSON.stringify(preset);
+  if (!fitsFile(compact)) fail('预设文件超过大小限制');
+  return compact;
+}
+module.exports = {SCHEMA, VERSION, MAX_PRESET_BYTES, createPreset, parsePreset, encodePreset, presetMatches, normalizePresetModel};

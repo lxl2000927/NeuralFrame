@@ -86,14 +86,24 @@ export function t(
       : token,
   );
 }
+// History, the game library and update lists share just two date styles per
+// locale. Creating a formatter for every row is particularly expensive on mount.
+const dateFormats = new Map<string, Intl.DateTimeFormat>();
 export function dateTime(value: string | number | Date) {
   const date = new Date(value);
-  return Number.isNaN(date.valueOf())
-    ? "—"
-    : new Intl.DateTimeFormat(locale(), {
-        dateStyle: "medium",
-        timeStyle: "medium",
-      }).format(date);
+  if (Number.isNaN(date.valueOf())) return "—";
+  // An editorial date has no local time. Keep the same calendar day in every time zone.
+  const dateOnly = typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+  const key = locale() + (dateOnly ? "-date" : "-time");
+  let format = dateFormats.get(key);
+  if (!format) {
+    format = new Intl.DateTimeFormat(locale(), {
+      dateStyle: "medium",
+      ...(dateOnly ? {timeZone:"UTC"} : {timeStyle:"medium"}),
+    });
+    dateFormats.set(key, format);
+  }
+  return format.format(date);
 }
 export function setLanguage(value: string, persist = true) {
   const next: Language = value === "en" ? "en" : "zh";

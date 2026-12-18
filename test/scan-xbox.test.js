@@ -8,6 +8,16 @@ const path = require('path');
 
 const { scanGame, xboxExecutables } = require('../src/core/scan');
 
+test('a broken Xbox declaration cannot promote a directory or data file to a game executable', async t => {
+  const game = fs.mkdtempSync(path.join(os.tmpdir(), 'nf-xbox-invalid-'));
+  t.after(() => fs.rmSync(game, {recursive:true, force:true}));
+  fs.mkdirSync(path.join(game, 'Folder.exe'));
+  fs.writeFileSync(path.join(game, 'Data.bin'), 'game data');
+  fs.writeFileSync(path.join(game, 'MicrosoftGame.config'),
+    '<Game><Executable Name="Folder.exe"/><Executable Name="Data.bin"/></Game>');
+  assert.deepEqual((await scanGame(game)).exeCandidates, []);
+});
+
 test('Xbox flat-file Content layout uses MicrosoftGame.config when its executable is encrypted', async (t) => {
   const gameDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dlss5-xbox-'));
   t.after(() => fs.rmSync(gameDir, { recursive: true, force: true }));

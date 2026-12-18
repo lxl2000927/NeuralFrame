@@ -24,15 +24,25 @@ test('replacing a custom cover preserves the previous image and index if saving 
   const index = path.join(root,'library.json');
   const before = fs.readFileSync(index,'utf8');
   fs.writeFileSync(source, 'replacement cover');
-  fs.mkdirSync(index + '.tmp'); // Simulate a write failure before the new index is committed.
+  const neighbor = path.join(root, 'other-settings.json');
+  fs.writeFileSync(neighbor, 'untouched');
+  fs.linkSync(neighbor, index + '.tmp');
+  const rename = fs.renameSync;
+  const blocked = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === index) throw Error('index unavailable');
+    return rename(from, to);
+  });
   await assert.rejects(setCover);
   assert.equal(fs.readFileSync(index,'utf8'), before);
   assert.equal(fs.readFileSync(first,'utf8'), 'first cover');
   assert.deepEqual(fs.readdirSync(path.dirname(first)), [path.basename(first)]);
-  fs.rmdirSync(index + '.tmp');
+  assert.equal(fs.readFileSync(neighbor, 'utf8'), 'untouched');
+  assert.deepEqual(fs.readdirSync(root).filter(name=>name.endsWith('.tmp')), ['library.json.tmp']);
+  blocked.mock.restore();
   const second = fileURLToPath(await setCover());
   assert.equal(fs.readFileSync(second,'utf8'), 'replacement cover');
   assert.equal(fs.existsSync(first),false);
+  assert.equal(fs.readFileSync(index + '.tmp', 'utf8'), 'untouched');
   assert.deepEqual(Object.values(JSON.parse(fs.readFileSync(index,'utf8')).posters), [second]);
 });
 

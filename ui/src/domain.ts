@@ -3,7 +3,21 @@ import installRoutes from "../../src/shared/install-routes.js";
 import { normalizePresetModel } from "../../src/core/preset-contract.js";
 
 export function launcherLabel(launcher: string) {
-  return launcher === "Added by hand" ? "手动添加" : launcher === "NetEase Games" ? "网易游戏" : launcher;
+  return launcher === "Added by hand" ? "手动添加" : launcher === "NetEase Games" ? "网易游戏" :
+    launcher === "Standalone" ? "独立客户端" : launcher;
+}
+
+const han=/\p{Script=Han}/u;
+export function displayGameName(game:Game,language:string) {
+  if (language!=="zh-CN" || han.test(game.name)) return game.name;
+  const aliases=game.searchAliases?.length ? game.searchAliases : game.launcher!=="Steam" && game.cached?.searchAliases;
+  if (!aliases || !aliases.length) return game.name;
+  // Retain the user's own label even when the binary provides search terms.
+  if (game.launcher==="Added by hand") {
+    const compact=(s:string)=>s.normalize("NFKC").toLowerCase().replace(/[\s:_-]/g,"");
+    if (!aliases.some(title=>compact(title)===compact(game.name))) return game.name;
+  }
+  return aliases.find(title=>han.test(title)) || game.name;
 }
 
 export function gamePathKey(path: string, ownerPath = path) {

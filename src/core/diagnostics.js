@@ -127,10 +127,173 @@ function section(title, body) {
   return `${rule}\n${title}\n${rule}\n${body}\n`;
 }
 
+const ENV_STATES = new Set(['enabled', 'disabled', 'unknown']);
+const ADAPTER_KINDS = new Set(['integrated', 'discrete', 'virtual', 'basic', 'unknown']);
+const VC_STATES = new Set(['available', 'missing', 'unknown']);
+const ISSUE_KINDS = new Set(['missing', 'changed', 'unreadable', 'notWritable']);
+const ISSUE_PHASES = new Set(['preflight', 'beforeCommit', 'afterCommit']);
+const OUTCOMES = new Set(['notStarted', 'rolledBack', 'recoveryPending', 'changedAfterCommit']);
+
+function isPlainObject(value) {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function sanitizeLineText(value, maxLen = 120) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+}
+
+function safeBasename(rel) {
+  if (typeof rel !== 'string') return '(unknown file)';
+  const cleaned = rel.replace(/[\r\n\t\x00-\x1f\x7f]+/g, '').trim();
+  if (!cleaned) return '(unknown file)';
+  const base = path.win32.basename(path.posix.basename(cleaned));
+  if (!base || base === '.' || base === '..' || /[\\/:]/.test(base)) return '(unknown file)';
+  return base.slice(0, 120);
+}
+
+function formatFactValue(key, value) {
+  if (value === undefined || value === null || value === '') return null;
+  if (Array.isArray(value)) {
+    const items = [];
+    for (const item of value) {
+      if (item === undefined || item === null || item === '') continue;
+      if (typeof item === 'object' || typeof item === 'function' || typeof item === 'symbol') {
+        throw new TypeError(`Diagnostic fact "${key}" contains a nested or unsupported value`);
+      }
+      items.push(sanitizeLineText(String(item), 240));
+    }
+    return items.length ? items.join(', ') : null;
+  }
+  if (typeof value === 'object' || typeof value === 'function' || typeof value === 'symbol') {
+    throw new TypeError(`Diagnostic fact "${key}" cannot be a nested or unsupported value`);
+  }
+  return sanitizeLineText(String(value), 400);
+}
+
+// Convert an EnvironmentSnapshot and optional deployment issues/outcome into a
+// flat whitelist of string / string[] facts safe to spread into report({ facts }).
+// Never includes device IDs, command lines, third-party process names, or paths.
+function formatEnvironmentFacts(snapshot, options = {}) {
+  if (snapshot !== null && snapshot !== undefined && !isPlainObject(snapshot)) {
+    throw new TypeError('Invalid environment snapshot');
+  }
+  if (options !== null && options !== undefined && !isPlainObject(options)) {
+    throw new TypeError('Invalid environment fact options');
+  }
+  const opts = options || {};
+  const issues = opts.issues === undefined ? [] : opts.issues;
+  if (!Array.isArray(issues)) {
+    throw new TypeError('Invalid deployment issues list');
+  }
+
+  const env = snapshot || null;
+  if (env) {
+    if (env.hags !== undefined && env.hags !== null && !isPlainObject(env.hags)) {
+      throw new TypeError('Invalid HAGS field in environment snapshot');
+    }
+    if (env.vcRuntime !== undefined && env.vcRuntime !== null && !isPlainObject(env.vcRuntime)) {
+      throw new TypeError('Invalid vcRuntime field in environment snapshot');
+    }
+    if (env.adapters !== undefined && env.adapters !== null && !Array.isArray(env.adapters)) {
+      throw new TypeError('Invalid adapters field in environment snapshot');
+    }
+  }
+
+  let windowsBuild = 'unknown';
+  if (Number.isSafeInteger(env?.build) && env.build > 0) {
+    windowsBuild = Number.isSafeInteger(env.ubr) && env.ubr >= 0
+      ? `${env.build}.${env.ubr}`
+      : String(env.build);
+  }
+
+  const rawWddm = typeof env?.wddm === 'string' ? env.wddm.trim() : '';
+  const wddm = /^\d+(?:\.\d+)+$/.test(rawWddm) ? rawWddm : 'unknown';
+
+  const hagsPreference = ENV_STATES.has(env?.hags?.preference) ? env.hags.preference : 'unknown';
+  const hagsEffective = ENV_STATES.has(env?.hags?.effective) ? env.hags.effective : 'unknown';
+  const rawSource = typeof env?.hags?.source === 'string' ? sanitizeLineText(env.hags.source, 48) : '';
+  const hagsSource = /^(?:registry(?::HwSchMode)?|dxgi|unavailable)$/i.test(rawSource) ? rawSource : 'unknown';
+
+  let displayAdapters = 'unknown';
+  if (Array.isArray(env?.adapters)) {
+    if (env.adapters.length === 0) {
+      displayAdapters = env.adapterStatus === 'unknown' ? 'unknown' : 'none detected';
+    } else {
+      const formatted = [];
+      for (const adapter of env.adapters.slice(0, 16)) {
+        if (!isPlainObject(adapter)) {
+          throw new TypeError('Invalid adapter entry in environment snapshot');
+        }
+        if (adapter.name !== undefined && adapter.name !== null && typeof adapter.name !== 'string') {
+          throw new TypeError('Invalid adapter name in environment snapshot');
+        }
+        const name = sanitizeLineText(adapter.name || '', 100);
+        if (!name || /[\\/]|:\s*\\|\b(?:VEN|DEV|SUBSYS)_[a-f0-9]{4}|\.(?:exe|dll)\b/i.test(name)) continue;
+        const kind = ADAPTER_KINDS.has(adapter.kind) ? adapter.kind : 'unknown';
+        const rawDriver = typeof adapter.driver === 'string' ? adapter.driver.trim() : '';
+        const driver = /^\d+(?:\.\d+){1,3}$/.test(rawDriver) ? rawDriver : '';
+        formatted.push(driver ? `${name} (${kind}, driver ${driver})` : `${name} (${kind})`);
+      }
+      displayAdapters = formatted.length ? formatted : 'unknown';
+    }
+  }
+
+  const hybridGraphics = env?.hybridGraphics === true
+    ? 'yes'
+    : env?.hybridGraphics === false
+      ? 'no'
+      : 'unknown';
+
+  const vcRuntimeX64 = VC_STATES.has(env?.vcRuntime?.x64) ? env.vcRuntime.x64 : 'unknown';
+  const vcRuntimeX86 = VC_STATES.has(env?.vcRuntime?.x86) ? env.vcRuntime.x86 : 'unknown';
+
+  const facts = {
+    windowsBuild,
+    wddm,
+    hagsPreference,
+    hagsEffective,
+    hagsSource,
+    displayAdapters,
+    hybridGraphics,
+    vcRuntimeX64,
+    vcRuntimeX86,
+  };
+
+  if (opts.outcome !== undefined && opts.outcome !== null && opts.outcome !== '') {
+    if (typeof opts.outcome !== 'string') {
+      throw new TypeError('Invalid deployment outcome');
+    }
+    facts.deploymentOutcome = OUTCOMES.has(opts.outcome) ? opts.outcome : 'unknown';
+  }
+
+  if (issues.length > 0) {
+    facts.deploymentIssues = issues.slice(0, 32).map(issue => {
+      if (!isPlainObject(issue)) {
+        throw new TypeError('Invalid deployment issue entry');
+      }
+      if (issue.rel !== undefined && issue.rel !== null && typeof issue.rel !== 'string') {
+        throw new TypeError('Invalid deployment issue path');
+      }
+      const name = issue.rel === '.' && issue.kind === 'notWritable' ? '(game folder)' : safeBasename(issue.rel);
+      const kind = ISSUE_KINDS.has(issue.kind) ? issue.kind : 'unknown';
+      const phase = ISSUE_PHASES.has(issue.phase) ? issue.phase : 'unknown';
+      return `${name} (${kind}, ${phase})`;
+    });
+  }
+
+  return facts;
+}
+
 // `facts` is whatever the caller already knows - version, platform, GPU rows,
 // the activity log. This module never goes looking for machine details of its
 // own, so what ends up in the file stays predictable.
 function report({ gameDir, exeDir, userData, facts = {}, now = new Date(), approvedSources }) {
+  if (facts !== null && facts !== undefined && !isPlainObject(facts)) {
+    throw new TypeError('Diagnostic facts must be a plain object');
+  }
   if (approvedSources !== undefined && !Array.isArray(approvedSources)) throw Error('Invalid approved diagnostic sources');
   const approved = approvedSources === undefined ? null : new Set(approvedSources
     .filter(item => typeof item?.file === 'string')
@@ -139,15 +302,25 @@ function report({ gameDir, exeDir, userData, facts = {}, now = new Date(), appro
   // the ordinary-file allowlist, then only read paths from that exact list.
   const found = sources({ gameDir, exeDir, userData })
     .filter(item => !approved || approved.has(path.resolve(item.file).toLowerCase()));
+  const factLines = [];
+  for (const [key, value] of Object.entries(facts || {})) {
+    if (key === 'activity' && typeof value === 'string') continue;
+    const cleanKey = sanitizeLineText(key, 64);
+    if (!cleanKey) continue;
+    const formatted = formatFactValue(cleanKey, value);
+    if (formatted !== null) factLines.push(`${cleanKey}: ${formatted}`);
+  }
   const head = [
     'NeuralFrame diagnostics',
     `generated: ${now.toISOString()}`,
-    ...Object.entries(facts)
-      .filter(([, value]) => value !== undefined && value !== null && value !== '')
-      .map(([key, value]) => `${key}: ${Array.isArray(value) ? value.join(', ') : value}`)
+    ...factLines
   ].join('\n');
 
   let text = section('Environment', head);
+  // The approved activity log is a multi-line source, not a single-line
+  // hardware fact. Preserve the same size limit used at the IPC boundary.
+  if (typeof facts?.activity === 'string' && facts.activity.trim() && facts.activity.length <= 512 * 1024)
+    text += section('Activity', facts.activity.trim());
   if (!found.length) {
     text += section('Logs', 'No log files were found for this game.\n' +
       'Run the install once, launch the game, then save this again.');
@@ -168,4 +341,58 @@ function report({ gameDir, exeDir, userData, facts = {}, now = new Date(), appro
   return { text, sources: found };
 }
 
-module.exports = { report, sources, GAME_LOGS, TAIL_BYTES };
+// Shareable reports are built from a small vocabulary, never by attempting to
+// redact a full report. Even adapter names and file basenames can contain
+// arbitrary user text. Only extract a known product family and model number.
+function adapterModel(value) {
+  if (typeof value !== 'string') return 'unknown';
+  const model = /\b(?:(?:RTX|GTX)\s*(?:PRO\s*)?[A]?\d{3,4}(?:\s*Ti)?(?:\s*SUPER)?|RX\s*\d{3,4}(?:\s*(?:XTX|XT|GRE|M))?|ARC(?:\(TM\))?\s*[AB]\d{3}|(?:UHD|Iris Xe)\s*(?:Graphics)?\s*\d{0,4})\b/i.exec(value);
+  if (model) return model[0].trim().replace(/\s+/g, ' ');
+  return /\b(?:NVIDIA|AMD|Intel|Radeon)\b/i.exec(value)?.[0] || 'unknown';
+}
+
+const routes = new Set(['native', 'feeder', 'optiscaler', 'renodx', 'encore', 'wuwa-proxy', 'hud',
+  ...require('../shared/install-routes').componentRoutes]);
+const apis = new Set(require('../shared/rendering-api').choices.flatMap(row => [row.label, row.api, row.value]));
+const failureCodes = new Set(['errDeploymentVerification', 'errNoWriteAccess', 'errPrerequisite',
+  'errPreviewChanged', 'errBackendRecovery', 'errBackupInvalid', 'errRecoveryProcess',
+  'errExternalOwnership', 'errVersionLocked', 'EACCES', 'EPERM', 'EROFS', 'EBUSY', 'ETXTBSY']);
+
+function shareReport({version, electron, platform, snapshot, manifest, failure, recoveryPending, now = new Date()}) {
+  const safeVersion = value => typeof value === 'string' && /^\d+\.\d+\.\d+(?:-(?:alpha|beta|preview|rc)(?:\.\d+)?)?$/.test(value)
+    ? value : 'unknown';
+  // Never include activity, log contents, game names, paths, raw error text,
+  // identifiers or user-provided COM/display names in this format.
+  const env = formatEnvironmentFacts(snapshot);
+  const route = [failure?.route, manifest?.route].find(value => routes.has(value));
+  const api = [failure?.api, manifest?.game?.apiLabel, manifest?.game?.api].find(value => apis.has(value));
+  const adapters = snapshot?.adapters?.slice(0, 8).map(adapter => {
+    const driver = typeof adapter.driver === 'string' && /^\d{1,6}(?:\.\d{1,6}){1,3}$/.test(adapter.driver)
+      ? ', driver ' + adapter.driver : '';
+    return adapterModel(adapter.name) + ' (' + (ADAPTER_KINDS.has(adapter.kind) ? adapter.kind : 'unknown') + driver + ')';
+  });
+  const lines = ['NeuralFrame diagnostics (summary)', 'generated: ' + now.toISOString(),
+    'app: ' + safeVersion(version), 'electron: ' + safeVersion(electron),
+    'platform: ' + (['win32', 'linux', 'darwin'].includes(platform) ? platform : 'unknown'),
+    'route: ' + (route || 'unknown'), 'api: ' + (api || 'unknown'),
+    'displayAdapters: ' + (adapters?.join(', ') || 'unknown')];
+  for (const key of ['windowsBuild','wddm','hagsPreference','hagsEffective','hybridGraphics','vcRuntimeX64','vcRuntimeX86']) {
+    lines.push(key + ': ' + env[key]);
+  }
+  lines.push('recoveryPending: ' + (typeof recoveryPending === 'boolean' ? recoveryPending : 'unknown'));
+  if (failure) {
+    lines.push('error: ' + (failureCodes.has(failure.code) ? failure.code : 'unknown'));
+    if (ISSUE_PHASES.has(failure.phase)) lines.push('phase: ' + failure.phase);
+    lines.push('deploymentOutcome: ' + (OUTCOMES.has(failure.outcome) ? failure.outcome : 'unknown'));
+    const counts = new Map();
+    for (const issue of failure.issues || []) {
+      if (!ISSUE_KINDS.has(issue?.kind) || !ISSUE_PHASES.has(issue.phase)) continue;
+      const name = issue.phase + ' / ' + issue.kind;
+      counts.set(name, (counts.get(name) || 0) + 1);
+    }
+    for (const [name, count] of counts) lines.push(name + ': ' + count);
+  }
+  return lines.join('\n') + '\n';
+}
+
+module.exports = { report, sources, formatEnvironmentFacts, shareReport, GAME_LOGS, TAIL_BYTES };

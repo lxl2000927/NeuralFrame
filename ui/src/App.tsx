@@ -1,6 +1,9 @@
-import { GlassButton } from "./liquid-glass/controls";
+import { useExitTransition } from "./menuFocus";
+import { useListMotion } from "./useListMotion";
 import { useJobLog } from "./useJobLog";
 import { installDesktopGlass } from "./liquid-glass/desktop";
+import { applyMotionQuality, installBackgroundMotion, transitionTheme } from "./motion";
+import { readMotionQuality } from "./motionPreferences";
 import { t, useLanguage, setLanguage } from "./i18n";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType } from "react";
 import { createPortal } from "react-dom";
@@ -14,16 +17,11 @@ import {
   Minus,
   Square,
   X,
-  Plus,
-  RefreshCw,
   Puzzle,
   Info,
-  FolderPlus,
   FolderOpen,
   CheckCircle2,
   AlertCircle,
-  ScanSearch,
-  ArrowUpCircle,
 } from "lucide-react";
 import { getBridge } from "./bridge";
 import { Loading, useTopModal } from "./components";
@@ -90,23 +88,20 @@ function ToastItem({
   inModal: boolean;
   onDismiss: (id: number) => void;
 }) {
+  const ref = useRef<HTMLDivElement>(null);
   const [held, setHeld] = useState(false);
   const [closing, setClosing] = useState(false);
+  const dismiss = useCallback(() => onDismiss(item.id), [item.id, onDismiss]);
+  useExitTransition(ref, closing, "opacity", dismiss);
   useEffect(() => {
-    if (held) {
-      setClosing(false);
-      return;
-    }
+    if (held || closing) return;
     const duration = item.actions?.length ? 12000 : noticeDuration(item.tone);
-    const fadeTimer = setTimeout(() => setClosing(true), Math.max(0, duration - 160));
-    const timer = setTimeout(() => onDismiss(item.id), duration);
-    return () => {
-      clearTimeout(fadeTimer);
-      clearTimeout(timer);
-    };
-  }, [item.id, item.tone, item.actions, held, onDismiss]);
+    const timer = window.setTimeout(() => setClosing(true), Math.max(0, duration - 160));
+    return () => window.clearTimeout(timer);
+  }, [item.id, item.tone, item.actions, held, closing]);
   return (
     <div
+      ref={ref} inert={closing} aria-hidden={closing || undefined}
       className={`toast toast-${item.tone}${closing ? " toast-closing" : ""}`}
       role={inModal ? undefined : item.tone === "error" ? "alert" : "status"}
       aria-live={item.tone === "error" ? "assertive" : "polite"}
@@ -139,7 +134,7 @@ function ToastItem({
         className="toast-close"
         type="button"
         aria-label={t("关闭提示")}
-        onClick={() => onDismiss(item.id)}
+        onClick={() => setClosing(true)}
       >
         <X size={16} aria-hidden="true" />
       </button>
@@ -185,6 +180,7 @@ export default function App() {
     [runningVersion, setRunningVersion] = useState(__APP_VERSION__),
     [settingsView, setSettingsView] = useState<{category: SettingsCategory; releaseOpen: boolean}>({category: "appearance", releaseOpen: false}),
     [cardBusy, setCardBusy] = useState(""),
+    [motion, setMotion] = useState(readMotionQuality),
     [fontScale,setFontScale] = useState(()=>Math.max(12,Math.min(18,Number(localStorage.getItem("neuralframe.fontScale"))||14))),
     [batchOpen,setBatchOpen] = useState(false),
     [managedUpdatesOpen,setManagedUpdatesOpen] = useState(false),
@@ -198,6 +194,8 @@ export default function App() {
     ),
     [drafts, setDrafts] = useState<Record<string, Partial<Draft>>>({});
   const gameLog = useJobLog(selected);
+  const themeRequest = useRef(0);
+  const savedTheme = useRef({ request: 0, value: theme });
   const noticeId = useRef(0);
   const revisionClock = useRef(0);
   const cardScans = useRef(new Map<string, symbol>());
@@ -222,6 +220,7 @@ export default function App() {
     } catch {}
     lastPromoted.current = { id: Math.max(lastPromoted.current.id, latestNoticeId), host: topModal };
   }, [latestNoticeId, topModal]);
+  useListMotion(toastStackRef, ".toast", notices, true, false);
   const [scanningCards, setScanningCards] = useState<ReadonlySet<string>>(() => new Set());
   const dismissNotice = useCallback((id: number) => {
     setNotices((previous) => previous.filter((item) => item.id !== id));
@@ -271,9 +270,8 @@ export default function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
-  const operation = useOperation(setNotice, () =>
-    setRefreshToken(++revisionClock.current),
-  );
+  const refreshData = () => setRefreshToken(++revisionClock.current);
+  const operation = useOperation(setNotice, refreshData);
 
   const navigate = useCallback((id: string) => {
     setVisited((previous) =>
@@ -312,7 +310,7 @@ export default function App() {
       setRefreshToken(++revisionClock.current);
       // Artwork requests belong to visible Artwork instances, independently of
       // the library scan. Offscreen games must not delay the selected game's art.
-      const pending = g.filter(game => !game.cached);
+      const pending = g.filter(game => !game.cached || game.cached.titlePending);
       if (pending.length) {
         setScanning(true);
         void (async () => {
@@ -340,32 +338,50 @@ export default function App() {
       if (request === libraryRequest.current) setLoading(false);
     }
   };
+  const commitTheme = (value: string, request: number, animate: boolean) => {
+    if (request < savedTheme.current.request) return;
+    savedTheme.current = { request, value };
+    if (request !== themeRequest.current) return;
+    const root = document.documentElement;
+    if (root.dataset.theme !== value) {
+      if (animate) transitionTheme(() => {
+        if (request === themeRequest.current) root.dataset.theme = value;
+      });
+      else root.dataset.theme = value;
+    }
+    try { localStorage.setItem("neuralframe.theme", value); }
+    catch { /* The desktop preference remains authoritative. */ }
+  };
   const readPreferences = async () => {
+    const request = ++themeRequest.current;
     const boot = await getBridge().boot();
     if (boot.version) setRunningVersion(boot.version);
     if (typeof boot.maximized === "boolean") setMaximized(boot.maximized);
     document.documentElement.dataset.safeGraphics = String(boot.safeGraphics === true);
     setLanguage(boot.lang || "zh");
     if (boot.theme === "dark" || boot.theme === "light") {
-      setTheme(boot.theme);
-      localStorage.setItem("neuralframe.theme", boot.theme);
+      if (request === themeRequest.current) setTheme(boot.theme);
+      commitTheme(boot.theme, request, false);
     }
     setGroupGames(boot.groupGamesByStore !== false);
   };
+  useLayoutEffect(() => applyMotionQuality(motion), [motion]);
+  useEffect(installBackgroundMotion, []);
   useEffect(installDesktopGlass, []);
   useEffect(() => {
     void load();
     void readPreferences().catch((e) => setNotice(errorText(e), "error"));
     const offMaximized = getBridge().onWindowMaximized?.(setMaximized);
+    const offUpdates = getBridge().onUpdateState?.(setLaunchRelease);
     let mounted = true;
     void getBridge().checkUpdate?.().then(result => {
       if (mounted) setLaunchRelease(result);
     }).catch(() => { /* The library is usable offline. */ });
-    return () => { mounted = false; offMaximized?.(); };
+    return () => { mounted = false; offMaximized?.(); offUpdates?.(); };
   }, []);
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-  }, [theme]);
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = savedTheme.current.value;
+  }, []);
   useEffect(()=>{
     document.documentElement.style.setProperty("--user-font-size",`${fontScale}px`);
     localStorage.setItem("neuralframe.fontScale",String(fontScale));
@@ -393,14 +409,21 @@ export default function App() {
     try { if (await getBridge().addFolder()) { await load(); setLibraryRevision(v => v+1); } }
     catch (e) { setNotice(errorText(e), "error"); }
   };
-  const changeTheme = (value: string) => {
-    void getBridge()
-      .setTheme(value)
-      .then(() => {
-        setTheme(value);
-        localStorage.setItem("neuralframe.theme", value);
-      })
-      .catch((e) => setNotice(errorText(e), "error"));
+  const changeTheme = async (value: string) => {
+    const request = ++themeRequest.current;
+    // The next key press must see this selection even before the first cross-fade starts.
+    setTheme(value);
+    try {
+      await getBridge().setTheme(value);
+    } catch (e) {
+      if (request !== themeRequest.current) return;
+      const previous = savedTheme.current.value;
+      setTheme(previous);
+      commitTheme(previous, request, false);
+      setNotice(errorText(e), "error");
+      return;
+    }
+    commitTheme(value, request, true);
   };
   const windowAction = (action: string) => {
     void getBridge()
@@ -523,12 +546,10 @@ export default function App() {
     if (dir) setSelected(dir);
     navigate("games");
   };
-  const currentPage = pages.find((item) => item.id === page);
-  const PageIcon = currentPage?.icon || Home;
   const renderNavItem = ({ id, label, icon: Icon }: (typeof nav)[number]) => {
     const current = page === id ? "page" : undefined;
     return (
-      <button key={id} className={current ? "nav-item active" : "nav-item"} title={t(label)}
+      <button key={id} className={current ? "nav-item active" : "nav-item"} data-tooltip={t(label)}
         aria-current={current} onClick={() => navigate(id)}
         onPointerEnter={() => {
           if (id === "games") void import("./features/Games");
@@ -555,7 +576,7 @@ export default function App() {
         {launchRelease?.newer && launchRelease.latest && <button
           className="release-notice" onClick={() => { navigate("settings"); setSettingsView({category: "updates", releaseOpen: true}); }}
           onDoubleClick={event => event.stopPropagation()}>
-          {t("发现新版本 {0}", [launchRelease.latest])}
+          {t(launchRelease.staged ? "更新 {0} 已就绪" : launchRelease.downloading ? "正在下载 {0}" : "发现新版本 {0}", [launchRelease.latest])}
         </button>}
         <div className="window-controls" onDoubleClick={(event) => event.stopPropagation()}>
           <button
@@ -616,36 +637,6 @@ export default function App() {
           else setNotice(t("请选择游戏文件夹。"), "error");
         }}
       >
-        <div className="appbar">
-          <h1><span className="page-emblem" aria-hidden="true"><PageIcon size={18} /></span>{t(currentPage?.title || currentPage?.label)}</h1>
-          {(page === "home" || page === "games") && (
-            <div className="inline-actions">
-              {page === "games" && (
-                <>
-                  <button disabled={operation.busy || loading} onClick={() => setManagedUpdatesOpen(true)}>
-                    <ArrowUpCircle size={16} />{t("升级已部署")}
-                    {!!managedUpdateCount && <span className="managed-count" title={t("上次检查有 {0} 款游戏可升级", [managedUpdateCount])}>{managedUpdateCount}</span>}
-                  </button>
-                  <button disabled={operation.busy || !games.length} onClick={()=>setBatchOpen(true)}>
-                    <ScanSearch size={16}/>{t("批量扫描")}
-                  </button>
-                  <button disabled={operation.busy} onClick={() => void add()}>
-                    <Plus size={17} />{t("添加游戏")}
-                  </button>
-                  <button disabled={operation.busy} onClick={() => void addFolder()}>
-                    <FolderPlus size={16} />{t("添加扫描文件夹")}
-                  </button>
-                </>
-              )}
-              {page === "home" && (
-                <GlassButton loading={loading || scanning} disabled={operation.busy} icon={<RefreshCw/>}
-                  onClick={() => { retryMissingArtwork(); void load(); }}>
-                  {t(loading || scanning ? "正在扫描游戏库…" : "扫描游戏库")}
-                </GlassButton>
-              )}
-            </div>
-          )}
-        </div>
         <div className="page-content">
           {pages
             .filter(({ id }) => visited.has(id))
@@ -681,12 +672,22 @@ export default function App() {
                         onToggleFavorite={(dir) => { void toggleGameFavorite(dir); }}
                         active={page === "games"}
                         refreshToken={refreshToken}
+                        libraryActions={{
+                          busy: operation.busy,
+                          loading,
+                          managedUpdateCount,
+                          onAddGame: () => void add(),
+                          onAddFolder: () => void addFolder(),
+                          onBatchScan: () => setBatchOpen(true),
+                          onManagedUpdates: () => setManagedUpdatesOpen(true),
+                        }}
                       />
                     ))}
                   {id === "home" && (
                     <>
                       <div className="page-scroll home-page">
                         <HomeDashboard games={games} active={page === "home"} refreshToken={refreshToken} loading={loading}
+                          scanning={scanning} onScan={() => { retryMissingArtwork(); void load(); }}
                           disabled={loading || operation.busy} browse={() => void add(true)} drop={dropGame}
                           select={openHomeGame} viewAll={() => openHomeGame()} message={setNotice}
                           renderFavorite={(game, title) => <GameCard key={game.key} game={game} title={title} openMenu={openMenu}
@@ -746,6 +747,8 @@ export default function App() {
                       message={setNotice}
                       theme={theme}
                       onTheme={changeTheme}
+                      motion={motion}
+                      onMotion={setMotion}
                       libraryRevision={libraryRevision}
                       onLibraryChange={load}
                       onLibraryReset={async () => {
@@ -758,6 +761,7 @@ export default function App() {
                           localStorage.removeItem(key);
                         }
                         setFontScale(14);
+                        setMotion("balanced");
                         setSettingsRevision(value => value + 1);
                         setDrafts({});
                         await readPreferences();
@@ -791,12 +795,12 @@ export default function App() {
           onCount={setManagedUpdateCount}
           onClose={() => setManagedUpdatesOpen(false)}
           onOpenGame={select}
-          onApplied={async (dirs) => {
+          onInventoryChanged={async (dirs) => {
             for (const dir of dirs) {
               const game = gamesRef.current.find(item => gamePathKey(item.dir) === gamePathKey(dir));
               if (game) await scanCard(game.dir);
             }
-            setRefreshToken(++revisionClock.current);
+            refreshData();
           }}
           message={setNotice}
         />

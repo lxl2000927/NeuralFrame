@@ -20,7 +20,7 @@ const timeout=setTimeout(()=>{console.error('Chinese UI timeout');app.exit(1);},
 app.whenReady().then(async()=>{
  const win=new BrowserWindow({show:false,width:1440,height:1100,webPreferences:{preload,contextIsolation:true,nodeIntegration:false,backgroundThrottling:false}});
  win.webContents.session.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(_d,cb)=>cb({cancel:true}));
- const errors=[];win.webContents.on('console-message',(_e,level,msg)=>{if(level>=3)errors.push(msg);});
+ const errors=[];win.webContents.on('console-message',({level,message})=>{if(level==='error')errors.push(message);});
  await win.loadFile(process.argv[2] || path.join(root,'src/renderer/index.html'));
  const run=code=>win.webContents.executeJavaScript(code);
  await run(`new Promise(resolve=>{const check=()=>state.games.length===9&&$('statusText').textContent===t('ready')?resolve():setTimeout(check,10);check();})`);

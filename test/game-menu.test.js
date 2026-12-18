@@ -4,7 +4,21 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { hasBackup, labelsFor, template, show } = require('../src/core/game-menu');
+const { hasBackup, backupForView, labelsFor, template, show } = require('../src/core/game-menu');
+
+test('the asynchronous view skips the worker for missing folders and active backups, reports archive errors',async t=>{
+  const {dir,root}=fixture(t);
+  const fallback=t.mock.fn(async game=>hasBackup(game,{reportReadErrors:true}));
+  assert.equal(await backupForView(path.join(dir,'missing-game'),fallback),false);
+  assert.equal(await backupForView(dir,fallback),false);
+  fs.writeFileSync(path.join(root,'manifest.json.done-4'),'{');
+  fs.writeFileSync(path.join(root,'pending-switch.json'),'{}');
+  assert.equal(await backupForView(dir,fallback),true);
+  assert.equal(fallback.mock.callCount(),0);
+  fs.unlinkSync(path.join(root,'pending-switch.json'));
+  await assert.rejects(backupForView(dir,fallback),SyntaxError);
+  assert.equal(fallback.mock.callCount(),1);
+});
 
 test('backup status distinguishes an unreadable archive from an empty directory', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nf-backup-status-'));

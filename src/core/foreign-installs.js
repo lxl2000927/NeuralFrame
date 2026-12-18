@@ -11,6 +11,20 @@ const MAX_JSON_BYTES = 512 * 1024;
 const MAX_LOG_TAIL = 256 * 1024;
 const MAX_EXTERNAL_FILES = 128;
 
+// A ProductName is a hint for the user, never authority to replace a DLL.
+// Don't expose arbitrary resource strings or infer an owner from a neighbour.
+const proxyProducts = new Map([
+  ['ultimate asi loader', 'Ultimate ASI Loader'], ['special k', 'Special K'],
+  ['reframework', 'REFramework'], ['script hook v', 'Script Hook V'],
+  ['cyber engine tweaks', 'Cyber Engine Tweaks'], ['red4ext', 'RED4ext'],
+  ['reshade', 'ReShade'], ['optiscaler', 'OptiScaler'], ['rtx encore', 'RTX Encore'],
+  ['dxvk', 'DXVK'], ['dgvoodoo', 'dgVoodoo']
+]);
+function proxyProduct(file) {
+  const name = require('./pe').productName(file);
+  return name && proxyProducts.get(name.toLowerCase()) || null;
+}
+
 function defaultLocalAppData() {
   if (process.platform === 'win32') {
     return process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
@@ -366,6 +380,7 @@ async function applyReShadeEarlyLoad(gameDir) {
 }
 
 module.exports = {
+  proxyProduct,
   rhiCustomDlls,
   inspectForeignInstalls,
   inspectReShadeEarlyLoad,

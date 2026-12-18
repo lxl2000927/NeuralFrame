@@ -59,7 +59,8 @@ function validateIndex(data,now=Date.now()) {
   check(data?.schema===2 && data.repos && data.pointers && typeof data.pointers==='object' && !Array.isArray(data.pointers));
   check(data.unavailable===undefined || (data.unavailable===optionalRepository && !Object.hasOwn(data.repos,optionalRepository)));
   const at=Date.parse(timestamp(data.generatedAt));
-  check(at<=now+300000 && at>=now-MAX_AGE);
+  check(at<=now+300000);
+  if (at<now-MAX_AGE) throw Object.assign(Error('Invalid public component index'),{code:'INDEX_EXPIRED'});
   const repos=new Map();
   for (const [repo,keys] of repositories) {
     if (repo===data.unavailable) continue;

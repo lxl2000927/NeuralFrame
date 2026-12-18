@@ -55,13 +55,23 @@ async function register(gameDir, exePath) {
   if (!journal.deferExternal(gameDir, loc.owner, save)) await save();
   return { id: loc.id, owned: true };
 }
-async function detach(gameDir, manifest) {
+function checkOwned(gameDir, manifest, {strict = false} = {}) {
   const record = manifest.graphicsRoute?.deltaCache;
   if (manifest.route !== 'sm86-delta' || !record?.owned) return;
   const exe = journal.safePath(gameDir, manifest.game.exe);
   const loc = location(exe);
   // Copied games have a different path-derived id. Their original remains owned by the original installation.
-  if (record.id !== loc.id || !fs.existsSync(loc.folder) || readOwner(loc)?.manager !== 'NeuralFrame') return;
+  const matches = record.id === loc.id;
+  const owner = matches && readOwner(loc);
+  if (owner?.manager === 'NeuralFrame') return loc;
+  // No directory (or an empty one) is valid immediately before registration
+  // and immediately after successful removal. Never claim somebody else's cache.
+  if (strict && (!matches || owner || (fs.existsSync(loc.folder) && fs.readdirSync(loc.folder).length)))
+    throw Object.assign(Error('errBackendRecovery'), {code:'errBackendRecovery'});
+}
+async function detach(gameDir, manifest, options) {
+  const loc = checkOwned(gameDir, manifest, options);
+  if (!loc) return;
   for (const [revision, files] of Object.entries(revisions)) {
     const dir = journal.safePath(loc.folder, revision);
     if (!fs.existsSync(dir)) continue;
@@ -83,4 +93,4 @@ async function detach(gameDir, manifest) {
     await fs.promises.rmdir(loc.folder);
   }
 }
-module.exports = { register, detach };
+module.exports = { register, detach, checkOwned };

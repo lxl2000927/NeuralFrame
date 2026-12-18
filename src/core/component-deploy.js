@@ -315,7 +315,10 @@ async function applySelection(lib,dir,selection,{strict=false,previousSelection,
       revision.files.push({rel,snapshot,sha256:beforeHash,after:r.f.sha256,component:r.p.component});
       historyManifest.replaced.push({ rel, oldVersion: pe.getFileVersion(saved), newVersion: r.f.version, beforeHash, afterHash: r.f.sha256 });
       await apply.copyTracked(m,dir,safe(lib.directory(r.p),r.f.rel),r.file,{kind:'component-library',newVersion:r.f.version});
-      if(await digest(r.file)!==r.f.sha256)throw fail('复制期间组件发生变化，请重新下载：'+r.f.rel);
+      const {readTarget, verificationError} = require('./deployment-verification');
+      const {issue} = await readTarget(dir,{rel,expected:r.f.sha256},
+        async file => ({sha256:await digest(file)}), 'beforeCommit');
+      if (issue) throw verificationError([issue]);
       updateMfgFingerprint(m, rel, beforeHash, r.f.sha256);
     }
     updateModelIdentity(dir, m, changed.map(row => row.file));

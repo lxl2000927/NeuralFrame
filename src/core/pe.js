@@ -235,7 +235,7 @@ function interfaceDigest(file) {
 
 // Returns the executable architecture without loading or executing it. The
 // optional-header magic is authoritative: PE32 is 32-bit and PE32+ is 64-bit.
-function getBitness(file, { dllOnly = false, exeOnly = false } = {}) {
+function getBitness(file, { dllOnly = false, exeOnly = false, throwOnReadError = false } = {}) {
   let fd;
   try {
     fd = fs.openSync(file, 'r');
@@ -243,7 +243,8 @@ function getBitness(file, { dllOnly = false, exeOnly = false } = {}) {
     if (!h || (dllOnly && !h.dll) || (exeOnly && h.dll)) return null;
     if ((dllOnly || exeOnly) && h.machine !== (h.is64 ? 0x8664 : 0x14c)) return null;
     return h.is64 ? 64 : 32;
-  } catch {
+  } catch (error) {
+    if (throwOnReadError) throw error;
     return null;
   } finally {
     if (fd !== undefined) try { fs.closeSync(fd); } catch {}
@@ -349,6 +350,21 @@ function getVersionBlob(file) {
   }
 }
 
+function versionString(blob,key) {
+  const needle=Buffer.from(key+'\0','utf16le');
+  const offset=blob.indexOf(needle);
+  if (offset<0) return '';
+  const start=(offset+needle.length+3) & ~3;
+  let end=start;
+  while (end+1<blob.length && blob.readUInt16LE(end)!==0) end+=2;
+  return blob.subarray(start,end).toString('utf16le').trim();
+}
+function productName(file) {
+  const blob=getVersionBlob(file);
+  const name=blob && versionString(blob,'ProductName');
+  return name && name.length<=160 && !/[\x00-\x1f]/.test(name) ? name : null;
+}
+
 // "310.8.0.0" style version, read from VS_FIXEDFILEINFO.
 function getFileVersion(file) {
   const blob = getVersionBlob(file);
@@ -365,14 +381,7 @@ function getFileVersion(file) {
   // FileVersion/ProductVersion in the resource string table. Read that value
   // instead of reporting that DLSS has no version at all.
   for (const key of ['FileVersion', 'ProductVersion']) {
-    const needle = Buffer.from(key + '\0', 'utf16le');
-    const keyAt = blob.indexOf(needle);
-    if (keyAt === -1) continue;
-    let valueAt = keyAt + needle.length;
-    valueAt = (valueAt + 3) & ~3;
-    let end = valueAt;
-    while (end + 1 < blob.length && blob.readUInt16LE(end) !== 0) end += 2;
-    const raw = blob.subarray(valueAt, end).toString('utf16le').trim();
+    const raw = versionString(blob,key);
     const match = raw.match(/\d+(?:\s*[.,]\s*\d+){1,3}/);
     if (match) return match[0].replace(/\s*[.,]\s*/g, '.');
   }
@@ -430,4 +439,4 @@ function matchesUpscalerName(file, name) {
   return true;
 }
 
-module.exports = { getImports, hasExports, interfaceDigest, getBitness, getFileVersion, versionMentions, findMarkers, nvidiaFeatureForName, matchesNvidiaFeature, matchesUpscalerName };
+module.exports = { getImports, hasExports, interfaceDigest, getBitness, getFileVersion, productName, versionMentions, findMarkers, nvidiaFeatureForName, matchesNvidiaFeature, matchesUpscalerName };

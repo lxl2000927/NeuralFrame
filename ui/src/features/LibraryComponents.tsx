@@ -10,13 +10,12 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import {
-  Check,
   ChevronDown,
   ChevronRight,
   ChevronUp,
-  Copy,
   ExternalLink,
   Package,
   Search,
@@ -26,9 +25,15 @@ import {
 import { createPortal } from "react-dom";
 import { t, dateTime, useLanguage } from "../i18n";
 import { Modal, Select } from "../components";
+import { useExitTransition } from "../menuFocus";
+import { motionEnabled } from "../motion";
+import { useListMotion } from "../useListMotion";
 import { LibrarySearch } from "../GlassControls";
 import { SlidingSegments } from "../SlidingSegments";
+import { CopyChip } from "./CopyChip";
 import { LibraryHistoryRows } from "./LibraryHistoryRows";
+import { componentSpec } from "./componentSpecs";
+import { relatedComponent } from "./componentReferences";
 import { size } from "../domain";
 import { getBridge } from "../bridge";
 import { DownloadAction } from "./DownloadAction";
@@ -36,6 +41,7 @@ import {
   applicationLabels,
   applicationVerdict,
   catalogAdditionResolver,
+  catalogSearchIndex,
   libraryCategory,
   emptyFilters,
   filterLibrary,
@@ -44,7 +50,8 @@ import {
   pairedXeMfgEngine,
   versionLabel,
   versionAcquisition,
-  versionSourceDetails,
+  sourceRoles,
+  buildLabel,
   versionSources,
   versionProjectEvidence,
 } from "./libraryCatalog";
@@ -93,68 +100,57 @@ const CategoryPicker = memo(function CategoryPicker({groups, data, category, onC
     </div>
   </div>;
 });
-const purposes: Record<string, string> = {
-  "dlss-nr": "神经渲染模型；不同来源和架构的版本分别保留。",
-  "renodx-nr": "在 ReShade / RenoDX 路线中调用神经渲染模型。",
-  "renodx-multipass": "为多通道渲染路线提供配套处理。",
-  feeder: "为 Feeder 路线提供图像输入与宿主程序；不等于帧生成解锁。",
-  "mfg-renodx":
-    "RenoDX 多帧生成插件；支持条件内为 RTX 20–40 提供解锁，为 RTX 50 提供原生多帧生成控制。",
-  "mfg-universal":
-    "独立加载器，提供多帧生成与神经渲染控制；RTX 50 使用原生多帧生成。",
-  "xemfg-intel": "Intel XeFG 帧生成与 XeLL 低延迟运行库，为 XeMFG 提供配套文件。",
-  "dlss-fg":
-    "帧生成运行库；需游戏或渲染后端提供对应输入。RTX 50 原生支持多帧生成。",
-  "dlss-sr": "DLSS 超分辨率运行库；用于游戏已支持的超分链路。",
-  streamline: "连接 DLSS 功能的配套运行库，随安装路线成组部署。",
-  "dlss-rr": "光线重建运行库；仅在游戏支持相应功能时使用。",
-  reshade: "加载 RenoDX 插件和相关图像处理组件。",
-  optiscaler: "可选的图形功能转接路线；下载新版本不会自动替换当前路线。",
-  encore: "集成超分、神经渲染与帧生成的可选后端；部分无原生补帧游戏也可使用。",
-  preloader: "32 位旧游戏的配套预加载器。",
-  localization: "游戏内中文面板适配，随软件维护。",
-  overlay: "游戏内 F8 叠加层，随软件维护。",
-};
+
 const localLabels = {
   cached: "已入库",
   missing: "未下载",
   damaged: "文件异常",
 };
-// These describe supported combinations, not new installation selections.
-const dependencies: Record<string, string> = {
-  "dlss-nr":
-    "模型需要神经渲染后端调用；可用于已适配的 RenoDX、独立加载或 Encore 路线，单独下载不会启用渲染。",
-  "renodx-nr":
-    "需要支持插件的 ReShade、兼容的神经渲染模型及游戏图像输入；由游戏页核对安装条件。",
-  "renodx-multipass":
-    "与支持多通道的神经渲染路线配套，不是独立的模型或帧生成运行库。",
-  feeder:
-    "包含图像输入插件、宿主与着色器；与 ReShade 及神经渲染模型配套，组件按路线成组准备。",
-  "mfg-renodx":
-    "DLSS-G 路线需要对应的原生帧生成链路和 ReShade / RenoDX 加载环境；其他后端按对应版本的项目说明检查。",
-  "mfg-universal":
-    "独立加载器与运行库按路线配套；鸣潮可在已适配引擎版本中选择，保留启动器校验文件。",
-  "xemfg-intel": "独立 XeMFG 将 Intel XeSS SDK 3.0.2 与所选的 MFG Unlocker 配套使用。OptiScaler 插件路线会校验游戏已有的宿主和 Intel 运行库。",
-  "dlss-fg":
-    "需要游戏或已适配后端提供帧生成输入；只替换这个 DLL 不会为游戏新增补帧链路。",
-  "dlss-sr":
-    "用于游戏已有的 DLSS 超分链路；是否可以替换，由游戏页的文件检查与安装预览决定。",
-  streamline: "与所选 DLSS 运行库成组部署；不要按版本号单独混搭。",
-  "dlss-rr":
-    "需要游戏提供光线重建支持及对应输入；下载 DLL 不会增加游戏原本没有的功能。",
-  reshade:
-    "为 RenoDX、Feeder 和支持的面板插件提供加载环境；需匹配游戏位数与图形 API。",
-  encore:
-    "需匹配支持的引擎、图形 API 与固定配套运行库；在游戏页选择 Encore 并预览安装条件。",
-  optiscaler:
-    "需游戏具备可适配的超分接口及受支持的图形 API；由游戏页检查路线是否可用。",
-  overlay:
-    "NeuralFrame 面板需要支持插件的 ReShade；主题与快捷键在叠加层页设置。",
-};
-function componentPurpose(component: string, name: string, row: LibraryVersion) {
-  return pairedXeMfgEngine(row)
-    ? "此版本提供实验性 XeMFG，可用于符合条件的 AMD、Intel 和 NVIDIA 显卡。DLSS-G 与 DLSS 神经渲染需要兼容的 NVIDIA 显卡。"
-    : purposes[component] || name;
+
+// General descriptions can cover a component family. Test results must match
+// this exact release and distribution, including when two builds share a tag.
+function displayedEvidence(row: LibraryVersion) {
+  const evidence = versionProjectEvidence(row);
+  if (evidence.checkedAt || evidence.records.length || evidence.sources.length) return {...evidence, documented:true};
+  const internal = row.compatibility?.kind === "internal";
+  return {
+    ...evidence,
+    documented: false,
+    label: internal ? "随软件维护" : "暂未收录该构建的测试记录",
+    summary: internal
+      ? "内置组件与软件版本配套，适用范围由所选游戏方案决定。"
+      : "同一版本号可能对应不同发行构建。请结合本机条件和游戏页预览判断，其他构建的测试结果仅供参考。",
+  };
+}
+
+function modelArchitectures(row: LibraryVersion) {
+  return row.modelRequirements?.architectures.map(sm => "sm_" + sm).join(" / ");
+}
+
+function ComponentDigests({ row, expected }: { row: LibraryVersion; expected?: string | null }) {
+  const recorded = row.packages.flatMap(pkg => pkg.files || []).filter(file => /^[a-f0-9]{64}$/i.test(file.sha256));
+  const digest = (hash: string) => (
+    <>
+      <code title={hash} data-copyable>{hash.slice(0, 10)}…{hash.slice(-6)}</code>
+      <CopyChip value={hash} label="复制文件指纹" />
+    </>
+  );
+  return (
+    <>
+      {expected && /^[a-f0-9]{64}$/i.test(expected) && (
+        <div>
+          <dt>{t(row.pack ? "配套包预期 SHA-256" : "下载文件预期 SHA-256")}</dt>
+          <dd>{digest(expected)}</dd>
+        </div>
+      )}
+      {recorded.length > 0 && (
+        <div>
+          <dt>{t("入库文件 SHA-256 记录")}</dt>
+          <dd>{recorded.length === 1 ? digest(recorded[0].sha256) : t("{0} 项，见文件明细", [recorded.length])}</dd>
+        </div>
+      )}
+    </>
+  );
 }
 
 function verdict(row: LibraryVersion, gpuSm: string | null, nvidiaPresent?: boolean | null) {
@@ -194,14 +190,16 @@ function VersionAction({
     <div
       className="component-action"
       title={
-        checking
+        checking && !acquisition.disabled
           ? t("正在检查组件版本，完成后可下载或校验。")
           : acquisition.notice
             ? t(acquisition.notice)
             : undefined
       }
     >
-      {pack ? (
+      {info.state === "internal" ? (
+        <span className="muted">{t("随软件维护")}</span>
+      ) : pack ? (
         <DownloadAction
           kind="runtime"
           id={pack.id}
@@ -224,9 +222,7 @@ function VersionAction({
           }
         />
       ) : (
-        <span className="muted">
-          {t(info.state === "internal" ? "随软件维护" : "本地导入记录")}
-        </span>
+        <span className="muted">{t("本地导入记录")}</span>
       )}
       {pack?.size || candidate?.size ? (
         <small>{size(pack?.size || candidate?.size || 0)}</small>
@@ -265,37 +261,13 @@ function SourceLink({ url, label }: { url: string; label: string }) {
   );
 }
 
-function CopyChip({ value, label }: { value: string; label: string }) {
-  const [copied, setCopied] = useState(false);
-  const timer = useRef<number | undefined>(undefined);
-  useEffect(() => () => { if (timer.current) window.clearTimeout(timer.current); }, []);
-  return (
-    <button
-      type="button"
-      className="component-copy-chip"
-      data-copied={copied || undefined}
-      aria-label={t(copied ? "已复制" : label)}
-      title={t(copied ? "已复制" : label)}
-      onClick={() => {
-        void getBridge().copyText(value).then((ok) => {
-          if (!ok) return;
-          setCopied(true);
-          if (timer.current) window.clearTimeout(timer.current);
-          timer.current = window.setTimeout(() => setCopied(false), 1500);
-        });
-      }}
-    >
-      {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
-    </button>
-  );
-}
-
 function VersionDetails({
   row,
   component,
   data,
   onClose,
   onPaired,
+  related,
   onPrev,
   onNext,
   positionLabel,
@@ -308,12 +280,14 @@ function VersionDetails({
   data: Library;
   onClose: () => void;
   onPaired?: () => void;
+  related?: {name:string; open:()=>void};
   onPrev?: () => void;
   onNext?: () => void;
   positionLabel?: string;
   recent?: Set<Updates["candidates"][number]>;
   located?: ComponentAddition | null;
 } & Actions) {
+  const drawer = useRef<HTMLElement>(null);
   const [closing, setClosing] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
@@ -322,34 +296,25 @@ function VersionDetails({
     closeButton.current?.focus({ preventScroll: true });
     const list = panel.current?.closest(".page-slot")?.querySelector<HTMLElement>(".library-page");
     const background = [
-      ...document.querySelectorAll<HTMLElement>(".titlebar, .sidebar, .appbar"),
+      ...document.querySelectorAll<HTMLElement>(".titlebar, .sidebar"),
       ...(list ? [list] : []),
     ];
     const previous = background.map((element) => element.inert);
     background.forEach((element) => { element.inert = true; });
     return () => background.forEach((element, index) => { element.inert = previous[index]; });
   }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     setClosing(false);
     if (panel.current) panel.current.scrollTop = 0;
+    // A peer link is remounted with the row. Keep keyboard focus inside the drawer.
+    if (!drawer.current?.contains(document.activeElement)) closeButton.current?.focus({preventScroll:true});
   }, [row.id]);
-  useEffect(() => {
-    if (!closing) return;
-    const timer = window.setTimeout(onClose, 180);
-    return () => window.clearTimeout(timer);
-  }, [closing, onClose]);
-  const close = useCallback(() => {
-    if (
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches ||
-      document.documentElement.dataset.safeGraphics === "true"
-    )
-      onClose();
-    else setClosing(true);
-  }, [onClose]);
+  useExitTransition(drawer, closing, "transform", onClose);
+  const close = useCallback(() => setClosing(true), []);
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (
-        event.defaultPrevented ||
+        closing || event.defaultPrevented ||
         panel.current?.closest("[hidden]") ||
         document.querySelector("dialog[open]")
       )
@@ -371,7 +336,7 @@ function VersionDetails({
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [close, onPrev, onNext]);
+  }, [closing, close, onPrev, onNext]);
   const trapFocus = (event: ReactKeyboardEvent<HTMLElement>) => {
     if (event.key !== "Tab") return;
     const root = panel.current?.closest<HTMLElement>(".component-drawer");
@@ -399,15 +364,19 @@ function VersionDetails({
     }
   };
   const info = verdict(row, actions.gpuSm, actions.nvidiaPresent);
+  const distribution = buildLabel(row);
   const acquisition = versionAcquisition(row);
   const candidate = acquisition.candidate;
+  const asset = row.pack ? row.pack.url?.split(/[?#]/)[0].split("/").pop()
+    : candidate && !candidate.releaseOnly ? candidate.name : undefined;
   const name = data.definitions[component]?.name || component;
-  const sources = versionSourceDetails(row);
-  const project = versionProjectEvidence(row);
+  const sources = sourceRoles(row);
+  const spec = componentSpec(component);
+  const project = displayedEvidence(row);
   return (
     <div className="component-sheet">
       <div className="component-scrim" aria-hidden="true" onClick={close}/>
-    <aside
+    <aside ref={drawer} inert={closing}
       className={`component-drawer${closing ? " is-closing" : ""}`}
       role="dialog"
       aria-modal="true"
@@ -464,32 +433,21 @@ function VersionDetails({
       <div className="component-drawer-body" ref={panel}>
         <div className="component-drawer-content" key={row.id}>
         <p className="component-detail-purpose">
-          {t(componentPurpose(component,name,row))}
+          {t(pairedXeMfgEngine(row)
+            ? "此版本提供实验性 XeMFG，可用于符合条件的 AMD、Intel 和 NVIDIA 显卡。DLSS-G 与 DLSS 神经渲染需要兼容的 NVIDIA 显卡。"
+            : spec?.purpose || name)}
         </p>
         {located && <p className="component-located-release"><span className="component-recent-badge">{t("最近新增")}</span> {additionLabel(located)}</p>}
-        <dl className="component-detail-meta">
+        <dl className="component-detail-meta component-essentials">
           <div>
             <dt>{t("版本")}</dt>
             <dd>
               <strong data-copyable>{versionLabel(row)}</strong>
               <CopyChip value={versionLabel(row)} label="复制版本号" />
+              {distribution && <span className="component-paired">{t(distribution)}</span>}
               {row.pack && (
                 <span className="component-paired">{t("配套版本")}</span>
               )}
-            </dd>
-          </div>
-          <div>
-            <dt>{t("组件来源")}</dt>
-            <dd>
-              {sources.map((source) => (
-                <div className="component-source-detail" key={source.name}>
-                  {source.url ? (
-                    <SourceLink url={source.url} label={source.name} />
-                  ) : (
-                    <span>{t(source.name)}</span>
-                  )}
-                </div>
-              ))}
             </dd>
           </div>
           <div>
@@ -500,12 +458,16 @@ function VersionDetails({
               </span>
             </dd>
           </div>
-          {!!(row.pack?.size || candidate?.size) && (
+          {spec && <>
             <div>
-              <dt>{t("下载大小")}</dt>
-              <dd>{size(row.pack?.size || candidate?.size || 0)}</dd>
+              <dt>{t("组件类型")}</dt>
+              <dd>{t(spec.role)}</dd>
             </div>
-          )}
+            <div>
+              <dt>{t("接口与输入")}</dt>
+              <dd>{t(spec.input)}</dd>
+            </div>
+          </>}
         </dl>
         <section className="component-verdict" data-state={info.state}>
           <div className="component-verdict-heading">
@@ -533,19 +495,64 @@ function VersionDetails({
             <small>
               {t("本机 CUDA：{0} · 模型 CUDA：{1}", [
                 actions.gpuSm ? "sm_" + actions.gpuSm : "—",
-                row.modelRequirements?.architectures
-                  .map((sm) => "sm_" + sm)
-                  .join(" / ") || "—",
+                modelArchitectures(row) || "—",
               ])}
             </small>
           )}
         </section>
+        <section className="component-detail-section component-dependencies">
+          <h3>{t("配套依赖与适用路线")}</h3>
+          {project.documented && <p className="component-build-summary">
+            <strong>{t("此构建")}</strong> {t(project.summary)}
+          </p>}
+          {component === "xemfg-intel" && row.pack?.version && (
+            <p>{t("独立 XeMFG 将 Intel XeSS SDK {0} 与所选的 MFG Unlocker 配套使用。", [row.pack.version])}</p>
+          )}
+          <p>{t(spec?.dependencies || "随软件或所选安装路线维护，无需手动组合。")}</p>
+          <p className="muted">{t(spec?.scope || "具体游戏能否使用，以游戏页的安装预览和运行诊断为准。")}</p>
+          {related && <button type="button" className="component-text-button component-peer" onClick={related.open}>
+            {t(spec?.relatedLabel || "关联组件")} · {related.name}<ChevronRight size={13} aria-hidden="true"/>
+          </button>}
+        </section>
+        <dl className="component-detail-meta component-provenance">
+          <div>
+            <dt>{t("组件来源")}</dt>
+            <dd>
+              {sources.map(({source,role}) => (
+                <div className="component-source-detail" key={source.name}>
+                  {role && <span className="component-source-role">{t(role)}</span>}
+                  {source.url ? (
+                    <SourceLink url={source.url} label={t(source.name)} />
+                  ) : (
+                    <span>{t(source.name)}</span>
+                  )}
+                </div>
+              ))}
+            </dd>
+          </div>
+          {!!(row.pack?.size || candidate?.size) && (
+            <div>
+              <dt>{t("下载大小")}</dt>
+              <dd>{size(row.pack?.size || candidate?.size || 0)}</dd>
+            </div>
+          )}
+          {asset && (
+            <div>
+              <dt>{t(row.pack ? "配套包文件" : "发行文件")}</dt>
+              <dd>
+                <span data-copyable>{asset}</span>
+                <CopyChip value={asset} label="复制文件名" />
+              </dd>
+            </div>
+          )}
+          <ComponentDigests row={row} expected={row.pack ? row.pack.sha256 : candidate?.sha256} />
+        </dl>
         <section className="component-detail-section component-project-evidence">
           <div className="component-section-heading">
             <h3>{t("支持范围与测试记录")}</h3>
             <span className="muted">{t(project.label)}</span>
           </div>
-          <p className="muted">{t(project.summary)}</p>
+          {!project.documented && <p className="muted">{t(project.summary)}</p>}
           {!!project.records.length && (
             <dl className="component-project-records">
               {project.records.map((record, index) => (
@@ -575,19 +582,10 @@ function VersionDetails({
           )}
         </section>
         <section className="component-detail-section">
-          <h3>{t("配套依赖与适用路线")}</h3>
-          <p>
-            {t(
-              (pairedXeMfgEngine(row) ? "独立 XeMFG 配套使用 Intel XeFG 和 XeLL 3.0.2。插件版需游戏中已有适配的 OptiScaler 10 宿主及 Intel 运行库。鸣潮沿用独立加载器和游戏原版 DLSS 文件。" : dependencies[component]) ||
-                "随软件或所选安装路线维护，无需手动组合。",
-            )}
-          </p>
-          <p className="muted">
-            {t("具体游戏能否使用，以游戏页的安装预览和运行诊断为准。")}
-          </p>
-        </section>
-        <section className="component-detail-section">
           <h3>{t("发布与入库记录")}</h3>
+          {row.pack?.id && <dl className="component-detail-facts">
+            <div><dt>{t("配套包标识")}</dt><dd data-copyable>{row.pack.id}</dd></div>
+          </dl>}
           {candidate?.publishedAt && (
             <small className="muted">
               {t("发布时间：{0}", [dateTime(candidate.publishedAt)])}
@@ -601,9 +599,10 @@ function VersionDetails({
                   ? <SourceLink url={release.releaseUrl} label={release.tag} />
                   : <span data-copyable>{release.tag}</span>}
                   {recent.has(release) && <span className="component-recent-badge">{t("最近新增")}</span>}
+                  {release.stale && <span className="component-stale">{t("旧记录")}</span>}
                 </dd>
               </div>
-              {!release.releaseOnly && <div>
+              {!release.releaseOnly && (row.releases.length > 1 || release.name !== asset) && <div>
                 <dt>{t("下载文件")}</dt>
                 <dd data-copyable>{release.name}</dd>
               </div>}
@@ -618,11 +617,11 @@ function VersionDetails({
           {row.packages.map((pkg) => (
             <p key={pkg.id} data-copyable>{t("入库版本 {0}", [pkg.version])}</p>
           ))}
-          <small className="muted">
-            {t(
-              "发布标签、入库版本和 DLL 文件版本可能不同；同名模型按文件指纹区分。来源记录不能证明社区是否修改过文件。",
-            )}
-          </small>
+          <small className="muted">{t(component === "dlss-nr"
+            ? "同名模型可能有不同的文件指纹。核对版本时请分别查看模型标识、发布标签和 SHA-256。"
+            : row.pack && !row.releases.length && !row.packages.length
+              ? "配套清单记录了此构建预期的文件和指纹。下载后可校验本地缓存。"
+              : "发布标签、入库版本和文件版本可能不同。核对构建时，请比较同一文件的 SHA-256。")}</small>
         </section>
         <details className="component-file-details">
           <summary>{t("文件、缓存与指纹")}</summary>
@@ -633,7 +632,7 @@ function VersionDetails({
           {row.pack?.sha256 && (
             <div className="component-copy-row">
               <p className="path">
-                {t("配套压缩包 SHA-256")}
+                {t("配套包预期 SHA-256")}
                 <br />
                 {row.pack.sha256}
               </p>
@@ -643,13 +642,14 @@ function VersionDetails({
           {!row.pack && candidate?.sha256 && (
             <div className="component-copy-row">
               <p className="path">
-                {t("下载文件 SHA-256")}
+                {t("下载文件预期 SHA-256")}
                 <br />
                 {candidate.sha256}
               </p>
               <CopyChip value={candidate.sha256} label="复制文件指纹" />
             </div>
           )}
+          {!!row.pack?.files?.length && <h4>{t("配套清单 · 预期文件指纹")}</h4>}
           {row.pack?.files?.map((file) => (
             <div className="component-file" key={file.path}>
               <code>{file.path}</code>
@@ -660,6 +660,7 @@ function VersionDetails({
               </div>
             </div>
           ))}
+          {row.packages.some(pkg => !!pkg.files?.length) && <h4>{t("入库文件 SHA-256 记录")}</h4>}
           {row.packages.map((pkg) => (
             <div key={pkg.id}>
               <div className="component-copy-row">
@@ -699,7 +700,7 @@ function VersionDetails({
           role="status"
         >
           {t(
-            actions.checking
+            actions.checking && !acquisition.disabled
               ? "正在检查组件版本，完成后可下载或校验。"
               : acquisition.notice ||
                   "下载与校验只处理组件库，不会自动应用到游戏。",
@@ -729,6 +730,8 @@ type RowProps = Actions & {
   component: string;
   name: string;
   history?: boolean;
+  exiting?: boolean;
+  exitRef?: RefObject<HTMLTableRowElement | null>;
   selected: boolean;
   historyCount?: number;
   recent?: ComponentAddition[];
@@ -739,19 +742,25 @@ type RowProps = Actions & {
 };
 
 const CatalogVersionRow = memo(function CatalogVersionRow({
-  row, component, name, history, selected, historyCount = 0, recent = noAdditions, groupAdditions = 0, expanded, onToggle, onDetails, ...actions
+  row, component, name, history, exiting, exitRef, selected, historyCount = 0, recent = noAdditions, groupAdditions = 0, expanded, onToggle, onDetails, ...actions
 }: RowProps) {
   useLanguage();
   const info = applicationVerdict(row, actions.gpuSm, actions.nvidiaPresent);
-  const project = versionProjectEvidence(row);
+  const project = displayedEvidence(row);
   const version = versionLabel(row);
   const additionalVersions = [...new Set(recent.map(item => item.version).filter(label => label !== version))];
-  const source = versionSources(row).map(source => t(source)).join(" · ");
-  const purpose = history ? "" : t(componentPurpose(component, name, row));
+  const source = [buildLabel(row),...versionSources(row)].filter(Boolean).map(source => t(source)).join(" · ");
+  const spec = componentSpec(component);
+  const architectures = component === "dlss-nr" ? modelArchitectures(row) : undefined;
+  const purpose = history ? "" : t(pairedXeMfgEngine(row)
+    ? "支持实验性 XeMFG 和 DLSS-G 帧生成"
+    : spec?.summary || name);
   const state = localState(row);
   const nameTrigger = useRef<HTMLButtonElement>(null);
   return (
     <tr
+      ref={exitRef}
+      inert={exiting}
       data-version-id={row.id}
       data-history={history || undefined}
       data-selected={selected || undefined}
@@ -791,21 +800,31 @@ const CatalogVersionRow = memo(function CatalogVersionRow({
         {recent.length > 0 && <span className="component-recent-badge" title={recent.map(additionLabel).join("\n")}>
           {[t("最近新增"), ...additionalVersions].join(" · ")}
         </span>}
-        <small className="component-source" title={source}>{source}</small>
+        <small className="component-source" title={source}>
+          {source}
+          {row.releases.length > 0 && row.releases.every(release => release.stale) &&
+            <span className="component-stale">{t("旧记录")}</span>}
+        </small>
       </td>
       <td>
         <span className="component-local-state" data-state={state}>{t(localLabels[state])}</span>
       </td>
       <td>
-        <div className="component-project-summary" title={t(project.summary)}>
-          <span>{t("项目说明")}</span><span>{t(project.label)}</span>
-        </div>
         <div className="component-software-summary">
           <span>{t("软件支持")}</span>
           <button className="component-text-button component-status" data-state={info.state}
             title={t(info.availability)} onClick={event => onDetails(component, row.id, event.currentTarget)}>
             {t(info.label)}<ChevronRight size={12} />
           </button>
+        </div>
+        {spec && (!history || architectures) && (
+          <div className="component-interface">
+            <span>{t(architectures ? row.modelRequirements?.source === "catalog" ? "目录架构" : "文件架构" : "组件接口")}</span>
+            <span>{architectures || t(spec.input)}</span>
+          </div>
+        )}
+        <div className="component-project-summary" title={t(project.summary)}>
+          <span>{t("项目说明")}</span><span>{t(project.label)}</span>
         </div>
       </td>
       <td>
@@ -843,28 +862,41 @@ export function LibraryComponents({
   const [savedFilters, setFilters] = useState<CatalogFilters>(emptyFilters);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const filterId = useId();
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
+  const [{expanded, closing}, setHistories] = useState<{expanded: Set<string>; closing?: string}>(() => ({expanded: new Set()}));
+  const exitRow = useRef<HTMLTableRowElement>(null);
+  const finishCollapse = useCallback(() => {
+    setHistories(state => state.closing === closing ? {expanded: state.expanded} : state);
+  }, [closing]);
+  useExitTransition(exitRow, !!closing, "opacity", finishCollapse);
   const [showInternal, setShowInternal] = useState(false);
   const catalog = useRef<HTMLDivElement>(null);
   const searchInput = useRef<HTMLInputElement>(null);
-  const opener = useRef<HTMLButtonElement | null>(null);
   const [selected, setSelected] = useState<{
     component: string;
     id: string;
+    navigate?: boolean;
   } | null>(null);
   const [located, setLocated] = useState<ComponentAddition | null>(null);
   const [bypassFilters, setBypassFilters] = useState(false);
   const [revealedComponent, setRevealedComponent] = useState<string | null>(null);
   const handledLocate = useRef<number | null>(null);
-  const beforeLocate = useRef<{page:HTMLElement; top:number} | null>(null);
+  // Keep one return point through keyboard navigation, paired versions and peer links.
+  // Clearing a filter temporarily can unmount the original button.
+  const drawerOrigin = useRef<{
+    page: HTMLElement; top: number; trigger: HTMLButtonElement | null;
+    rowId?: string; returning?: boolean;
+  } | null>(null);
+  const rememberOrigin = useCallback((trigger: HTMLButtonElement | null, rowId?: string) => {
+    const page = catalog.current?.closest<HTMLElement>(".page-scroll");
+    if (page) drawerOrigin.current = {page, top:page.scrollTop, trigger, rowId};
+  }, []);
   useLayoutEffect(() => {
     if (!active) {
       setSelected(null);
       setLocated(null);
       setBypassFilters(false);
       setRevealedComponent(null);
-      opener.current = null;
-      beforeLocate.current = null;
+      drawerOrigin.current = null;
     }
     if (!active || !locateAddition) {
       handledLocate.current = null;
@@ -872,58 +904,49 @@ export function LibraryComponents({
     }
     if (handledLocate.current === locateAddition.request) return;
     handledLocate.current = locateAddition.request;
-    opener.current = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null;
-    const page = catalog.current?.closest<HTMLElement>(".page-scroll");
-    if (page && !beforeLocate.current) beforeLocate.current = {page, top:page.scrollTop};
+    rememberOrigin(document.activeElement instanceof HTMLButtonElement ? document.activeElement : null);
     setSelected(null);
     setLocated(locateAddition.item);
     setBypassFilters(true);
     setRevealedComponent(locateAddition.item.component);
-  }, [active, locateAddition]);
-  const preserveScroll = useCallback((change: () => void) => {
-    const page = catalog.current?.closest<HTMLElement>(".page-scroll");
-    const top = page?.scrollTop;
-    change();
-    if (page && top != null)
-      window.requestAnimationFrame(() => {
-        page.scrollTop = top;
-      });
-  }, []);
+  }, [active, locateAddition, rememberOrigin]);
   const openDetails = useCallback((component: string, id: string, trigger: HTMLButtonElement) => {
-    opener.current = trigger;
-    preserveScroll(() => setSelected({ component, id }));
-  }, [preserveScroll]);
+    rememberOrigin(trigger, id);
+    setSelected({ component, id });
+  }, [rememberOrigin]);
+  function openRelated(component: string, id: string) {
+    setBypassFilters(true);
+    setLocated(null);
+    setRevealedComponent(component);
+    setSelected({component, id});
+  }
   const toggleHistory = useCallback((component: string) => {
-    setExpanded(previous => {
+    const animate = motionEnabled();
+    setHistories(({expanded: previous}) => {
       const next = new Set(previous);
-      if (next.has(component)) next.delete(component);
-      else next.add(component);
-      return next;
+      if (next.delete(component)) return {expanded: next, closing: animate ? component : undefined};
+      next.add(component);
+      return {expanded: next};
     });
   }, []);
   const closeDetails = useCallback(() => {
-    const origin = beforeLocate.current;
-    beforeLocate.current = null;
+    if (drawerOrigin.current) drawerOrigin.current.returning = true;
     setLocated(null);
     setBypassFilters(false);
     setRevealedComponent(null);
-    if (!origin) {
-      preserveScroll(() => setSelected(null));
-      return;
-    }
-    const trigger = opener.current;
     setSelected(null);
-    window.requestAnimationFrame(() => {
-      origin.page.scrollTop = origin.top;
-      const target = trigger?.isConnected && trigger.getClientRects().length ? trigger
-        : catalog.current?.querySelector<HTMLButtonElement>("[data-recent-additions]") || searchInput.current;
-      target?.focus({preventScroll:true});
-    });
-  }, [preserveScroll]);
+  }, []);
   useLayoutEffect(() => {
-    if (selected || located) return;
-    if (opener.current?.isConnected) opener.current.focus({ preventScroll: true });
-    opener.current = null;
+    const origin = drawerOrigin.current;
+    if (selected || located || !origin?.returning) return;
+    drawerOrigin.current = null;
+    const {page, top, trigger, rowId} = origin;
+    page.scrollTop = top;
+    const row = rowId && catalog.current?.querySelector<HTMLElement>(`tr[data-version-id="${CSS.escape(rowId)}"]`);
+    const target = trigger?.isConnected && trigger.getClientRects().length ? trigger
+      : row ? row.querySelector<HTMLButtonElement>(trigger?.classList.contains("component-status") ? ".component-status" : ".component-name")
+      : catalog.current?.querySelector<HTMLButtonElement>("[data-recent-additions]");
+    (target || searchInput.current)?.focus({preventScroll:true});
   }, [selected, located]);
   const groups = useMemo(
     () => groupLibrary(data, candidates),
@@ -953,16 +976,20 @@ export function LibraryComponents({
   const resultQuery = bypassing ? "" : deferredQuery;
   const effectiveFilters = useMemo(() => ({query:resultQuery, category, local, application, source}),
     [resultQuery, category, local, application, source]);
+  const language = useLanguage();
+  const searching = !!resultQuery.trim();
+  const searchIndex = useMemo(() => searching ? catalogSearchIndex(groups, data.definitions, language === "en" ? t : undefined) : undefined,
+    [groups, data.definitions, language, searching]);
   const filtering =
-    !!effectiveFilters.query.trim() ||
+    searching ||
     [
       effectiveFilters.local,
       effectiveFilters.application,
       effectiveFilters.source,
     ].some((value) => value !== "all");
-  const filtered = useMemo(() => filterLibrary(groups, data, effectiveFilters, actions.gpuSm, actions.nvidiaPresent),
-    [groups, data, effectiveFilters, actions.gpuSm, actions.nvidiaPresent]);
-  const visible = filtered.filter(
+  const filtered = useMemo(() => filterLibrary(groups, data, effectiveFilters, actions.gpuSm, actions.nvidiaPresent, searchIndex),
+    [groups, data, effectiveFilters, actions.gpuSm, actions.nvidiaPresent, searchIndex]);
+  const visible = useMemo(() => filtered.filter(
     (g) =>
       !data.definitions[g.component]?.internal ||
       g.component === located?.component ||
@@ -970,7 +997,10 @@ export function LibraryComponents({
       showInternal ||
       filtering ||
       filters.category === "internal",
-  );
+  ), [filtered, data.definitions, located?.component, bypassing, revealedComponent, showInternal, filtering, filters.category]);
+  const list = useRef<HTMLDivElement>(null);
+  const layout = useMemo(() => ({visible, expanded, closing}), [visible, expanded, closing]);
+  useListMotion(list, "tbody[data-component]", layout, active && visible.length <= 64);
   const sources = useMemo(() => [
     ...new Set(groups.flatMap((g) => g.versions.flatMap(versionSources))),
   ].sort(), [groups]);
@@ -980,11 +1010,18 @@ export function LibraryComponents({
   // including versions that have never been rendered by the paginated history.
   const selectedGroup = groups.find(g => g.component === (located?.component || selected?.component));
   const selectedRow = locatedRow || selectedGroup?.versions.find(row => row.id === selected?.id);
+  const peer = selectedGroup && relatedComponent(selectedGroup.component);
+  const peers = peer ? groups.find(group => group.component === peer)?.versions : undefined;
+  // Show the corresponding ANR package when present. This only navigates the catalog.
+  const sameRelease = selectedRow && (peer === "anr" || peer === "anr-addon")
+    ? peers?.find(row => versionLabel(row) === versionLabel(selectedRow)) : undefined;
+  const peerRow = sameRelease || peers?.[0];
+  const selectedId = selectedRow?.id;
   useLayoutEffect(() => {
-    if (!locatedRow) return;
-    const row = catalog.current?.querySelector<HTMLElement>(`tr[data-version-id="${CSS.escape(locatedRow.id)}"]`);
-    row?.scrollIntoView({block:"center", behavior:"instant"});
-  }, [locatedRow]);
+    if (!selectedId || (!bypassing && !selected?.navigate)) return;
+    const row = catalog.current?.querySelector<HTMLElement>(`tr[data-version-id="${CSS.escape(selectedId)}"]`);
+    row?.scrollIntoView({block:bypassing ? "center" : "nearest", behavior:"instant"});
+  }, [selectedId, bypassing, selected?.navigate]);
   const paired = selectedGroup && selectedGroup.versions.find((v) => v.pack);
   const navigableRows = useMemo(() => {
     const items: { component: string; row: LibraryVersion }[] = [];
@@ -992,13 +1029,13 @@ export function LibraryComponents({
     for (const { component, versions } of visible) {
       if (!versions.length) continue;
       items.push({ component, row: versions[0] });
-      const revealing = (!!locatedRow && located?.component === component) || (bypassing && revealedComponent === component);
+      const revealing = bypassing && revealedComponent === component;
       if ((expanded.has(component) || revealing || filtering) && versions.length > 1) {
         for (const row of versions.slice(1)) items.push({ component, row });
       }
     }
     return items;
-  }, [visible, expanded, filtering, located, locatedRow, bypassing, revealedComponent, selectedRow]);
+  }, [visible, expanded, filtering, bypassing, revealedComponent, selectedRow]);
   const selectedIndex = selectedGroup && selectedRow
     ? navigableRows.findIndex((item) => item.component === selectedGroup.component && item.row.id === selectedRow.id)
     : -1;
@@ -1006,9 +1043,7 @@ export function LibraryComponents({
     const target = navigableRows[index];
     if (!target) return;
     setLocated(null);
-    setSelected({ component: target.component, id: target.row.id });
-    const rowEl = catalog.current?.querySelector<HTMLElement>(`tr[data-version-id="${CSS.escape(target.row.id)}"]`);
-    rowEl?.scrollIntoView({ block: "nearest", behavior: "instant" });
+    setSelected({ component: target.component, id: target.row.id, navigate: true });
   }, [navigableRows]);
   const versionCount = visible.reduce((n, g) => n + g.versions.length, 0);
   const totalVersions = useMemo(() => groups.reduce((n, g) => n + g.versions.length, 0), [groups]);
@@ -1036,10 +1071,11 @@ export function LibraryComponents({
       label: t("来源"),
     },
   ].filter((chip) => chip.value);
+  const nonSearchFilters = filterChips.filter(chip => chip.key !== "query").length;
   return (
     <div className="component-catalog" ref={catalog}>
       <div className="component-toolbar">
-        <LibrarySearch input={searchInput} label={t("搜索组件")} placeholder={t("搜索名称、版本、文件或来源…")}
+        <LibrarySearch input={searchInput} label={t("搜索组件")} placeholder={t("搜索名称、用途、版本、文件或来源…")}
           value={filters.query} change={query => patch({ query })}/>
         {toolbar}
       </div>
@@ -1054,9 +1090,9 @@ export function LibraryComponents({
         >
           <SlidersHorizontal size={14} aria-hidden="true" />
           {t("筛选")}
-          {filterChips.filter((chip) => chip.key !== "query").length > 0 && (
+          {nonSearchFilters > 0 && (
             <span className="managed-count">
-              {filterChips.filter((chip) => chip.key !== "query").length}
+              {nonSearchFilters}
             </span>
           )}
         </button>
@@ -1141,36 +1177,38 @@ export function LibraryComponents({
       )}
       <div className="component-workspace">
         <div className="component-list-area">
-          <div className="component-list" aria-busy={resultQuery !== filters.query}>
+          <div className="component-list" ref={list} aria-busy={resultQuery !== filters.query}>
             <table>
               <thead>
                 <tr>
                   <th>{t("组件 / 用途")}</th>
                   <th>{t("版本 / 来源")}</th>
                   <th>{t("本地状态")}</th>
-                  <th>{t("项目说明 / 软件支持")}</th>
+                  <th>{t("软件支持与接口")}</th>
                   <th>{t("操作")}</th>
                 </tr>
               </thead>
               {visible.map(({ component, versions }) => {
-                const revealing = !!locatedRow && located?.component === component;
-                const isExpanded = expanded.has(component) || revealing;
+                const isExpanded = expanded.has(component) || (bypassing && revealedComponent === component);
+                const exiting = !isExpanded && !filtering && closing === component;
                 const rowProps = {
                   ...actions, component, name: t(data.definitions[component]?.name || component),
                   onDetails: openDetails, onToggle: toggleHistory,
                 };
                 const first = versions[0];
                 return (
-                  <tbody key={component} data-component={component}>
+                  <tbody key={component} data-component={component} data-expanded={isExpanded && !filtering || undefined}>
                     <CatalogVersionRow key={first.id} row={first} {...rowProps}
                       selected={selectedRow?.id === first.id} expanded={isExpanded}
                       groupAdditions={versions.reduce((n,row) => n + (recent.rows.get(row)?.length || 0), 0)} recent={recent.rows.get(first)}
                       historyCount={filtering ? 0 : versions.length - 1} />
-                    {(isExpanded || filtering) && versions.length > 1 && (
-                      <LibraryHistoryRows versions={versions}
+                    {(isExpanded || filtering || exiting) && versions.length > 1 && (
+                      <LibraryHistoryRows versions={versions} exiting={exiting}
                         initialRows={filtering && visible.length > 1 && !isExpanded ? 1 : undefined}
-                        reveal={revealing ? locatedRow : undefined} renderRow={row => (
-                        <CatalogVersionRow key={row.id} row={row} {...rowProps} history selected={selectedRow?.id === row.id} recent={recent.rows.get(row)} />
+                        reveal={selectedGroup?.component === component ? selectedRow : undefined} renderRow={row => (
+                        <CatalogVersionRow key={row.id} row={row} {...rowProps} history exiting={exiting}
+                          exitRef={exiting && row === versions[1] ? exitRow : undefined}
+                          selected={selectedRow?.id === row.id} recent={recent.rows.get(row)} />
                       )} />
                     )}
                   </tbody>
@@ -1214,12 +1252,16 @@ export function LibraryComponents({
             data={data}
             {...actions}
             onClose={closeDetails}
+            related={peer && peerRow ? {
+              name:[t(data.definitions[peer]?.name || peer), peers && peers.length > 1 && versionLabel(peerRow)].filter(Boolean).join(" · "),
+              open:() => openRelated(peer, peerRow.id),
+            } : undefined}
             onPrev={selectedIndex > 0 ? () => selectNavItem(selectedIndex - 1) : undefined}
             onNext={selectedIndex >= 0 && selectedIndex < navigableRows.length - 1 ? () => selectNavItem(selectedIndex + 1) : undefined}
             positionLabel={selectedIndex >= 0 && navigableRows.length > 1 ? `${selectedIndex + 1} / ${navigableRows.length}` : undefined}
             onPaired={
               paired && paired.id !== selectedRow.id
-                ? () => { setLocated(null); setSelected({ component: selectedGroup.component, id: paired.id }); }
+                ? () => openRelated(selectedGroup.component, paired.id)
                 : undefined
             }
           />, catalog.current.closest(".page-slot")!

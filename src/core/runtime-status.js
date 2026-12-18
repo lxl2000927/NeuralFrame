@@ -5,6 +5,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const {execFile} = require('child_process');
+const {loadedOverlays} = require('./overlay-evidence');
 const FRESH_MS = 30000, MAX_LOG = 256 * 1024;
 const key = p => path.resolve(p).toLowerCase();
 const ms = value => new Date(value).getTime();
@@ -193,14 +194,14 @@ class RuntimeStatus {
   inspect(dir) {
     if(typeof dir!=='string' || !path.isAbsolute(dir))return Promise.reject(Error('无效的游戏目录'));
     const k=key(dir),cached=this.cache.get(k),now=this.clock();
-    if(cached && now-cached.checkedAt<2500)return Promise.resolve(cached);
+    if(cached && now>=cached.checkedAt && now-cached.checkedAt<2500)return Promise.resolve(cached);
     if(this.inflight.has(k))return this.inflight.get(k);
     const promise=this.probe(dir).then(result=>{this.cache.set(k,result);if(this.cache.size>32)this.cache.delete(this.cache.keys().next().value);return result;}).finally(()=>this.inflight.delete(k));
     this.inflight.set(k,promise);return promise;
   }
   async probe(dir) {
     let scan=this.scans.get(key(dir));
-    if(!scan || this.clock()-scan.at>30000){scan={value:await this.scan(dir),at:this.clock()};this.scans.set(key(dir),scan);if(this.scans.size>32)this.scans.delete(this.scans.keys().next().value);}
+    if(!scan || this.clock()<scan.at || this.clock()-scan.at>30000){scan={value:await this.scan(dir),at:this.clock()};this.scans.set(key(dir),scan);if(this.scans.size>32)this.scans.delete(this.scans.keys().next().value);}
     const helper = /crash(?:report|handler|pad_handler)|(?:launcher|helper)(?:32|64)?\.exe$|^(?:unins|dlss5-feed-host)/i;
     const wuwa = require('./wuthering-waves');
     const protectedRoot = wuwa.gameRoot(dir, scan.value.chosen?.path);
@@ -279,7 +280,8 @@ class RuntimeStatus {
     const mfg=(observed.length ? observed : statuses).sort((a,b)=>b.at-a.at)[0] || fallback(has(/nvngx_dlssg|renodx-mfg|MFGUnlock/i));
     const proxy=proxies.sort((a,b)=>b.standalone.at-a.standalone.at)[0];
     const nr=proxy?.nr || parsed.nr || fallback(has(/nvngx_dlssnr|renodx-dlss|dlss5-feed/i));
-    return {ok:true,checkedAt:now,processState:'running',process:proc,modules,nr,mfg,standalone:proxy?.standalone,warnings:[...new Set(warnings)].slice(0,8),evidence:parsed.evidence,requestedMultiplier:mfg.requestedMultiplier||parsed.requested};
+    return {ok:true,checkedAt:now,processState:'running',process:proc,modules,nr,mfg,overlays:loadedOverlays(proc, now),
+      standalone:proxy?.standalone,warnings:[...new Set(warnings)].slice(0,8),evidence:parsed.evidence,requestedMultiplier:mfg.requestedMultiplier||parsed.requested};
   }
   empty(code,label,detail){return{ok:true,checkedAt:this.clock(),processState:code,process:null,modules:[],nr:state(code,label,detail),mfg:state(code,label,detail),warnings:[],evidence:[]};}
 }

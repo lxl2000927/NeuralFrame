@@ -143,7 +143,16 @@ test(`component ${operation} restores its starting state if copied bytes no long
     return result;
   });
   const work = operation === 'rollback' ? library.rollback(game,revision.id) : library.apply(game, {'dlss-sr':pkg.id}, {strict:true});
-  await assert.rejects(work, /复制期间.*发生变化/);
+  if (operation === 'update') {
+    await assert.rejects(work, error => {
+      assert.equal(error.code, 'errDeploymentVerification');
+      assert.equal(error.outcome, 'rolledBack');
+      assert.deepEqual(error.issues, [{rel:path.basename(target), kind:'changed', phase:'beforeCommit'}]);
+      return true;
+    });
+  } else {
+    await assert.rejects(work, /复制期间回滚快照发生变化/);
+  }
   assert.deepEqual(fs.readFileSync(target), before);
   assert.deepEqual(backends.readManifest(game), manifest);
   if (snapshot) assert.deepEqual(fs.readFileSync(snapshot),snapshotBytes);

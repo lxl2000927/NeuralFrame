@@ -24,6 +24,19 @@ function fixture(t) {
   return { root, game, payload, review, config, install, request: { kind: 'install' } };
 }
 
+test('both inventory and lightweight runtime evidence identify the same executable without disclosing the request', async t => {
+  const {game,review,config} = fixture(t);
+  const at = new Date().toISOString();
+  assert.equal(review.lastApplication(game),null);
+  for (const request of [{kind:'enhanced',config},{kind:'install',exePath:config.exePath}]) {
+    await review.save(game,{...review.read(game),lastApplied:{at,request,restartRequired:true}});
+    const expected={at,exePath:config.exePath,restartRequired:true};
+    assert.deepEqual(review.lastApplication(game),expected);
+    assert.deepEqual((await review.inventory(game)).lastApplied,expected);
+    assert.deepEqual(review.read(game).lastApplied.request,request);
+  }
+});
+
 test('a reuse-only confirmation preserves the receipt that identifies the running deployment', async t => {
   const {game, review} = fixture(t);
   const confirm = async (request, work) => {
@@ -210,6 +223,59 @@ test('inventory exposes architecture and deployment eligibility for individual r
   }
   assert.equal(rows.find(row=>row.name==='sl.interposer.dll').version,'2.14.0.0');
 });
+test('classic risk consent is native, combined, single-use and invalidated by driver, target or file changes',async t=>{
+  const {game,root,config,request}=fixture(t);
+  const consent=require('../src/core/install-consent');
+  const target={path:config.exePath,bitness:64,api:'dxgi'};
+  const settings=path.join(game,'ReShade.ini');
+  const prompts=[];
+  let driver='580.1',accept=false,onPrompt=()=>{},writes=0;
+  const confirmInstall=(dir,facts)=>consent.confirm(dir,facts,{language:'en',text:key=>key,show:async options=>{
+    prompts.push(options);
+    onPrompt();
+    return {response:accept ? 1 : 0};
+  }});
+  const review=new ComponentReview(path.join(root,'profile'),undefined,undefined,{confirmInstall});
+  const work=async()=>{
+    const actual=await consent.review({dir:game,route:'optiscaler',target,optiVersion:'fixture'},
+      {text:key=>key,compatibility:require('../src/core/compatibility'),guards:{
+        gpuInfo:async()=>[{name:'NVIDIA GeForce RTX 4070',driver}],
+        gpuModelSupported:()=>false,driverSupported:()=>false}});
+    if(!preview.active()) {
+      assert.equal(actual.antiCheatAcknowledged,true);
+      writes++;
+    }
+    await preview.fs.promises.writeFile(settings,'[guarded]');
+    return {ok:true};
+  };
+  fs.mkdirSync(path.join(game,'EasyAntiCheat'));
+  const plan=async()=> (await review.run(game,request,work)).preview;
+  const apply=p=>review.run(game,request,work,p.token);
+  const first=await plan();
+  assert.equal(prompts.length,0);
+  assert.deepEqual(first.antiCheat.components,['Easy Anti-Cheat']);
+  assert.deepEqual(first.installRisk.opti.warnings,['optiCardOld','optiDriverOld']);
+  first.installRisk.opti.version='renderer change';
+  assert.equal((await apply(first)).cancelled,true);
+  assert.equal(prompts.length,1);
+  assert.match(prompts[0].detail,/OptiScaler fixture/);
+  assert.equal(prompts[0].cancelId,0);
+  await assert.rejects(apply(first),{code:'errPreviewExpired'});
+  accept=true;
+  for(const change of [()=>{driver='600.0';},()=>{target.api='d3d11';},()=>fs.writeFileSync(settings,'external edit')]) {
+    const before=await plan();
+    onPrompt=change;
+    await assert.rejects(apply(before),{code:'errPreviewChanged'});
+    assert.equal(writes,0);
+  }
+  assert.equal(fs.readFileSync(settings,'utf8'),'external edit');
+  onPrompt=()=>{};
+  assert.equal((await apply(await plan())).ok,true);
+  assert.equal(writes,1);
+  assert.equal(prompts.length,5);
+  assert.equal(fs.readFileSync(settings,'utf8'),'[guarded]');
+});
+
 test('enhanced deployment preview includes detected anti-cheat and rechecks it on confirmation', async t => {
   const { game, review } = fixture(t);
   const target = path.join(game, 'ReShade.ini');

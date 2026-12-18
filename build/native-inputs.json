@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "bootstrap": {
+    "catalog": "src/core/runtime-catalog.json",
+    "release": "runtime-components-2026.11.06"
+  },
+  "overlay": {
+    "version": "zh1.10",
+    "source": "overlay/overlay.cpp",
+    "build": "scripts/build-overlay.ps1",
+    "compiler": "Zig 0.14.1",
+    "sdk": {
+      "reshade": "crosire/reshade@18deaa52de0c425a78b329e9cb3c497281cd00ec",
+      "imgui": "ocornut/imgui@3912b3d9a9c1b3f17431aebafd86d2f40ee6e59c"
+    },
+    "sources": [
+      "overlay/feeder-controls.hpp",
+      "overlay/imgui-abi.cpp",
+      "overlay/live-controls.hpp",
+      "overlay/overlay-hotkey.hpp",
+      "overlay/overlay-profile.hpp",
+      "overlay/overlay.cpp",
+      "overlay/panel-frame.hpp",
+      "overlay/performance-panel.hpp",
+      "overlay/renodx-ui-bridge.hpp",
+      "overlay/renodx-ui-probe.hpp",
+      "overlay/single-pass-tuner.hpp",
+      "overlay/status-badge.hpp",
+      "overlay/tuner-save.hpp",
+      "scripts/build-overlay.ps1",
+      "scripts/overlay-zig.ps1",
+      "scripts/prepare-overlay.ps1"
+    ],
+    "sourceSha256": "17db89899eed1fd4b559ca9d2970a394ab4169cc414370ff94633b4e046d6e91",
+    "binary": "dlss5-lab-overlay.addon64",
+    "profiles": {
+      "NeuralFrame": {
+        "size": 619008,
+        "sha256": "874a68ed970d7858f51d24b81fa23408b72ca625cd401dfe80637f95f3db1170"
+      },
+      "NeuralFrame-Preview": {
+        "size": 619008,
+        "sha256": "220988dcb91de9b80c729c4fc2dd8cd0a9fc6325a89fdf8f62c6987bafd65a18"
+      }
+    },
+    "prebuilt": {
+      "NeuralFrame": {
+        "size": 887296,
+        "sha256": "84020ebe87ca725cd043200a347e71b58b3953e73723eaff29e2c79036441f54"
+      }
+    },
+    "notices": {
+      "LICENSE": {
+        "size": 1105,
+        "sha256": "db8e5d8b89fa09b514ffd6b997e6b1adb0a209ec3ecb4a62d4bb22a7c9d6e73e"
+      },
+      "LICENSE-ImGui.txt": {
+        "size": 1083,
+        "sha256": "c80c5789748d955c4a650562baa0d750494e2c7128c2ca66aaebe2e3c4e198bf"
+      },
+      "LICENSE-ReShade.md": {
+        "size": 1481,
+        "sha256": "237ded5b8344f820113efab1e65e91e1f159d9202c5b4856606a0590d3ffdab0"
+      },
+      "README.md": {
+        "size": 1188,
+        "sha256": "6291773a198ee661b719025a77a95c23a2e18e4452f7de202b68e143f56f28e1"
+      }
+    }
+  }
+}

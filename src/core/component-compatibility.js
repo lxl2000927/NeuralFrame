@@ -1,5 +1,5 @@
 'use strict';
-const { DEFINITIONS } = require('./component-definitions');
+const { DEFINITIONS, PROVIDERS } = require('./component-definitions');
 const runtimePacks = require('./runtime-catalog.json').packs;
 const path = require('node:path');
 const runtimePolicy = require('./runtime-release-policy');
@@ -107,7 +107,9 @@ function componentCompatibility(p,root,snapshot) {
       reason:'下载后会核对发行渠道、加载接口、文件布局和配套依赖。通过后可在游戏页选择。'};
     else if (!record && (p.stale || p.prerelease || p.withdrawn) && policy.offer({...p,stale:false,prerelease:false,withdrawn:false}))
       pendingPatch={kind:'pending',ready:false,assessment:'unsupported',patchCheck:true,label:'待适配',
-        reason:'此发布记录尚未核验，请检查更新后选择当前的正式版本。'};
+        reason:PROVIDERS[p.provider]?.releaseTag && p.prerelease
+          ? '此渠道共用预发布标签。只有已核验的具体构建可用，刷新列表不会解除限制。'
+          : '此发布记录尚未核验，请检查更新后选择当前的正式版本。'};
   }
   if (['encore','mfg-universal'].includes(p.component)) {
     const engine = require('./engine-packages').describe(p.component,p,root,snapshot);
@@ -132,10 +134,12 @@ function componentCompatibility(p,root,snapshot) {
           (r.sha256===p.archiveSha256 && p.files?.some(f=>f.sha256===r.host.sha256)))
       : runtimePacks.find(pack=>pack.component===p.component && (pack.sha256===archive ||
           (p.trustedAdapter && p.id===pack.id && p.contentId===pack.contentId)));
-    if (supported && p.provider && p.url!==supported.url) return pendingPatch || {kind:'pending',ready:false,assessment:'unsupported',
+    if (supported && p.provider && (p.url!==supported.url || p.size!==supported.size)) return pendingPatch || {kind:'pending',ready:false,assessment:'unsupported',
       patchCheck:true,label:'待适配',reason:'此来源或发布版本与已核验的原包不同，需要重新核对。'};
     if (supported) return {kind:'route',ready:false,assessment:'route',gameSelectable:true,label:'游戏页可选',
       reason:'该版本的文件和配置已适配，可在对应游戏路线中选择并预览。'};
+    if (p.component==='sm86' && p.version==='0.4.3-bugfix')
+      return {kind:'pending',ready:false,assessment:'unsupported',label:'待适配',reason:'作者已确认此版存在加载问题，建议改用 0.4.3-bugfix2。'};
     if (pendingPatch) return pendingPatch;
   }
   if (['anr','anr-addon'].includes(p.component)) {

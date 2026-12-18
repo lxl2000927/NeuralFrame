@@ -3,8 +3,8 @@ const fs = require('fs');
 const path = require('path');
 const { execFile } = require('child_process');
 const renodx = require('./renodx-release');
-function run(file, args) {
-  return new Promise((resolve, reject) => execFile(file, args, { windowsHide: true, timeout: 20000, maxBuffer: 4 * 1024 * 1024 },
+function run(file, args, timeout = 20000) {
+  return new Promise((resolve, reject) => execFile(file, args, { windowsHide: true, timeout, maxBuffer: 4 * 1024 * 1024 },
     (error, stdout) => error ? reject(error) : resolve(stdout)));
 }
 function helperFiles(gameDir, exePath) {
@@ -83,6 +83,10 @@ async function assertGameClosed(gameDir, exePath, runner = run, locked = executa
     // to refuse the install outright, which is a diagnostic becoming a wall -
     // people with a closed game could not install at all. Fall back to asking
     // the executable itself.
+    if (!exePath && require('./file-journal').hasPendingRecovery(gameDir)) {
+      exePath = await require('./journal-recovery').previousExecutable(gameDir);
+      if (!exePath) throw Object.assign(new Error('暂时无法确认游戏是否已关闭。请关闭游戏，再重试恢复。'), {code:'errRecoveryProcess'});
+    }
     if (await gameImagesInUse(gameDir,exePath,locked,runner)) {
       throw Object.assign(new Error('Close the game and helper first: an executable is in use.'), { code: 'errGameRunning' });
     }
@@ -135,6 +139,41 @@ function gpuSupported(rows) { return gpuModelSupported(rows) && driverSupported(
 function queryNvidiaSmi(args, runner = run) {
   return runner(process.platform === 'win32' ? 'nvidia-smi.exe' : 'nvidia-smi', args);
 }
+const VIRTUAL_ADAPTER_RE = /\b(?:parsec|sunlogin|oray|virtual\s*display|indirect\s*display|iddsample|usbmmidd|spacedesk|deskreen|luminadisplay|amiddf|citrix\s+indirect|vmware\s+svga|virtualbox|vboxvideo|qemu|qxl|bochs|hyper-v\s+video|remote\s+display|splashtop|anydesk|teamviewer|todesk|rustdesk|moonlight\s+virtual|apollo\s+virtual|sunshine\s+virtual|meta\s+virtual\s+monitor|oculus\s+virtual|mtt\s+virtual)\b/i;
+const BASIC_ADAPTER_RE = /\bmicrosoft\s+(?:basic\s+display\b|基本显示适配器|基本顯示卡)/i;
+const INTEL_DISCRETE_ARC_RE = /\barc\b.*(?:\b[ab]\d{3}\b|\bpro\s+[ab]\d{2,3}\b)/i;
+const AMD_DISCRETE_RE = /\b(?:radeon\s+rx|radeon\s+pro\s+w|radeon\s+vii|r9\s+\d|r7\s+\d|rx\s*(?:[4-9]\d{2,3}|\d{4})|vega\s*(?:56|64)|firepro|instinct)\b/i;
+const AMD_INTEGRATED_RE = /\bradeon(?:\(tm\))?\s*(?:graphics|vega\s*(?:[3-9]|1[01])\b|\d{3}m\b)|(?:^|\s)amd\s+radeon(?:\(tm\))?\s+graphics\b/i;
+const INTEL_INTEGRATED_RE = /\b(?:uhd|hd|iris|xe)\s*graphics\b|\bintel(?:\(r\))?\s+(?:arc(?:\(tm\))?\s+)?graphics\b/i;
+
+function classifyDisplayAdapter(row = {}) {
+  const name = String(row.name || '').trim();
+  const pnp = String(row.pnpDeviceId || row.PNPDeviceID || '').trim();
+  const vendor = (row.vendor || /^PCI\\VEN_([0-9a-f]{4})/i.exec(pnp)?.[1] || '').toLowerCase();
+  const compat = String(row.adapterCompatibility || row.AdapterCompatibility || '').trim();
+  if (BASIC_ADAPTER_RE.test(name) || /^ROOT\\BASICDISPLAY/i.test(pnp)) return 'basic';
+  // A USB-connected display driver may be real hardware. Require a known
+  // virtual product or an explicit software/remote display identifier.
+  if (VIRTUAL_ADAPTER_RE.test(name) || VIRTUAL_ADAPTER_RE.test(compat) ||
+      (/^(?:SWD|ROOT|USB|UMB)\\/i.test(pnp) && /(?:virtual|remote|mirror|idd(?:driver|device|adapter)|虚拟显示|远程显示)/i.test(`${name} ${compat}`))) {
+    return 'virtual';
+  }
+  if (vendor === '10de' || (/\bnvidia\b/i.test(name) && /\b(?:rtx|gtx|geforce|quadro|tesla|titan|mx\d{3})\b/i.test(name))) {
+    return 'discrete';
+  }
+  if (vendor === '1002') {
+    if (AMD_DISCRETE_RE.test(name)) return 'discrete';
+    if (AMD_INTEGRATED_RE.test(name)) return 'integrated';
+    return 'unknown';
+  }
+  if (vendor === '8086') {
+    if (INTEL_DISCRETE_ARC_RE.test(name)) return 'discrete';
+    if (INTEL_INTEGRATED_RE.test(name)) return 'integrated';
+    return 'unknown';
+  }
+  return 'unknown';
+}
+
 // Enumerate all display controllers only when NVIDIA telemetry is unavailable.
 // An unidentified controller may be a discrete GPU without its vendor driver.
 async function displayAdapters(runner = run, platform = process.platform) {
@@ -143,25 +182,35 @@ async function displayAdapters(runner = run, platform = process.platform) {
     if (platform === 'win32') {
       const powershell = path.join(process.env.SystemRoot || 'C:\\Windows','System32/WindowsPowerShell/v1.0/powershell.exe');
       const data = JSON.parse(await runner(powershell,['-NoProfile','-NonInteractive','-Command',
-        "$ErrorActionPreference='Stop'; @(Get-CimInstance Win32_VideoController -Property Name,PNPDeviceID | Select-Object Name,PNPDeviceID) | ConvertTo-Json -Compress"], 4000));
-      rows = (Array.isArray(data) ? data : [data]).map(row => ({
-        name: String(row?.Name || '').trim(), vendor: /^PCI\\VEN_([0-9a-f]{4})/i.exec(row?.PNPDeviceID)?.[1].toLowerCase()
-      }));
+        "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); @(Get-CimInstance Win32_VideoController -Property Name,PNPDeviceID,AdapterCompatibility | Select-Object Name,PNPDeviceID,AdapterCompatibility) | ConvertTo-Json -Compress"], 4000));
+      rows = (Array.isArray(data) ? data : [data]).filter(Boolean).map(row => {
+        const name = String(row?.Name || '').trim();
+        const pnpDeviceId = String(row?.PNPDeviceID || '').trim();
+        const vendor = /^PCI\\VEN_([0-9a-f]{4})/i.exec(pnpDeviceId)?.[1].toLowerCase();
+        const adapterCompatibility = String(row?.AdapterCompatibility || '').trim();
+        const kind = classifyDisplayAdapter({ name, pnpDeviceId, vendor, adapterCompatibility });
+        return { name, vendor, pnpDeviceId, kind };
+      }).filter(row => row.name);
     } else if (platform === 'linux') {
       const pci = await runner('lspci',['-Dnn'],4000);
       rows = pci.split(/\r?\n/).filter(line => /\[03[0-9a-f]{2}\]:/i.test(line)).map(line => {
         const card = /\[03[0-9a-f]{2}\]:\s*(.*?)\s+\[([0-9a-f]{4}):[0-9a-f]{4}\]/i.exec(line);
-        return {name:card?.[1] || '',vendor:card?.[2]?.toLowerCase()};
-      });
+        const name = card?.[1] || '';
+        const vendor = card?.[2]?.toLowerCase();
+        return { name, vendor, kind: classifyDisplayAdapter({ name, vendor }) };
+      }).filter(row => row.name);
     }
   } catch { /* Driver and system inventory can both be unavailable. */ }
-  const nvidia = rows.find(row => row.vendor === '10de' && /\bRTX\b/i.test(row.name)) ||
-    rows.find(row => row.vendor === '10de');
-  const knownOther = rows.length > 0 && rows.every(row => ['1002','8086'].includes(row.vendor));
-  const primary = nvidia || rows.find(row => row.vendor === '1002' && /\bRX\s*(?:[5-9]\d{3}|\d{5})/i.test(row.name)) ||
-    rows.find(row => row.vendor === '1002' && /\bRX\s*\d/i.test(row.name)) ||
-    rows.find(row => row.vendor === '8086' && /\bArc\b/i.test(row.name)) ||
-    rows.find(row => row.vendor === '1002') || rows[0];
+  // Clear virtual displays never act as primary GPU candidates.
+  const hardware = rows.filter(row => row.kind !== 'virtual');
+  const nvidia = hardware.find(row => row.vendor === '10de' && /\bRTX\b/i.test(row.name)) ||
+    hardware.find(row => row.vendor === '10de');
+  const knownOther = hardware.length > 0 && hardware.every(row => ['1002','8086'].includes(row.vendor));
+  const primary = nvidia || hardware.find(row => row.vendor === '1002' && /\bRX\s*(?:[5-9]\d{3}|\d{5})/i.test(row.name)) ||
+    hardware.find(row => row.vendor === '1002' && /\bRX\s*\d/i.test(row.name)) ||
+    hardware.find(row => row.vendor === '8086' && INTEL_DISCRETE_ARC_RE.test(row.name)) ||
+    hardware.find(row => row.vendor === '8086' && /\bArc\b/i.test(row.name)) ||
+    hardware.find(row => row.vendor === '1002') || hardware[0];
   return {name:primary?.name || '', nvidiaPresent:nvidia ? true : knownOther ? false : null};
 }
 function assertNeuralGpu(nvidiaPresent) {
@@ -207,4 +256,4 @@ function antiCheatComponents(gameDir) {
 function antiCheatPresent(gameDir) {
   return antiCheatComponents(gameDir).length > 0;
 }
-module.exports = { assertGameClosed, executableLocked, gameImagesInUse, matchingProcesses, queryNvidiaSmi, displayAdapters, assertNeuralGpu, gpuInfo, gpuSupported, gpuModelSupported, driverSupported, driverNeuralFault, driverNames, antiCheatComponents, antiCheatPresent };
+module.exports = { assertGameClosed, executableLocked, gameImagesInUse, matchingProcesses, queryNvidiaSmi, classifyDisplayAdapter, displayAdapters, assertNeuralGpu, gpuInfo, gpuSupported, gpuModelSupported, driverSupported, driverNeuralFault, driverNames, antiCheatComponents, antiCheatPresent };

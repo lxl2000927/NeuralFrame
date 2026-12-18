@@ -7,6 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { qaOutput } = require('../test/fixtures/qa-output.cjs');
 
 app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'dlss5-filter-ui-')));
 const timeout = setTimeout(() => { console.error('UI test timed out'); app.exit(1); }, 60000);
@@ -26,8 +27,8 @@ app.whenReady().then(async () => {
     }
   });
   const errors = [];
-  win.webContents.on('console-message', (_event, level, message) => {
-    if (level >= 3) { errors.push(message); console.error('[renderer]', message); }
+  win.webContents.on('console-message', ({level, message}) => {
+    if (level === 'error') { errors.push(message); console.error('[renderer]', message); }
   });
   await win.loadFile(path.join(__dirname, '../src/renderer/index.html'));
   const run = (code) => win.webContents.executeJavaScript(code);
@@ -106,7 +107,7 @@ app.whenReady().then(async () => {
   assert.equal(await run(`$('gameDlss').value`), 'version:2.2.16');
   await run(`state.games.pop(); state.games[0].cached.dlss = '2.2.16'; renderGames()`);
 
-  const output = path.join(__dirname, '../dist/ui-tests');
+  const { filters: output } = qaOutput();
   fs.mkdirSync(output, { recursive: true });
   await clear();
   await search('truck');

@@ -5,10 +5,34 @@ const { selectHardwareProfile } = require('./core/hardware-profile');
 const { createDisplayReader } = require('./core/display-info');
 const neuralModels = require('./core/neural-models');
 const { MFG_UNLOCKERS } = require('./core/mfg-manager');
+const {createGamePreflight} = require('./core/game-preflight');
+const {probeEnvironment} = require('./core/environment-preflight');
 
-module.exports = function registerHardwareIpc({ ipcMain, screen, window, inspections, payloadRoot, userData }) {
+const settings = new Map([
+  ['scheduling','ms-settings:display-advancedgraphics-default'],
+  ['perApp','ms-settings:display-advancedgraphics'],
+  ['vcRuntime','https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist/']
+]);
+
+module.exports = function registerHardwareIpc({ ipcMain, screen, shell, window, inspections, payloadRoot, userData }) {
   const currentDisplay = createDisplayReader(screen);
   const catalog = neuralModels.HARDWARE_PROFILES;
+  const checks = createGamePreflight({display:() => currentDisplay(window())});
+  ipcMain.handle('get-environment', (_event, refresh) => probeEnvironment({forceRefresh:refresh === true}));
+  ipcMain.handle('game-preflight', (_event, id, selection) => checks.inspect(id, selection));
+  ipcMain.handle('check-background-overlays', () => require('./core/overlay-evidence').checkBackgroundOverlays());
+  ipcMain.handle('open-graphics-settings', async (_event, target) => {
+    const uri = settings.get(target);
+    if (!uri || (target !== 'vcRuntime' && process.platform !== 'win32'))
+      return {ok:false, message:'当前系统不支持此设置入口。'};
+    try {
+      await shell.openExternal(uri);
+      return {ok:true};
+    } catch {
+      return {ok:false, message:target === 'vcRuntime' ? '请在 Microsoft Learn 查看 Visual C++ 可再发行程序包。' :
+        '请在 Windows 设置 → 系统 → 显示 → 图形中查看。'};
+    }
+  });
 
   ipcMain.handle('enhanced-hardware', async (_event, forceRefresh, includeDisplay) => {
     try {
@@ -48,4 +72,5 @@ module.exports = function registerHardwareIpc({ ipcMain, screen, window, inspect
       return { ok: false, message: error.message };
     }
   });
+  return checks;
 };

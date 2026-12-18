@@ -1,6 +1,6 @@
 {
   "name": "neuralframe",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "distribution": {
     "userDataDirectory": "NeuralFrame",
     "channel": "independent",
@@ -13,14 +13,18 @@
   "scripts": {
     "start": "electron .",
     "test": "node --test --test-concurrency=1 test/*.test.js test/*.test.mjs",
-    "test:ci": "node --test --test-concurrency=2 test/*.test.mjs test/user-profile.test.js test/single-instance.test.js test/window-state.test.js test/feature-i18n.test.js test/localization-zh.test.js test/component-availability.test.js test/component-update-additions.test.js test/component-evidence.test.js test/component-review*.test.js test/overlay-bridge-takeover.test.js test/overlay-ipc-mutation.test.js test/overlay-preferences.test.js test/overlay-protocol-feed.test.js test/overlay-update.test.js",
+    "test:ci": "node --test --test-concurrency=2 test/*.test.mjs test/user-profile.test.js test/single-instance.test.js test/window-state.test.js test/feature-i18n.test.js test/localization-zh.test.js test/component-availability.test.js test/component-update-additions.test.js test/component-evidence.test.js test/component-review*.test.js test/overlay-bridge-takeover.test.js test/overlay-ipc-mutation.test.js test/overlay-preferences.test.js test/overlay-protocol-feed.test.js test/overlay-update.test.js test/art-ipc.test.js test/artwork-ipc.test.js test/asset-download.test.js test/binary-inspection.test.js test/file-journal.test.js test/diagnostics.test.js test/deployment-ipc.test.js test/deployment-verification.test.js test/environment-preflight.test.js test/game-preflight.test.js test/recovery-journal.test.js test/restore-recovery.test.js test/route-requirements.test.js test/target-preflight.test.js test/component-rollback-race.test.js test/game-inspection.test.js test/game-menu.test.js test/library-invalid-paths.test.js test/scan-xbox.test.js test/scan-directory.test.js test/optiscaler-presets.test.js test/game-filters.test.js test/library-standalone.test.js test/update-check.test.js test/desktop-audit-integration.test.js test/library-grouping.test.js test/linux-proton.test.js test/multipass.test.js test/setup-process.test.js",
     "test:ui": "electron scripts/test-game-filters-ui.js && npm run test:workflow",
     "pretest:workflow": "npm run build:ui",
-    "test:workflow": "node scripts/qa-workflow.cjs && node scripts/qa-game-drafts.cjs && node scripts/qa-overlay-drafts.cjs && node scripts/qa-graphics-evidence.cjs && node scripts/qa-xemfg.cjs && node scripts/qa-setup-guards.cjs && node scripts/qa-engine-versions.cjs && node scripts/qa-component-status.cjs && node scripts/qa-component-sources.cjs && node scripts/qa-component-updates.cjs && node scripts/qa-component-panel.cjs && node scripts/qa-alignment.cjs && node scripts/qa-liquid-glass.cjs",
+    "test:workflow": "node scripts/qa-workflow.cjs && node scripts/qa-game-drafts.cjs && node scripts/qa-overlay-drafts.cjs && node scripts/qa-graphics-evidence.cjs && node scripts/qa-xemfg.cjs && node scripts/qa-setup-guards.cjs && node scripts/qa-engine-versions.cjs && node scripts/qa-component-status.cjs && node scripts/qa-diagnostics-export.cjs && node scripts/qa-component-sources.cjs && node scripts/qa-component-updates.cjs && node scripts/qa-component-panel.cjs && node scripts/qa-alignment.cjs && node scripts/qa-liquid-glass.cjs && node scripts/qa-motion.cjs && node scripts/qa-upstream.cjs",
     "test:payload": "node scripts/test-feeder-payload.js",
     "test:optiscaler": "node scripts/test-optiscaler-payload.js",
+    "refresh:game-names": "node scripts/refresh-game-names.cjs",
     "payload": "node scripts/collect-payload.js",
-    "build:prepare": "node scripts/prepare-engine-licenses.js && npm run build:ui && node scripts/verify-runtime-bootstrap.js && node scripts/test-overlay-profile.js",
+    "candidate:source": "node scripts/candidate-source.cjs",
+    "verify:inputs": "node scripts/verify-release-inputs.cjs && node scripts/verify-runtime-bootstrap.js && node scripts/test-overlay-profile.js",
+    "verify:windows-assets": "node scripts/verify-windows-assets.cjs",
+    "build:prepare": "node scripts/prepare-engine-licenses.js && npm run build:ui && npm run verify:inputs",
     "prebuild": "npm run build:prepare",
     "build": "electron-builder --win",
     "prebuild:linux": "npm run build:prepare",
@@ -50,27 +54,22 @@
   },
   "license": "MIT",
   "dependencies": {
-    "extract-zip": "^2.0.1",
-    "jsonc-parser": "3.3.1"
-  },
-  "overrides": {
-    "extract-zip": {
-      "yauzl": "3.4.0"
-    }
+    "jsonc-parser": "3.3.1",
+    "yauzl": "3.4.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.2.1",
-    "electron": "^33.2.0",
-    "electron-builder": "26.15.3",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
     "lucide-react": "^1.70.0",
     "prettier": "^3.9.10",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "typescript": "^7.0.2",
-    "vite": "^8.3.6"
+    "vite": "8.4.4"
   },
   "build": {
     "appId": "io.github.lxl2000927.neuralframe",
@@ -156,5 +155,12 @@
       "artifactName": "NeuralFrame-${version}-Setup-x64.exe",
       "include": "build/installer.nsh"
     }
+  },
+  "overrides": {
+    "app-builder-lib": {
+      "semver": "7.8.6"
+    },
+    "tar@7": "8.1.9",
+    "minimatch@>=9 <11": "11.0.18"
   }
 }

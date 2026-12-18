@@ -194,7 +194,7 @@ test('restore IPC previews and confirms retired records after an executable disa
   const plan = await restore();
   assert.ok(plan.preview, JSON.stringify(plan));
   assert.equal(hasBackup(dir), true);
-  assert.equal(status().canRestore, true);
+  assert.equal((await status()).canRestore, true);
   const relevant = plan.preview.rows.filter(row => row.action !== 'keep').map(row => [row.rel, row.action]);
   assert.deepEqual(relevant, [['dxgi.dll', 'replace'], ['renodx-dlss5.addon64', 'remove']]);
   assert.ok(fs.existsSync(path.join(dir, 'renodx-dlss5.addon64')));
@@ -210,7 +210,7 @@ test('restore IPC previews and confirms retired records after an executable disa
   const row = handlers.get('history')().rows.find(row => row.action === 'restore' && !row.imported);
   assert.deepEqual(row.files.map(f => [f.rel, f.action]), [['dxgi.dll', 'restore'], ['renodx-dlss5.addon64', 'remove']]);
   assert.equal(hasBackup(dir), false);
-  assert.equal(status().canRestore, false);
+  assert.equal((await status()).canRestore, false);
   assert.equal((await restore()).code, 'errNoBackup');
   assert.equal((await diagnostics()).badge, '无 NeuralFrame 部署记录');
 

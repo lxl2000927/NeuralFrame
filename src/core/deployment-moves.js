@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {randomUUID} = require('node:crypto');
 const {pathKey} = require('./path-key');
+const atomicJsonSync = require('./atomic-json-sync');
 const journal = require('./file-journal');
 const {safePath} = journal;
 
@@ -23,12 +24,7 @@ function readMoves(userData) {
 }
 
 function writeJson(file, value) {
-  fs.mkdirSync(path.dirname(file), {recursive:true});
-  const temp = file + '.' + randomUUID() + '.tmp';
-  try {
-    fs.writeFileSync(temp, JSON.stringify(value), {flag:'wx', flush:true});
-    fs.renameSync(temp, file);
-  } finally { fs.rmSync(temp, {force:true}); }
+  atomicJsonSync(fs, file, value, {flush:true});
 }
 
 function historicDirectory(moves, dir, at) {

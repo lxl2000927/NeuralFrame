@@ -100,7 +100,7 @@ test('the Pipo release comparison is kept separate from installable sm86 package
 });
 
 test('all documented sources are fixed HTTPS primary-project paths with a release or tag', () => {
-  const owners = new Set(['mavismmg', 'dashdogy', 'SilyNoMeta', 'jlrouzies-fr', 'NVIDIA-RTX', 'NVIDIA', 'crosire','apex-compute','sdli1995','pandaligx','intel','pipotoufikxyz-lgtm']);
+  const owners = new Set(['mavismmg', 'dashdogy', 'SilyNoMeta', 'jlrouzies-fr', 'NVIDIA-RTX', 'NVIDIA', 'crosire','apex-compute','sdli1995','ShyVortex','pandaligx','intel','pipotoufikxyz-lgtm']);
   const urls = projectEvidenceSources();
   assert.equal(urls.length, new Set(urls).size);
   assert.ok(urls.length >= 10);

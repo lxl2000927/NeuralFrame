@@ -44,6 +44,26 @@ const connect = (pipeName) => new Promise((resolve, reject) => {
 
 const settle = (ms = 120) => new Promise(resolve => setTimeout(resolve, ms));
 
+test('closing during panel load releases IPC and does not subscribe a dead renderer', async t => {
+  const events = require('../src/overlay-preferences').events;
+  const before = events.listenerCount('change');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nf-overlay-closed-'));
+  t.after(() => fs.rmSync(root,{recursive:true, force:true}));
+  class ClosingWindow extends FakeWindow {
+    on(event, handler) { if (event === 'closed') this.notifyClosed = handler; }
+    async loadFile() {
+      this.destroy();
+      this.notifyClosed();
+      this.webContents.executeJavaScript = async () => { throw Error('window closed'); };
+    }
+  }
+  await assert.rejects(startBridge({BrowserWindow:ClosingWindow, userData:root}), /closed/);
+  assert.equal(events.listenerCount('change'), before);
+  assert.equal(ipcMain.listenerCount('lab-overlay-control'), 0);
+  assert.equal(ipcMain.listenerCount('lab-overlay-resize'), 0);
+  assert.deepEqual(fs.readdirSync(root), []);
+});
+
 test('the desktop and development bridges load their own generated overlay entry', async t => {
   class EntryWindow extends FakeWindow {
     constructor() {

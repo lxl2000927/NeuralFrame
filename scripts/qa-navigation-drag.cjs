@@ -18,14 +18,23 @@ async function drag(page, track, from, to, cancel) {
     role === 'tab' ? expect(locator).toHaveAttribute('aria-selected', 'true') : expect(locator).toHaveAttribute('aria-current', 'page');
   const count = await to.evaluateHandle(el => {
     let clicks = 0;
-    const record = () => clicks++;
-    el.addEventListener('click', record);
-    return { finish() { el.removeEventListener('click', record); return clicks; } };
+    const events = [], listeners = new AbortController();
+    const record = event => events.push([event.type, event.clientX, event.clientY, event.buttons, document.hasFocus()]);
+    for (const name of ['pointerdown','pointermove','pointercancel','gotpointercapture','lostpointercapture','pointerup','blur']) {
+      window.addEventListener(name, record, {signal:listeners.signal});
+    }
+    el.addEventListener('click', () => clicks++, {signal:listeners.signal});
+    return {events, finish() { listeners.abort(); return clicks; }};
   });
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
   await page.mouse.move(half.x, half.y, {steps:5});
-  await expect(track).toHaveAttribute('data-dragging', '');
+  try {
+    await expect(track).toHaveAttribute('data-dragging', '');
+  } catch (error) {
+    console.error('Drag interrupted before the midpoint', {start, half, events:await count.evaluate(c=>c.events.slice(-12))});
+    throw error;
+  }
   await assertSelected(from);
   const pill = await center(track.locator('.sliding-pill'));
   assert.ok(Math.hypot(pill.x - half.x, pill.y - half.y) < 5, 'The pill follows the pointer between destinations');
@@ -52,7 +61,10 @@ async function settingsSwitch(app, page) {
     const hit = button.getBoundingClientRect(), rail = button.querySelector('.switch-rail').getBoundingClientRect();
     return {width:rail.width, height:rail.height, above:rail.top - hit.top, below:hit.bottom - rail.bottom};
   });
-  assert.deepEqual(size, {width:48, height:22, above:3, below:3});
+  // DOMRect can pick up subpixel float error under a translating parent.
+  for (const [edge, expected] of Object.entries({width:48, height:22, above:3, below:3})) {
+    assert.ok(Math.abs(size[edge] - expected) < 1 / 64, edge + ' of switch rail: ' + size[edge]);
+  }
   const start = await center(knob);
   await page.mouse.move(start.x, start.y);
   await page.mouse.down();
@@ -82,7 +94,35 @@ async function settingsSwitch(app, page) {
   await page.keyboard.press('Escape');
   await page.mouse.up();
   await expect(toggle).toHaveAttribute('aria-checked','false');
+  // Re-grabbing a returning thumb must preserve its current offset. Record
+  // the actual press frame, not an earlier Playwright bounding-box sample.
+  await page.mouse.move(start.x, start.y);
+  await toggle.evaluate(button => {
+    button.addEventListener('pointerdown', () => {
+      const face = button.querySelector('.liquid-thumb').getBoundingClientRect();
+      const track = button.getBoundingClientRect();
+      button.dataset.qaGrab = String(face.x + face.width / 2 - track.x);
+    }, {once:true, capture:true});
+  });
+  await page.mouse.down();
+  const grab = await toggle.evaluate(button => {
+    const value = Number(button.dataset.qaGrab);
+    delete button.dataset.qaGrab;
+    return value;
+  });
+  assert.ok(Number.isFinite(grab));
+  const dx = grab > size.width / 2 ? -6 : 6;
+  await page.mouse.move(start.x + dx, start.y, {steps:4});
+  await expect.poll(() => toggle.evaluate((button, expected) => {
+    const face = button.querySelector('.liquid-thumb').getBoundingClientRect();
+    return Math.abs(face.x + face.width / 2 - button.getBoundingClientRect().x - expected);
+  }, grab + dx), {message:'Re-grabbing keeps the visible thumb offset'}).toBeLessThan(1.5);
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await expect(toggle).toHaveAttribute('aria-checked','false');
   await expect(lens).toHaveCount(0);
+  await expect.poll(async () => Math.abs((await center(knob)).x - start.x),
+    {message:'Cancellation returns the thumb to its original position'}).toBeLessThan(.2);
   const point = await toggle.evaluate(el => {
     const box = el.getBoundingClientRect();
     return {x:Math.floor(box.right - 7), y:Math.floor(box.top + box.height / 2), width:1, height:1};
@@ -122,6 +162,11 @@ async function settingsSwitch(app, page) {
 module.exports = async function verifyNavigationDrag(app, page) {
   const nav = page.getByRole('navigation');
   const item = name => nav.getByRole('button', {name, exact:true});
+  // The graphics-mode change creates a new Electron window. Let Playwright
+  // confirm the initial navigation target is stable and receives pointer events
+  // before using raw coordinates for the drag.
+  await expect(nav).toHaveAttribute('data-pill-ready', 'true');
+  await item('首页').hover();
   await drag(page, nav, item('首页'), item('游戏'), 'escape');
   await drag(page, nav, item('首页'), item('游戏'));
   const strip = page.locator('.tabs-capsule:visible');
@@ -163,8 +208,24 @@ module.exports = async function verifyNavigationDrag(app, page) {
   await settingsSwitch(app, page);
   await page.setViewportSize({width:780,height:680});
   assert.ok((await center(tab('软件更新'))).y > (await center(tab('窗口与启动'))).y + 12);
+  const notice = page.locator('.toast-error').filter({hasText:'Fixture preference save failed'});
+  await expect(notice).toBeVisible();
+  assert.ok((await notice.boundingBox()).y >= (await categories.evaluate(el => el.getBoundingClientRect().bottom)),
+    'The failed save message must leave both rows of settings tabs accessible');
   await drag(page, categories, tab('窗口与启动'), tab('软件更新'));
-  await tab('软件更新').press('Home');
+  await tab('数据与缓存').click();
+  await page.getByRole('button', {name:'查看重置选项', exact:true}).click();
+  const reset = page.getByRole('dialog', {name:'清理缓存并恢复初始状态'});
+  await expect(reset).toBeVisible();
+  await expect(reset.locator('.toast-error')).toBeVisible();
+  const bottom = await notice.evaluate(el => el.getBoundingClientRect().bottom);
+  assert.ok(bottom <= (await reset.locator('footer').boundingBox()).y,
+    'A settings toast must not cover the reset and cancel actions inside a dialog');
+  await reset.getByRole('button', {name:'取消', exact:true}).click();
+  await expect(reset).toHaveCount(0);
+  await notice.locator('.toast-close').click();
+  await expect(notice).toHaveCount(0);
+  await tab('数据与缓存').press('Home');
   await page.setViewportSize({width:1360,height:850});
   await expect(tab('界面外观')).toBeFocused();
 };

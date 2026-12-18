@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { memo, useId } from "react";
 import { t } from "./i18n";
 import { ImagePlus, FolderOpen, EyeOff } from "lucide-react";
 import { Artwork } from "./components";
@@ -66,7 +66,7 @@ export function gameMenuEvents(game: Game, openMenu: GameMenuHandler) {
   };
 }
 
-export function GameCard({
+export const GameCard = memo(function GameCard({
   game,
   title = game.name,
   busy,
@@ -137,7 +137,7 @@ export function GameCard({
           >
             <button
               disabled={busy}
-              title={t("更换封面")}
+              data-tooltip={t("更换封面")}
               aria-label={t("更换封面：{0}", [title])}
               onClick={() => onAction(game, "poster")}
             >
@@ -145,7 +145,7 @@ export function GameCard({
             </button>
             <button
               disabled={busy}
-              title={t("打开游戏目录")}
+              data-tooltip={t("打开游戏目录")}
               aria-label={t("打开目录：{0}", [title])}
               onClick={() => onAction(game, "open")}
             >
@@ -153,7 +153,7 @@ export function GameCard({
             </button>
             <button
               disabled={busy}
-              title={t("隐藏游戏（可在设置中恢复）")}
+              data-tooltip={t("隐藏游戏（可在设置中恢复）")}
               aria-label={t("隐藏游戏：{0}", [title])}
               onClick={() => onAction(game, "hide")}
             >
@@ -166,7 +166,7 @@ export function GameCard({
             disabled={busy}
             aria-busy={scanning || undefined}
             aria-disabled={scanning || undefined}
-            title={scanning ? t("正在检测…") : t("{0} · 点击重新检测", [api || "尚未识别图形 API"])}
+            data-tooltip={scanning ? t("正在检测…") : t("{0} · 点击重新检测", [api || "尚未识别图形 API"])}
             aria-label={t("检测图形 API：{0}", [title])}
             onClick={() => { if (!scanning) onAction(game, "scan"); }}
           >
@@ -176,4 +176,4 @@ export function GameCard({
       </div>
     </article>
   );
-}
+});

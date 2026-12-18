@@ -24,6 +24,15 @@ function game(t, files = {}) {
   return { gameDir, exeDir };
 }
 
+test('approved multi-line activity is preserved separately from bounded single-line facts', t => {
+  const dirs=game(t);
+  const activity='first line\n'+'活动'.repeat(500)+'\nlast line';
+  const {text}=diagnostics.report({...dirs,approvedSources:[],facts:{activity,driver:'driver\nnot a new field'}});
+  assert.ok(text.includes(activity));
+  assert.ok(text.includes('driver: driver not a new field'));
+  assert.doesNotMatch(diagnostics.report({...dirs,facts:{activity:'s'.repeat(512*1024+1)}}).text,/s{100}/);
+});
+
 test('the logs a report needs are found and named', (t) => {
   const { gameDir, exeDir } = game(t, {
     'bin/dlss5-feed.log': 'feature ready: 3840x2160 DLAA',
@@ -200,4 +209,115 @@ test('confirmed log sources are checked again after removal or linked-directory 
   const {text,sources}=diagnostics.report({gameDir,exeDir,approvedSources});
   assert.deepEqual(sources,[]);
   assert.doesNotMatch(text,/UNRELATED-DATA/);
+});
+
+test('formatEnvironmentFacts outputs flat readable strings without device IDs, paths, or third-party app names', (t) => {
+  const { gameDir, exeDir } = game(t, { 'bin/ReShade.log': 'ok' });
+  const snapshot = {
+    checkedAt: 1700000000000,
+    build: 22631,
+    ubr: 4169,
+    wddm: '3.2',
+    hags: { preference: 'enabled', effective: 'unknown', source: 'registry' },
+    adapters: [
+      {
+        name: 'NVIDIA GeForce RTX 4070 Laptop GPU',
+        kind: 'discrete',
+        driver: '32.0.15.7216',
+        pnpDeviceId: 'PCI\\VEN_10DE&DEV_2820&SUBSYS_1234',
+        deviceId: 'VideoController1',
+      },
+      {
+        name: 'Intel(R) UHD Graphics',
+        kind: 'integrated',
+        driver: '31.0.101.5333',
+      },
+    ],
+    hybridGraphics: true,
+    vcRuntime: { x64: 'available', x86: 'missing' },
+    // Extra fields that must NEVER leak into exported facts:
+    overlays: { loaded: ['RTSSHooks64.dll'], background: ['Discord.exe', 'MSIAfterburner.exe'] },
+    commandLine: 'C:\\Users\\Alice\\Games\\Secret\\game.exe --token=123',
+  };
+  const facts = diagnostics.formatEnvironmentFacts(snapshot, {
+    outcome: 'rolledBack',
+    issues: [
+      { rel: 'C:\\Users\\Alice\\Games\\Secret\\Binaries\\Win64\\dxgi.dll', kind: 'missing', phase: 'beforeCommit' },
+      { rel: '../outside/sub/nvngx_dlssg.dll', kind: 'changed', phase: 'afterCommit' },
+    ],
+  });
+
+  assert.equal(facts.windowsBuild, '22631.4169');
+  assert.equal(facts.wddm, '3.2');
+  assert.equal(facts.hagsPreference, 'enabled');
+  assert.equal(facts.hagsEffective, 'unknown');
+  assert.equal(facts.hagsSource, 'registry');
+  assert.equal(facts.hybridGraphics, 'yes');
+  assert.equal(facts.vcRuntimeX64, 'available');
+  assert.equal(facts.vcRuntimeX86, 'missing');
+  assert.equal(facts.deploymentOutcome, 'rolledBack');
+  assert.deepEqual(facts.displayAdapters, [
+    'NVIDIA GeForce RTX 4070 Laptop GPU (discrete, driver 32.0.15.7216)',
+    'Intel(R) UHD Graphics (integrated, driver 31.0.101.5333)',
+  ]);
+  assert.deepEqual(facts.deploymentIssues, [
+    'dxgi.dll (missing, beforeCommit)',
+    'nvngx_dlssg.dll (changed, afterCommit)',
+  ]);
+
+  const { text } = diagnostics.report({ gameDir, exeDir, facts: { app: '2.3.0', ...facts } });
+  assert.match(text, /windowsBuild: 22631\.4169/);
+  assert.match(text, /displayAdapters: NVIDIA GeForce RTX 4070 Laptop GPU \(discrete, driver 32\.0\.15\.7216\), Intel\(R\) UHD Graphics \(integrated, driver 31\.0\.101\.5333\)/);
+  assert.match(text, /deploymentIssues: dxgi\.dll \(missing, beforeCommit\), nvngx_dlssg\.dll \(changed, afterCommit\)/);
+  assert.doesNotMatch(text, /\[object Object\]/);
+  assert.doesNotMatch(text, /VEN_10DE|VideoController1|RTSSHooks|Discord|MSIAfterburner|Alice|Binaries/);
+});
+
+test('formatEnvironmentFacts distinguishes unknown vs none detected and rejects nested or unsafe inputs', (t) => {
+  const missing = diagnostics.formatEnvironmentFacts(null);
+  assert.equal(missing.windowsBuild, 'unknown');
+  assert.equal(missing.wddm, 'unknown');
+  assert.equal(missing.displayAdapters, 'unknown');
+  assert.equal(missing.hybridGraphics, 'unknown');
+  assert.equal(missing.vcRuntimeX64, 'unknown');
+  assert.equal(missing.vcRuntimeX86, 'unknown');
+
+  const emptyAdapters = diagnostics.formatEnvironmentFacts({ adapters: [] });
+  assert.equal(emptyAdapters.displayAdapters, 'none detected');
+  assert.equal(diagnostics.formatEnvironmentFacts({adapters:[],adapterStatus:'unknown'}).displayAdapters,'unknown');
+  const rejected = diagnostics.formatEnvironmentFacts({adapters:[{name:'C:\\Users\\Private\\fake.exe'},
+    {name:'PCI\\VEN_1234&DEV_4321'}],hags:{source:'private.exe'}});
+  assert.doesNotMatch(JSON.stringify(rejected), /private|VEN_1234|Users/i);
+
+  assert.throws(() => diagnostics.formatEnvironmentFacts(['bad']), TypeError);
+  assert.throws(() => diagnostics.formatEnvironmentFacts({ hags: 'bad' }), TypeError);
+  assert.throws(() => diagnostics.formatEnvironmentFacts({ adapters: [{ name: { nested: 1 } }] }), TypeError);
+  assert.throws(() => diagnostics.formatEnvironmentFacts({}, { issues: [{ rel: { bad: true }, kind: 'missing', phase: 'preflight' }] }), TypeError);
+  assert.deepEqual(diagnostics.formatEnvironmentFacts({}, {
+    outcome:'notStarted', issues:[{rel:'.', kind:'notWritable', phase:'preflight'}]
+  }).deploymentIssues, ['(game folder) (notWritable, preflight)']);
+
+  const { gameDir, exeDir } = game(t);
+  assert.throws(() => diagnostics.report({ gameDir, exeDir, facts: { nested: { a: 1 } } }), TypeError);
+  assert.throws(() => diagnostics.report({ gameDir, exeDir, facts: { list: [{ a: 1 }] } }), TypeError);
+});
+test('shareable reports admit typed diagnostics only and never pass through arbitrary strings', () => {
+  const secret='NF_SYNTHETIC_PRIVATE';
+  const input={version:'1.2.3-beta.2',platform:'win32',electron:'33.4.11',
+    snapshot:{build:22631,hags:{source:secret},wddm:secret,
+      adapters:[{name:'NVIDIA GeForce RTX 4080 SUPER '+secret,kind:'discrete',driver:'32.0.1.1'},
+        {name:secret,kind:secret,driver:secret}]},
+    manifest:{route:'feeder',game:{api:'dxgi',exe:secret}},
+    failure:{code:'errNoWriteAccess',outcome:'notStarted',message:secret,
+      issues:[{rel:'C:\\Users\\'+secret+'\\test.dll',phase:'preflight',kind:'notWritable'}]},
+    activity:secret,recoveryPending:true};
+  const result=diagnostics.shareReport(input);
+  assert.match(result,/route: feeder\napi: dxgi/);
+  assert.match(result,/RTX 4080 SUPER \(discrete, driver 32.0.1.1\)/);
+  assert.match(result,/preflight \/ notWritable: 1/);
+  assert.match(result,/recoveryPending: true/);
+  assert(!result.includes(secret));
+  const forged=diagnostics.shareReport({...input,platform:secret,version:secret,manifest:{route:secret,game:{api:secret}},
+    failure:{code:secret,issues:[{phase:secret,kind:secret}]}});
+  assert(!forged.includes(secret));
 });

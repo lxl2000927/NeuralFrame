@@ -230,19 +230,23 @@ async function withRtxDirectoryLock(bin, work, lockError) {
     { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
   const closed = require('node:events').once(child, 'close').then(([code]) => code, () => -1);
   const timer = setTimeout(() => child.kill(), 15000);
+  let output;
   try {
-    const output = require('node:readline').createInterface({ input: child.stdout });
-    for await (const line of output) {
-      if (line !== 'locked') break;
+    output = require('node:readline').createInterface({input:child.stdout});
+    const {value, done} = await output[Symbol.asyncIterator]().next();
+    if (value === 'locked') {
       clearTimeout(timer);
       return await work();
     }
-    if (await closed === 2) throw lockError('RTXManager 正在操作此游戏，请等它完成后再应用。');
+    // A helper that printed an unexpected line may be waiting for stdin.
+    // Only wait for an exit code here if stdout has already closed.
+    if (done && await closed === 2) throw lockError('RTXManager 正在操作此游戏，请等它完成后再应用。');
     throw lockError('未能取得 RTXManager 的游戏写入锁。');
   } finally {
-    clearTimeout(timer);
-    child.stdin.end();
+    output?.close();
+    child.stdin?.end();
     await closed;
+    clearTimeout(timer);
   }
 }
 

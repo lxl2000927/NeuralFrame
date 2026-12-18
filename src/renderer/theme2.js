@@ -246,19 +246,6 @@
   }
   function closePalette() { palette?.remove(); palette = null; }
 
-  function ripple(event) {
-    if (!on() || calm()) return;
-    const button = event.target.closest?.('.t2-btn, .btn-install, .glass-btn');
-    if (!button) return;
-    const box = button.getBoundingClientRect();
-    const size = Math.max(box.width, box.height);
-    const mark = document.createElement('span');
-    mark.className = 't2-ripple';
-    mark.style.cssText = `width:${size}px;height:${size}px;left:${event.clientX - box.left - size / 2}px;top:${event.clientY - box.top - size / 2}px`;
-    button.appendChild(mark);
-    setTimeout(() => mark.remove(), 600);
-  }
-
   // The app draws the status pips inside the poster. That is right for a
   // portrait tile and wrong for a row, so in this skin they are lifted out to
   // sit beside the name; the card is their positioning box either way.
@@ -476,29 +463,6 @@
       }
     }
 
-  }
-
-  function tintFromCover() {
-    const page = q('.t2-page');
-    const image = q('.t2-cover-source');
-    if (!page || !image || !image.src) return;
-    const paint = () => {
-      try {
-        const canvas = document.createElement('canvas');
-        canvas.width = canvas.height = 1;
-        const brush = canvas.getContext('2d', { willReadFrequently: true });
-        brush.drawImage(image, 0, 0, 1, 1);
-        const [r, g, b] = brush.getImageData(0, 0, 1, 1).data;
-        const max = Math.max(r, g, b) / 255, min = Math.min(r, g, b) / 255, span = max - min;
-        if (span < .04) return;                       // grey artwork keeps the default
-        const R = r / 255, G = g / 255, B = b / 255;
-        let hue = max === R ? ((G - B) / span) % 6 : max === G ? (B - R) / span + 2 : (R - G) / span + 4;
-        hue = Math.round(hue * 60);
-        page.style.setProperty('--page-hue', String((hue + 360) % 360));
-      } catch { /* a picture from elsewhere may not be readable; the default stands */ }
-    };
-    if (image.complete && image.naturalWidth) paint();
-    else image.addEventListener('load', paint, { once: true });
   }
 
   function skeleton() {

@@ -1,6 +1,6 @@
 # NeuralFrame 使用与开发手册
 
-适用于 **NeuralFrame 0.1.7 · Windows x64**。第一次使用时，先添加游戏并选中实际渲染的 EXE；游戏页会按它的图形 API、可用输入和本机显卡列出方案。[项目首页](../README.md) · [下载与校验](#下载安装)
+适用于 **NeuralFrame 0.1.8 · Windows x64**。第一次使用时，先添加游戏并选中实际渲染的 EXE；游戏页会按它的图形 API、可用输入和本机显卡列出方案。[项目首页](../README.md) · [下载与校验](#下载安装)
 
 ## 目录
 
@@ -21,13 +21,13 @@
 
 ### 下载安装
 
-| 0.1.7 发布文件 | 什么时候选 |
+| 0.1.8 发布文件 | 什么时候选 |
 | --- | --- |
-| [Windows x64 安装版](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.7/NeuralFrame-0.1.7-Setup-x64.exe) | 需要选择安装目录、创建快捷方式、从系统卸载。 |
-| [Windows x64 便携版](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.7/NeuralFrame-0.1.7-Portable-x64.exe) | 直接运行单个 EXE。用户设置和组件缓存仍使用应用数据目录。 |
-| [带原生组件的源码包](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.7/NeuralFrame-0.1.7-Source.zip) | 从源码运行或重新打包时，需要中文面板、预加载器和 F8 桥接。[构建步骤](#开发与构建) |
+| [Windows x64 安装版](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.8/NeuralFrame-0.1.8-Setup-x64.exe) | 需要选择安装目录、创建快捷方式、从系统卸载。 |
+| [Windows x64 便携版](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.8/NeuralFrame-0.1.8-Portable-x64.exe) | 直接运行单个 EXE。用户设置和组件缓存仍使用应用数据目录。 |
+| [带原生组件的源码包](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.8/NeuralFrame-0.1.8-Source.zip) | 从源码运行或重新打包时，需要中文面板、预加载器和 F8 桥接。[构建步骤](#开发与构建) |
 
-需要核对文件时，在 PowerShell 运行 `Get-FileHash .\NeuralFrame-0.1.7-Setup-x64.exe -Algorithm SHA256`，按文件名对照发行清单。便携版和源码包用相同方法。[SHA-256 清单](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.7/SHA256SUMS.txt)
+需要核对文件时，在 PowerShell 运行 `Get-FileHash .\NeuralFrame-0.1.8-Setup-x64.exe -Algorithm SHA256`，按文件名对照发行清单。便携版和源码包用相同方法。[SHA-256 清单](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.8/SHA256SUMS.txt)
 
 ### 找游戏与检查兼容性
 
@@ -35,6 +35,10 @@
 - **游戏 → 添加游戏** 用来选单个游戏目录；**添加扫描文件夹** 用来长期扫描整个库。商店不同或路径不同的副本要分别配置。每个游戏若有多个 EXE，优先核对实际进入场景的程序。
 - **游戏 → 批量扫描** 在部署前检查多款游戏的位数、API、已识别输入和候选路线。可导出 JSON 或 CSV，也可保留未完成的报告。「待确认」的条目适合到游戏详情检查 EXE 或图形 API。
 - **画质与补帧 → 更多操作 → 重新检测文件** 会重新检查当前游戏。游戏升级、改用 DX12 启动或装入新的宿主后，可用它更新识别结果。联网游戏和带反作弊的程序按游戏方规则操作；部分路线会直接阻止部署。
+
+中文界面会在首页和游戏页显示已核对的中文名。英文原名仍可搜索，悬停游戏列表中的名称可查看原名。游戏名表直接取自 [Wikidata](https://www.wikidata.org/wiki/Wikidata:Data_access)，本机查询无需联网。Steam、GOG、Xbox 和 Epic 优先按商店标识匹配。独立客户端会核对程序信息和安装结构，例如《白银之城》和《蓝色星原：旅谣》。同名且无法区分的条目保留原名，手动命名优先。
+
+如果已有扫描记录但缺少名称信息，游戏库会核对上次识别到的主程序。以后更新名称表时，游戏库会用已核对的名称重新匹配译名，无需重新扫描游戏目录。
 
 ### 配置与应用
 
@@ -63,7 +67,17 @@
 | ReShade 加载文件 | 适用路线可在 `dxgi.dll`、`d3d11.dll` 之间选择，决定游戏通过哪个文件加载 ReShade。可选项受渲染接口限制。 |
 | OptiScaler 构建 / 引擎版本 | 指定部署的宿主或插件版本。历史版能否使用取决于对应文件指纹与设置协议；更换版本前先查看现有配置是否兼容。[组件来源](#组件来源与用途) |
 
+### OptiScaler 0.10.11
+
+已安装 0.10.11 的游戏可以在「画质与补帧」打开主程序旁的 `nr-presets` 文件夹。先在游戏中按 Insert 进入 DLSS Neural Rendering 保存命名预设。管理器可将渲染顺序、模型工作分辨率、渲染次数和首轮强度填入草稿，预览确认后才写入。载入预设不会开启 NR，切换构建和还原部署均保留玩家预设。
+
+完整预设和画面校准在游戏内操作。校准需要 DX12 且 NR 正在运行，取消可还原参数，提前停止可保留当前最佳值。该版预设不包含逐通道分辨率和通道借用。
+
+Windows 的 RTX 20/30 系列可为 **ShyVortex 0.10.11 原版** 单独选择超分加速（SR）和光线重建加速（RR）。RR 还需要 R580 或更新驱动。优先复用已校验的 [sm86 0.4.3-bugfix2 原包](https://github.com/sdli1995/dlssg_for_sm86/releases/tag/0.4.3-bugfix2)，缺少缓存时先显示下载清单。应用后在游戏菜单启用 RTX 20/30 MFG 解锁器，保存并重启游戏。扩展使用 OptiScaler 私有目录，保留游戏原生 DLSS。简体中文菜单版采用不同的宿主文件，不能混装此原版扩展。
+
 ### 原生 DLSS-G
+
+《白银之城》客户端选择原版 sm86 0.4.3-bugfix2 和 XeSS 补帧时，游戏页及部署预览会提示运动矢量兼容风险。可切回 DLSS 补帧。NeuralFrame 不会改写或锁定游戏的 `Engine.ini`。
 
 有原生 DLSS-G 输入时，可按当前显卡和 API 选择 NVIDIA 帧生成、ANR 或 sm86。RTX 50 支持原生多帧生成；其他显卡可用的社区引擎在游戏页列出。ANR 完整包提供宿主，附加包要求游戏已有能加载自定义提供程序的 OptiScaler 宿主。启用游戏内 NVIDIA 帧生成后，再检查实际输出。[引擎与支持条件](#插件与帧生成) · [各引擎的倍率设置](#帧生成)
 
@@ -120,19 +134,33 @@ Encore 用于 Windows 上的 64 位离线 RTX 游戏，支持 DX11、DX12 和 Vu
 
 ## 组件来源与用途
 
-在「组件」点某个版本，可查看作者项目、发布记录、本地文件和 NeuralFrame 的部署条件。下面列的是 **0.1.7** 的组件和配套依赖。作者、发布包提供者和下载镜像有时是三方，例如 sm86 的作者发布代码，RTX-FG-Manager 提供本版使用的完整包。
+在「组件」点某个版本，可查看作者项目、发布记录、本地文件和 NeuralFrame 的部署条件。组件详情区分了项目作者、定制包提供者和实际下载地址。版本号相同的原包与定制包会分开校验，更新目录不会替换游戏里已选的版本。
+
+> 公共索引提供版本和校验信息。超过 24 小时未更新时，组件页会标注保留的旧记录和上次成功同步时间。过期记录不会触发自动替换，也不能用于判定作者已撤回某个版本。
+
+### 选择原作者构建
+
+1. 在「组件」搜索作者或项目名。下载已适配的版本后，在游戏页的「安装与运行环境」选择对应构建。列表会保留已安装和已选的旧版本。
+2. 在已适配的 OptiScaler Pre-SR 构建中，可按游戏调整渲染顺序、模型工作分辨率、渲染次数和首轮强度。只修改参数时，预览只会列出受管理的 OptiScaler.ini 变更。没有修改的自定义字段以及模型开关继续沿用当前值。原作者包保留游戏内菜单的原始语言。如需简体中文的 Insert 菜单，可选对应的 RTXManager 定制包。
+3. sm86 的四项原生运行库更新默认关闭。SR、RR、FG 的 310.9.16 版本直接取自 [NVIDIA DLSS](https://github.com/NVIDIA/DLSS/tree/9981c6350dc58c0ce21f024fd65e31e851c31689)。Streamline 2.14.16 使用 [RankFTW 精简包](https://github.com/RankFTW/rhi-repo/releases/tag/streamline-2.14.16.0-v2)，其中 11 个 DLL 逐个与 [NVIDIA SDK](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16) 比对，许可从上游获取。
+4. 若定制渠道暂时不可用，组件页会保留上次记录并标明刷新情况。原包仍可检索。已由其他管理器接管的文件继续按原规则保护。
 
 ### 下载、入库与历史版本
 
+页面顶部的「公共索引」统计远端发布记录，包含仅提供说明的历史版本。列表会把发布记录与软件配套包、本机已有版本合并。分类栏的「全部」包含软件内置组件，右侧的「显示」只统计当前筛选范围，默认折叠软件内置组件。点击「软件内置」可单独查看，也可以在列表底部选择「显示软件内置组件」。
+
 | 入口 | 用途 |
 | --- | --- |
-| 组件 → 检查更新 | 从配置的发布源读取版本。展开「历史版本」查看同一组件的其他构建，点一行比较版本说明、适配状态和文件指纹。若遇到 GitHub 限流，可根据页面给出的时间再次检查。 |
+| 组件 → 检查更新 | 默认读取[公共版本索引 v2](https://raw.githubusercontent.com/lxl2000927/NeuralFrame/component-index/versions-v2.json)，无需登录。旧客户端仍可读取 [v1 索引](https://raw.githubusercontent.com/lxl2000927/NeuralFrame/component-index/versions-v1.json)。索引计划每两小时生成一次，页面分别显示生成和检查时间。展开「历史版本」查看同一组件的其他构建。 |
+| 下载源设置 → 版本查询 | 需要直接查询上游时，可选填自己的 GitHub Token。只需公共仓库的读取权限。验证通过后，Token 仅加密保存在本机，只用于 GitHub API 的额度和版本查询。可随时更换或移除。 |
 | 下载入库 / 导入 | 为本机组件库准备发布包、单个 DLL 或插件。导入时先选组件类型，再选文件。进入对应游戏的「组件与版本」选择要应用的版本。 |
 | 下载源设置 | 无镜像时直连 GitHub。填写自定义镜像前缀后选择「GitHub 优先」或「镜像优先」，首选源失败时回退。文件身份仍依官方元数据和本版固定清单核对。 |
 | 组件 → 版本行 | 查看当前下载进度。点击「排队中 · 取消」可移出等待项。下载阶段暂停会保留可续传的数据，「取消并清理」会删除该任务的临时分段。 |
 | 组件 → 缓存管理 | 查看占用并清理未引用、可重新下载的版本和临时文件。手动导入的文件、内置组件、游戏选中版本和恢复备份受到保护。 |
 | 组件 → 删除版本 | 勾选一个或多个本地版本，再点击「删除所选版本」。列表会标出受保护的版本；游戏选择、部署或回滚记录正在引用的版本无法删除。 |
 | 附加组件 | 添加自己的 `.addon` 或 `.addon64`，填写名称、标签与说明。同名文件一次可启用一个；下次通过 64 位「原生 DLSS + ReShade」安装时附带。移除条目会保留原文件。 |
+
+短时间重复检查会复用本机结果。公共索引失效或超过 24 小时时，程序会尝试匿名查询。若已设置 Token，程序优先查询上游，用公共索引补齐查询失败的仓库。遇到限流时会尽量从发布页核对最新版本，并保留已缓存的历史记录。仅有发布记录、缺少校验值的版本仍无法直接下载。
 
 #### 版本核验
 
@@ -175,13 +203,13 @@ Encore 用于 Windows 上的 64 位离线 RTX 游戏，支持 DX11、DX12 和 Vu
 | MFG 多帧生成插件 · RenoDX | `renodx-mfgunlock.addon64` 通过 ReShade 插件管理社区补帧。配套 1.5.5。RTX 20–40 的支持依后端和游戏而异，RTX 50 使用原生 MFG 控制。详情中的测试机型与驱动对应具体版本。 | [mavismmg / MFGAdaUnlock-RenoDx](https://github.com/mavismmg/MFGAdaUnlock-RenoDx) · [1.5.5 版本说明](https://github.com/mavismmg/MFGAdaUnlock-RenoDx/blob/1.5.5/docs/releases/1.5.5.md) |
 | MFG 多帧生成插件 · Universal | `MFGUnlocker.dll` 提供独立加载、游戏内补帧控制和部分路线的 NR。《鸣潮》推荐 1.7.2，保留原游戏运行库。OptiScaler 的 DLSS MFG 插件有单独的 1.7.0 配套包；XeMFG 默认使用 1.7.2。下载 1.7.3 后，可在《鸣潮》独立加载器、独立 XeMFG 和 XeMFG 的 OptiScaler 插件路线中选择。 | [1.7.3](https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.3) · [dashdogy / MFG-Unlocker 1.7.2](https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.2) · [1.7.0](https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.0) |
 | Intel XeSS 帧生成与 XeLL | SDK 3.0.2 的 `libxess_fg.dll` 提供 XeFG 帧生成，`libxell.dll` 提供低延迟运行库。独立 XeMFG 搭配 MFG Unlocker 工作；插件模式还须识别可用的 OptiScaler 10 宿主与配套 Intel 文件。Radeon 能否使用取决于游戏开放的输入。 | [Intel XeSS SDK 3.0.2](https://github.com/intel/xess/releases/tag/v3.0.2) · [XeMFG 接入说明](https://github.com/dashdogy/MFG-Unlocker/blob/v1.7.2/docs/xemfg.md) |
-| ANR FG · 完整包 | 带宿主、ANR 提供程序、模型与配置。0.1.7 配套 B20，目标是有原生 DLSS-G 输入的 64 位 DX12 / Vulkan 游戏。支持的 Radeon 等 FP16 显卡可使用 ANR 补帧；联用 DLSS 神经渲染还须原生 DLSS 超分和兼容 NVIDIA GPU。 | [apex-compute / ANR](https://github.com/apex-compute/ANR) · [B20 完整包与插件包](https://github.com/apex-compute/ANR/releases/tag/FG-V.B20) |
+| ANR FG · 完整包 | 带宿主、ANR 提供程序、模型与配置。0.1.8 配套 B20，目标是有原生 DLSS-G 输入的 64 位 DX12 / Vulkan 游戏。支持的 Radeon 等 FP16 显卡可使用 ANR 补帧；联用 DLSS 神经渲染还须原生 DLSS 超分和兼容 NVIDIA GPU。 | [apex-compute / ANR](https://github.com/apex-compute/ANR) · [B20 完整包与插件包](https://github.com/apex-compute/ANR/releases/tag/FG-V.B20) |
 | ANR FG · OptiScaler Add-on | 同作者的轻量插件包，只补齐 ANR 提供程序与模型。管理器先检查目标 EXE 能加载的现有宿主是否支持自定义提供程序。完整包和 Add-on 分别记录 B01–B20 历史。 | [apex-compute / ANR 发布历史](https://github.com/apex-compute/ANR/releases) |
-| Dlssg_for_sm86 · 标准版 | 在有 DLSS-G 输入的 64 位 DX12 游戏中，为 GeForce RTX 提供 DLSS / XeSS 补帧引擎选择。默认配套 0.4.2。下载 0.4.3 后可选择原作者版或 RTXManager 完整包，两者入口指纹独立。新版支持补帧质量、光线重建和新增超分模式。 | sdli1995 发布原项目，pandaligx 提供本版使用的完整包。[原作者 0.4.2](https://github.com/sdli1995/dlssg_for_sm86/releases/tag/0.4.2) · [RTX-FG-Manager 配套包](https://github.com/pandaligx/RTX-FG-Manager/releases/tag/payloads) |
+| Dlssg_for_sm86 · 标准版 | 适用于有 DLSS-G 输入的 64 位 DX12 游戏。新配置默认选择作者的 0.4.3-bugfix2。0.4.3、0.4.2 原版和同版本定制包可单独选择。回退到 0.4.2 时隐藏新版专有的补帧质量、光线重建和扩展超分选项。 | [sdli1995 原包](https://github.com/sdli1995/dlssg_for_sm86/releases/tag/0.4.3-bugfix2) · [RTX-FG-Manager 定制包](https://github.com/pandaligx/RTX-FG-Manager/releases/tag/payloads) |
 | Dlssg_for_sm86 R3 · 三角洲 / 迈尔斯 | 默认配套 `0.4.2+rtxfg.3`，也可下载并选择 `0.4.3+rtxfg.1`。三角洲渲染程序可走 DX12 或 Vulkan，使用私有运行库。Steam 版《迈尔斯》走 DX12，并可同步该游戏的 NVIDIA 倍率。Pipo sm86-10 另有独立的版本资料。 | [pandaligx / RTX-FG-Manager](https://github.com/pandaligx/RTX-FG-Manager/releases/tag/payloads) · [Pipo 独立发布](https://github.com/pipotoufikxyz-lgtm/dlssg_for_sm86-MFG-version/releases/tag/sm86-10) |
-| XeMFG 配套 OptiScaler 10 宿主 | RTXManager 的 MFG 1.7.2 配套包包含作者的宿主 DLL 与许可说明。仅在游戏页勾选「同步更新已识别的 OptiScaler 宿主」时替换。 | [dashdogy / OptiScaler](https://github.com/dashdogy/OptiScaler) · [RTXManager 配套包](https://github.com/pandaligx/RTX-FG-Manager/releases/tag/payloads) |
+| XeMFG 配套 OptiScaler 10 宿主 | 从作者的 MFG 1.7.2 配套发布获取 DLL、许可和源码说明。仅在勾选「同步更新已识别的 OptiScaler 宿主」时才替换。旧版已验证的签名宿主仍可识别。 | [dashdogy / OptiScaler](https://github.com/dashdogy/OptiScaler/releases/tag/mfgunlocker-v1.7.2) |
 | RTX Encore | 为缺少原生帧生成的离线 RTX 游戏提供可选后端。可分别配置帧生成、NR 和附加超分。下载 2.5.2 后可在游戏页的 Encore 引擎版本中选择。默认推荐 2.5.1，修复部分 DX12 游戏在 ReShade 与 DLSS 超分并用时启动崩溃。自 2.5.0 起支持 MWSR、NIS、FSR 1 和空间抗锯齿；2.3.0、2.4.1、2.4.2 保留各自支持的设置。 | SilyNoMeta 发布原始引擎包。[2.5.2](https://github.com/SilyNoMeta/rtx-encore/releases/tag/v2.5.2) · [RTX Encore 2.5.1](https://github.com/SilyNoMeta/rtx-encore/releases/tag/v2.5.1) · [本项目接入范围](#rtx-encore-部署指南) |
-| OptiScaler · DLSS-NR / Pre-SR Multipass | 作为超分和插件宿主，读取游戏已有输入。DLSS-NR 有 0.2.0-patch1 与历史 0.1.1.5 构建。0.8.92-presr 提供超分前多通道处理。0.9.97 和 0.10.0 提供简体中文菜单，可按游戏选用。下载 0.10.0 时会准备并校验该构建和私有 Streamline 2.14.16。首次安装默认关闭神经渲染，需要时可在游戏页选装 310.9.16 模型。XeMFG 插件另有宿主要求。 | [Dagherbou / DLSS-NR](https://github.com/Dagherbou/OptiScaler_DLSSNR) · [wilsjo2 / Pre-SR](https://github.com/wilsjo2/OptiScaler-DLSSNR-PreSR-Multipass) · [0.8.92 配套构建](https://github.com/jlrouzies-fr/OptiScaler-DLSSNR-PreSR-Multipass/releases/tag/v0.8.92) · [0.9.97 中文分发](https://github.com/pandaligx/RTX-FG-Manager/releases/tag/payloads) |
+| OptiScaler · DLSS-NR / Pre-SR Multipass | 默认构建仍为 0.2.0-patch1，保留 0.1.1.5 和 0.8.92-presr。0.9.97、0.10.0、0.10.10 和 0.10.11 均可选 ShyVortex 原版或 RTXManager 简体中文菜单版。选择原版后可在应用内用中文调整参数，游戏内菜单保持原样。首次安装这些版本时默认关闭神经渲染，可在游戏页另选模型。 | [Dagherbou](https://github.com/Dagherbou/OptiScaler_DLSSNR) · [Pre-SR Multipass](https://github.com/jlrouzies-fr/OptiScaler-DLSSNR-PreSR-Multipass) · [ShyVortex](https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/releases/tag/v0.10.11) · [简体中文菜单版](https://github.com/pandaligx/RTX-FG-Manager/releases/tag/payloads) |
 | OptiFG · AMD FSR 帧生成 | 使用已识别 OptiScaler 宿主随附的 AMD 运行库。64 位 DX12 游戏开启宿主能读取的时间超分后，管理器配置 Upscaler 输入和 FSR FG 输出。该路线复用已有文件。 | [OptiScaler 宿主配置](https://github.com/Dagherbou/OptiScaler_DLSSNR/blob/v0.2.0-patch1/OptiScaler.ini) · [本项目游戏条件](#游戏适配与补帧路线) |
 | AFMF · 驱动补帧 | AMD 驱动直接生成中间帧。符合条件时游戏页提供 AMD Software 设置指引，开关由用户在驱动里按游戏设置。 | [AMD Fluid Motion Frames](https://www.amd.com/en/products/software/adrenalin/afmf.html) |
 
@@ -363,7 +391,9 @@ Encore 用于 Windows 上的 64 位离线 RTX 游戏，支持 DX11、DX12 和 Vu
 | 刚改好草稿，还没确认 | 点「撤销」丢弃待应用的修改。要撤回已经写入的组件变更，应关闭游戏，再在「组件与版本」使用回滚。 |
 | 想完整卸载一款游戏的插件 | 关闭游戏，在「更多操作 → 一键卸载并恢复」使用对应游戏目录中的 `_DLSS5_Backup` 还原。若同名文件已被其他工具改动，先阅读冲突提示并保留备份。 |
 
-Encore 的诊断导出包含 JSONC、可用的状态文件和会话日志。每类最多保留最近三份普通或崩溃日志，每份截取末尾 256 KiB。其遥测尚未接入执行计数，需在具体游戏中核对画质、倍率和延迟。
+「导出诊断报告」默认提供精简分享副本，可先核对版本、路线、渲染 API、显卡、检查结果和异常阶段。精简副本不包含游戏目录、用户名、活动记录或原始日志。完整诊断报告可能包含个人信息，需单独确认来源并检查预览。两种报告都由你选择本地保存位置，不会自动上传。
+
+选择完整报告时，Encore 的诊断导出包含 JSONC、可用的状态文件和会话日志。每类最多保留最近三份普通或崩溃日志，每份截取末尾 256 KiB。其遥测尚未接入执行计数，需在具体游戏中核对画质、倍率和延迟。
 
 ### 桌面设置与数据
 
@@ -377,24 +407,42 @@ Encore 的诊断导出包含 JSONC、可用的状态文件和会话日志。每�
 
 卸载管理器前想一并撤销部署，可在重置选项中勾选「同时还原所有已部署游戏」。预览会列出有安装记录的游戏，包括单独安装过叠加层的游戏。确认后，管理器逐个恢复原文件并移除部署的组件。游戏离线、备份损坏或文件在预览后发生变化时，界面会列出需要处理的游戏，并保留缓存和索引供重试。
 
-在「设置 → 软件更新」可查看版本说明。Windows x64 按运行方式下载安装包或便携包，校验大小与 SHA-256 后保存到系统下载目录的 `NeuralFrame` 子目录。Linux AppImage 支持重启安装与恢复上一版本。
+在「设置 → 软件更新」可查看版本说明。**自动预下载更新默认关闭**。开启后，启动或手动检查时会在后台下载并校验新版。关闭开关会停止自动下载，手动下载可单独取消。预下载不会安装、启动程序或重启应用。
+
+当 GitHub 明确返回 API 额度已用尽时，应用会从本项目的[正式发布页](https://github.com/lxl2000927/NeuralFrame/releases/latest)核对版本。本次运行期间，额度恢复前再次检查也会使用该页面。无法确认版本、文件大小或校验值时，应用不会自动下载更新。
+
+Windows x64 按运行方式选择安装包或便携包。手动下载的文件通过大小与 SHA-256 校验后保存在系统下载目录的 `NeuralFrame` 子目录。自动预下载使用专用缓存，点击「打开安装程序」或「显示便携版文件」后才会再次校验并导出。Linux AppImage 使用 SHA-512 校验，支持确认后重启安装与恢复上一版本。程序会先检查可用空间，清理过期的临时下载和旧版预下载缓存时保留回滚备份。
 
 ## 开发与构建
 
-验证平台为 Windows x64，Node.js 26.13.0、Electron 33.4.11、electron-builder 26.15.3。依赖以 package-lock.json 为准。
+验证平台为 Windows x64，Node.js 26.15.0、Electron 45.8.2、electron-builder 26.18.0。依赖以 package-lock.json 为准。
 
-[运行桌面应用](#运行桌面应用) · [应用图标](#应用图标) · [原生资源](#原生小组件与按需组件) · [F8 桥接](#f8-桥接开发) · [测试](#桌面与组件测试) · [制作发行包](#制作发行包) · [工作区清理](#工作区清理)
+[代码入口](#代码入口) · [运行桌面应用](#运行桌面应用) · [应用图标](#应用图标) · [原生资源](#原生小组件与按需组件) · [F8 桥接](#f8-桥接开发) · [测试](#桌面与组件测试) · [制作发行包](#制作发行包) · [工作区清理](#工作区清理)
+
+### 代码入口
+
+| 开发任务 | 从这里开始 |
+| --- | --- |
+| 窗口、托盘、进程间通信 | [Electron 主进程](../main.js) · [桌面预加载脚本](../preload.js) · [窗口状态](../src/core/window-state.js) |
+| 桌面页面与交互 | [React 应用](../ui/src/App.tsx) · [游戏页](../ui/src/features/Games.tsx) · [组件页](../ui/src/features/LibraryComponents.tsx) · [液态玻璃](../ui/src/liquid-glass/) |
+| 组件说明、兼容性与版本 | [详情文案](../ui/src/features/componentSpecs.ts) · [组件定义](../src/core/component-definitions.js) · [兼容性判断](../src/core/component-compatibility.js) · [版本检索](../src/core/component-updates.js) |
+| 构建与回归 | [项目命令](../package.json) · [构建配置](../vite.config.mjs) · [桌面测试脚本](../scripts/) · [自动化测试与样本](../test/) |
+
+桌面界面从 `ui/` 构建到 `src/ui-dist/`。开发模式会重新生成 `dist/dev-ui/` 下的入口文件。直接修改源文件，避免下次构建覆盖改动。
 
 ### 运行桌面应用
+
+开发时可用 `npm run refresh:game-names` 直接从 Wikidata 刷新离线名称表。生成器会排除冲突的商店标识，并在写入前检查数据覆盖范围。
 
 ~~~powershell
 git clone https://github.com/lxl2000927/NeuralFrame.git
 cd NeuralFrame
 npm ci
+node node_modules/electron/install.js
 npm start
 ~~~
 
-如果 npm 禁用了依赖安装脚本、导致 Electron 可执行文件缺失，可显式执行 `node node_modules/electron/install.js` 下载锁定的 Electron 运行环境，再启动。
+`npm ci` 安装锁定的依赖，下一条命令会检查并补齐 Electron 运行环境。首次安装需要访问 Electron 的下载源。
 
 桌面 UI 开发用 `npm run dev`。如果正在运行正式版，先从系统托盘退出。开发窗口沿用本机游戏库和设置；需要隔离时可设置 `NEURALFRAME_USER_DATA`。保存 CSS 或 React 组件后会自动刷新。修改 Electron 主进程后，可用 `npm run dev -- --restart-debug` 重启当前项目的开发窗口并继续热刷新。若有部署操作正在进行，请在操作完成后运行重启命令。从托盘退出开发窗口也会停止 Vite。
 
@@ -405,6 +453,8 @@ npm start
 透明底的 `assets/neuralframe/mark.png` 是图标母版，也供 Linux 打包使用。替换母版后，在仓库根目录运行 `npm run icon`。脚本裁去透明边缘、将图案居中，生成桌面界面和托盘使用的 128 px `mark-ui.png`，以及包含 16、24、32、48、64、128、256 px 七种尺寸的 Windows `app.ico`。[图标文件](../assets/neuralframe/) · [生成脚本](../scripts/make-icon.js)
 
 ### 原生小组件与按需组件
+
+准备 Windows x64 公测时，请先核对[预览版检查清单](preview-checklist.md)，包括源码、原生资源、独立配置、手动更新和恢复验证。
 
 配套源码包 `NeuralFrame-<版本>-Source.zip` 另带 `dist/runtime-bootstrap/` 和 `dist/overlay/`，用于中文适配、预加载器、F8 桥接及许可证。GitHub 自动生成的 Source code 归档只含仓库文件。使用 Git 克隆时，也可以从同版本程序的 `resources/payload/` 和 `resources/overlay/` 复制到上述两个目录。
 
@@ -438,6 +488,8 @@ node --test test/preloader-native.test.js
 | 类型检查 | `npm run check:ui` |
 | Windows CI 使用的核心回归 | `npm run test:ci` |
 | 界面、草稿、预览、确认与诊断 | `npm run test:ui`。先用[旧界面](../src/renderer/index.html)回归筛选、菜单和多语言，再构建 React 界面并运行 Electron 工作流。 |
+| 字号滑块、玻璃渲染与空闲开销 | `npm run build:ui` 后运行 `node scripts/qa-liquid-glass.cjs`，覆盖正常渲染、兼容模式与 WebGL 不可用三种环境。 |
+| 按钮色差、拖动中断和重新抓取 | `npm run build:ui` 后运行 `node scripts/qa-motion.cjs`。 |
 | 完整核心回归与真实文件部署 | 准备完整测试载荷后运行 `npm test`；Feeder 和 OptiScaler 的专项分别用 `npm run test:payload` 和 `npm run test:optiscaler`。 |
 | 原生插件 | `powershell -ExecutionPolicy Bypass -File scripts/test-zh-native.ps1` 检查 32/64 位中文插件接口。 |
 | 大型游戏库的封面加载 | `npm run build:ui` 后运行 `node scripts/qa-artwork.cjs`，使用隔离的 160 游戏样本。 |
@@ -452,7 +504,21 @@ $env:NEURALFRAME_TEST_PAYLOAD_DIR='D:/NeuralFrame-test-cache/component-library-v
 npm test
 ~~~
 
-`node scripts/qa-neuralframe.cjs` 使用隔离配置读取本机游戏库并检查桌面界面，`NEURALFRAME_QA_OUT` 可指定截图目录。
+#### 集中保存界面测试结果
+
+在单独的 PowerShell 会话中从项目根目录运行以下命令，截图和临时配置就会留在项目所在盘的同一批次目录中。Electron 工作流会显示测试窗口。只检查某一项时，可以把最后一行替换为表中对应的构建和测试命令。
+
+~~~powershell
+$run = Join-Path $PWD ('qa-output\' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+$env:NEURALFRAME_QA_OUT = Join-Path $run 'screens'
+$env:TEMP = $env:TMP = $env:TMPDIR = Join-Path $run 'tmp'
+[void][System.IO.Directory]::CreateDirectory($env:TEMP)
+npm run test:ui
+~~~
+
+`NEURALFRAME_QA_OUT` 下的 `ui-tests/`、`glass/` 和 `motion/` 分别保存筛选、玻璃和动效截图。需要分开存放时，`NEURALFRAME_GLASS_QA_OUT` 和 `NEURALFRAME_MOTION_SHOTS` 优先。未设置输出目录时，筛选测试仍会将截图保存到 `qa-output/ui-tests/`，玻璃和动效测试默认不保存截图。
+
+`node scripts/qa-neuralframe.cjs` 会复制本机游戏库到隔离配置，截图中可能出现本地路径和游戏名称。分享前请检查输出内容。
 
 ### 制作发行包
 
@@ -480,6 +546,7 @@ npm test
 
 | 版本 | 主要变化 | 完整发行说明 |
 | --- | --- | --- |
+| 0.1.8 | 增加安装前检查、部署文件复核和精简诊断报告。改进组件版本来源与限流提示、游戏配置草稿、恢复流程和液态玻璃交互，支持可选后台预下载。 | [v0.1.8](https://github.com/lxl2000927/NeuralFrame/releases/tag/v0.1.8) |
 | 0.1.7 | 修复分项应用回退补帧、多程序撤销、模型预设、Encore 比例和备份状态。支持批量管理组件版本，更新首页导航与 F8 桥接。 | [v0.1.7](https://github.com/lxl2000927/NeuralFrame/releases/tag/v0.1.7) |
 | 0.1.6 | 游戏页分开显示文件写入、进程加载和输出观测；可选用已核验的 MFG 1.7.3、Encore 2.5.2、sm86 0.4.3 和 OptiScaler 0.10.0。 | [v0.1.6](https://github.com/lxl2000927/NeuralFrame/releases/tag/v0.1.6) |
 | 0.1.5 | 新增组件版本通知、预设组件回滚，细化预览与文件保护。 | [v0.1.5](https://github.com/lxl2000927/NeuralFrame/releases/tag/v0.1.5) |
@@ -498,9 +565,9 @@ npm test
 
 #### 模式 A–F 的部署与回滚记录
 
-2026-10-17 的记录来自 RTX 4070 Laptop 8 GB 上的受控 DX12 测试目录。A 为关闭神经渲染与补帧的基线，B、C、D 分别请求 2×、3×、4× 补帧，E、F 在 3×、4× 上叠加神经渲染。原始 JSON 逐项保存了部署文件、配置和诊断结果。执行恢复后，原有 DLSS 文件的 SHA-256 与部署前一致。[原始 JSON](../test-results/modes-a-to-f-verification.json) · [验证脚本](../scripts/verify-modes-a-to-f.js)
+2026-10-17 的记录来自 RTX 4070 Laptop 8 GB 上的受控 DX12 测试目录。A 为关闭神经渲染与补帧的基线，B、C、D 分别请求 2×、3×、4× 补帧，E、F 在 3×、4× 上叠加神经渲染。原始 JSON 逐项保存了部署文件、配置和诊断结果。执行恢复后，原有 DLSS 文件的 SHA-256 与部署前一致。[原始 JSON](https://github.com/lxl2000927/NeuralFrame/blob/v0.1.8/test-results/modes-a-to-f-verification.json) · [验证脚本](../scripts/verify-modes-a-to-f.js)
 
-JSON 的 `pipelinePerformanceAnalysis` 字段直接取自脚本为各模式预设的数值，包括帧率、1% Low、延迟和预计显存。要核对一次游戏会话的表现，请查看对应模式实际留存的遥测、帧间隔和 GPU 采样文件。[游戏会话记录](../test-results/real-game/)
+JSON 的 `pipelinePerformanceAnalysis` 字段直接取自脚本为各模式预设的数值，包括帧率、1% Low、延迟和预计显存。要核对一次游戏会话的表现，请查看对应模式实际留存的遥测、帧间隔和 GPU 采样文件。[游戏会话记录](https://github.com/lxl2000927/NeuralFrame/tree/v0.1.8/test-results/real-game)
 
 #### 历史文档
 

@@ -2,6 +2,35 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { expect } = require('@playwright/test');
 
+async function checkGameTabSwitch(page) {
+  const list = page.locator('.game-list');
+  const {before, firstFrame} = await list.getByRole('button', {name:/Unconfigured game/}).evaluate(async row => {
+    function readTabs() {
+      const track = document.querySelector('.game-detail .tabs-capsule[data-pill-ready="true"]');
+      const active = track.querySelector('[aria-selected="true"]');
+      return {
+        top: track.getBoundingClientRect().top,
+        summaryHeight: document.querySelector('.game-overview .installed-strip').getBoundingClientRect().height,
+        fill: getComputedStyle(active).backgroundColor,
+        icons: [...track.querySelectorAll('button > svg')].map(icon => icon.getBoundingClientRect().x),
+      };
+    }
+    // Switching away from a pending edit removes its dot. Inspect the very first paint.
+    const before = readTabs();
+    row.click();
+    await new Promise(requestAnimationFrame);
+    const firstFrame = readTabs();
+    return {before, firstFrame};
+  });
+  await expect(page.locator('.game-detail h1')).toHaveText('Unconfigured game');
+  assert.deepEqual(firstFrame, before, 'Switching games must not flash the selected fill or shift tab labels');
+  await expect(page.locator('.game-tab-content')).toHaveAttribute('aria-busy','false');
+  const finalY = await page.locator('.game-detail .tabs-capsule').evaluate(el=>el.getBoundingClientRect().top);
+  assert.equal(finalY, firstFrame.top, 'Verification arriving after a cold read must not shift tabs');
+  await list.getByRole('button', {name:/Workflow test/}).click();
+  await expect(page.locator('.game-detail h1')).toHaveText('Workflow test');
+}
+
 async function checkPill(target, axis) {
   const sample = await target.evaluate(async (button, axis) => {
     const track = button.closest('.sliding-segments, [data-pill-ready]');
@@ -36,6 +65,23 @@ async function checkDisclosure(details) {
       await new Promise(requestAnimationFrame);
       const motion = el.getAnimations({subtree:true}).find(a =>
         a.effect.getKeyframes().some(k => 'height' in k || 'blockSize' in k));
+      // Chromium may omit the native ::details-content pseudo-element from
+      // getAnimations(). In that case verify actual layout on painted frames.
+      if (!motion && CSS.supports('selector(details::details-content)')) {
+        const times = getComputedStyle(el, '::details-content').transitionDuration.split(',');
+        const duration = Math.max(...times.map(value => parseFloat(value) * (value.endsWith('ms') ? 1 : 1000)));
+        if (!duration || duration > 1000) throw Error('Invalid disclosure duration: ' + duration);
+        const heights = [];
+        const until = performance.now() + duration;
+        do {
+          heights.push(el.offsetHeight);
+          await new Promise(requestAnimationFrame);
+        } while (performance.now() < until);
+        const after = el.offsetHeight;
+        const during = heights.find(height => height > Math.min(before,after) && height < Math.max(before,after));
+        samples.push({before, during, after, open:el.open === open});
+        continue;
+      }
       if (!motion) throw Error('Disclosure has no size animation');
       motion.pause();
       motion.currentTime = motion.effect.getTiming().duration / 5;
@@ -74,7 +120,7 @@ async function buttonContrast(app, button, hover = false, pressed = false) {
     await new Promise(requestAnimationFrame);
     // Page entry moves the sampling coordinate and blends the button with the window.
     const slot = el.closest('.page-slot');
-    await Promise.allSettled((slot?.getAnimations() || []).filter(a => a.animationName === 'page-enter').map(a => a.finished));
+    await Promise.allSettled((slot?.getAnimations() || []).map(a => a.finished));
     await Promise.allSettled(el.getAnimations().map(a => a.finished));
     const box=el.getBoundingClientRect();
     return {x:Math.floor(box.left+8), y:Math.floor(box.top+box.height/2), hover:el.matches(':hover'), pressed:el.matches(':active')};
@@ -94,6 +140,7 @@ module.exports = async function verifySurfaceMotion(app, page, output) {
   const nav = page.getByRole('navigation');
   const graphics = page.getByRole('tab', {name:'Graphics & frame generation'});
   await page.emulateMedia({reducedMotion:'no-preference'});
+  await checkGameTabSwitch(page);
   await checkPill(page.locator('.tabs [role="tab"]').nth(1), 'm41');
   await graphics.click();
   await checkPill(nav.getByRole('button',{name:'Settings',exact:true}), 'm42');
@@ -157,3 +204,16 @@ module.exports = async function verifySurfaceMotion(app, page, output) {
   })), 'Compact home labels fit their segments at the largest English text size');
 };
 module.exports.buttonContrast = buttonContrast;
+
+// Use device pixels without changing the active input surface. Playwright's
+// clipped screenshot may resize it during a drag on a scaled desktop.
+module.exports.captureSurface = async function captureSurface(app, bounds) {
+  const { x, y, width, height } = bounds;
+  const left = Math.floor(x), top = Math.floor(y);
+  const png = await app.evaluate(async ({ BrowserWindow }, rect) => {
+    const image = await BrowserWindow.getAllWindows()[0].webContents.capturePage(rect);
+    if (image.isEmpty()) throw Error('Empty compositor capture');
+    return image.toPNG().toString('base64');
+  }, { x:left, y:top, width:Math.ceil(x + width) - left, height:Math.ceil(y + height) - top });
+  return Buffer.from(png, 'base64');
+};

@@ -11,18 +11,27 @@ function helloReply(version = HELLO_VALUE) {
   [0x31484c44, 1, version === LEGACY_HELLO_VALUE ? 1 : version === OLD_HELLO_VALUE ? 3 : version === PREVIOUS_HELLO_VALUE ? 7 : 15].forEach((n, i) => reply.writeUInt32LE(n, i * 4));
   return reply;
 }
+// Chromium gives premultiplied BGRA. Precompute the straight channel for each
+// (alpha, channel) pair once instead of dividing and rounding every pixel.
+const straight = new Uint8Array(256 * 256);
+for (let alpha = 1; alpha < 256; alpha++) {
+  const scale = 255 / alpha;
+  for (let channel = 0; channel < 256; channel++)
+    straight[(alpha << 8) + channel] = Math.min(255, Math.round(channel * scale));
+}
+
 // Fixed-size, little-endian protocol. It transports only UI pixels and input,
 // never executable code, paths, scripts or game data.
 function frame(bitmap, width, height, sequence) {
   if (width !== WIDTH || !Number.isInteger(height) || height < 1 || height > MAX_HEIGHT || bitmap.length !== width * height * 4) throw Error('Invalid overlay frame');
   const result = Buffer.allocUnsafe(24 + bitmap.length);
   [FRAME_MAGIC, 1, sequence >>> 0, width, height, bitmap.length].forEach((n, i) => result.writeUInt32LE(n, i * 4));
-  // Chromium gives premultiplied BGRA; ReShade blends straight-alpha RGBA.
+  // ReShade blends straight-alpha RGBA.
   for (let i = 0; i < bitmap.length; i += 4) {
-    const a = bitmap[i + 3], scale = a ? 255 / a : 0;
-    result[i + 24] = Math.min(255, Math.round(bitmap[i + 2] * scale));
-    result[i + 25] = Math.min(255, Math.round(bitmap[i + 1] * scale));
-    result[i + 26] = Math.min(255, Math.round(bitmap[i] * scale));
+    const a = bitmap[i + 3], base = a << 8;
+    result[i + 24] = straight[base + bitmap[i + 2]];
+    result[i + 25] = straight[base + bitmap[i + 1]];
+    result[i + 26] = straight[base + bitmap[i]];
     result[i + 27] = a;
   }
   return result;

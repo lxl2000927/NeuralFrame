@@ -7,6 +7,7 @@ import {
   Copy,
 } from "lucide-react";
 import { getBridge } from "../bridge";
+import { motionQuality, type MotionQuality } from "../motionPreferences";
 import { RangeSlider } from "../liquid-glass/controls";
 import { Empty, Loading, Row, Select, Switch } from "../components";
 import { SlidingPill } from "../SlidingPill";
@@ -29,6 +30,42 @@ export type SettingsCategory = typeof categories[number]["id"];
 
 type Message = { message: MessageFn };
 
+function FontScaleControl({ value, onChange }: { value: number; onChange: (size: number) => void }) {
+  // Updating the root font size while dragging moves the rail under the
+  // pointer. Preview the size here and reflow the page once on release.
+  const [preview, setPreview] = useState<number | null>(null);
+  const gesture = useRef<AbortController | null>(null);
+  useEffect(() => () => gesture.current?.abort(), []);
+  const size = preview ?? value;
+  return <div className="font-scale-control" onPointerDownCapture={event => {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement) || !event.isPrimary || event.button !== 0) return;
+    gesture.current?.abort();
+    const controller = gesture.current = new AbortController();
+    const options = { signal: controller.signal };
+    const finish = (end: Event) => {
+      if (end instanceof PointerEvent && end.pointerId !== event.pointerId) return;
+      controller.abort();
+      gesture.current = null;
+      setPreview(null);
+      if (end.type === "pointerup") onChange(input.valueAsNumber);
+    };
+    window.addEventListener("pointerup", finish, options);
+    window.addEventListener("pointercancel", finish, options);
+    window.addEventListener("blur", finish, options);
+    // Native range captures can end without a pointerup. Discard the preview
+    // before a later release elsewhere has a chance to save the wrong size.
+    input.addEventListener("lostpointercapture", finish, options);
+    window.addEventListener("pointermove", move => {
+      if (move.pointerType === "mouse" && !(move.buttons & 1)) finish(move);
+    }, { ...options, capture: true, passive: true });
+  }}>
+    <RangeSlider aria-label={t("界面字体大小")} min={12} max={18} step={1} value={size}
+      onValueChange={next => gesture.current ? setPreview(next) : onChange(next)} />
+    <output style={{fontSize: size}}>{size}px</output>
+  </div>;
+}
+
 export function Settings({
   category,
   onCategory,
@@ -39,6 +76,8 @@ export function Settings({
   message,
   theme,
   onTheme,
+  motion,
+  onMotion,
   libraryRevision = 0,
   onLibraryChange,
   onLibraryReset,
@@ -56,6 +95,8 @@ export function Settings({
   operationBusy: boolean;
   theme: string;
   onTheme: (t: string) => void;
+  motion: MotionQuality;
+  onMotion: (motion: MotionQuality) => void;
   libraryRevision?: number;
   onLibraryChange: () => Promise<void>;
   onLibraryReset: () => Promise<void>;
@@ -130,7 +171,7 @@ export function Settings({
     switch (id) {
       case "appearance":
         return (
-          <div className="settings-table appearance-settings">
+          <div className="settings-table settings-pairs appearance-settings">
             <Row label={t("主题")}>
               <Select
                 label={t("主题")}
@@ -158,9 +199,18 @@ export function Settings({
                 ]}
               />
             </Row>
-            <Row label={t("界面字体大小")} hint={t("调整正文字号，范围为 12–18px。")}>
-              <div className="font-scale-control"><RangeSlider aria-label={t("界面字体大小")} min={12} max={18} step={1} value={fontScale}
-                onValueChange={onFontScale}/><output>{fontScale}px</output></div>
+            <Row label={t("界面字体大小")} hint={t("拖动预览 12–18px 字号，松开后应用。")}>
+              <FontScaleControl value={fontScale} onChange={onFontScale} />
+            </Row>
+            <Row label={t("界面动效")}
+              hint={t("完整模式增强折射和视差，精简模式保留静态玻璃。系统减少动效设置优先。")}>
+              <Select label={t("界面动效")} value={motion}
+                options={[
+                  ["full", t("完整动效")],
+                  ["balanced", t("平衡动效")],
+                  ["reduced", t("精简动效")],
+                ]}
+                onChange={value => onMotion(motionQuality(value))} />
             </Row>
             <Row
               label={t("界面兼容模式")}
@@ -183,7 +233,7 @@ export function Settings({
         );
       case "window":
         return (
-          <div className="settings-table">
+          <div className="settings-table settings-pairs">
             <Row label={t("关闭窗口时保留托盘")}>
               <Switch
                 aria-label={t("关闭窗口时保留托盘")}
@@ -212,7 +262,7 @@ export function Settings({
       case "library":
         return (
           <>
-            <div className="settings-table">
+            <div className="settings-table settings-pairs">
               <Row label={t("自动扫描其他磁盘")}>
                 <Switch
                   aria-label={t("自动扫描其他磁盘")}
@@ -299,7 +349,7 @@ export function Settings({
                       type="button"
                       className="icon-button danger"
                       aria-label={t("移除扫描目录 {0}", [dir])}
-                      title={t("移除扫描目录")}
+                      data-tooltip={t("移除扫描目录")}
                       onClick={() => {
                         void action(async () => {
                           await getBridge().removeFolder(dir);
@@ -348,7 +398,7 @@ export function Settings({
       case "storage":
         return (
           <>
-            <div className="settings-table">
+            <div className="settings-table settings-pairs">
               <Row label={t("封面缓存")} hint={data.posterDir} copyHint>
                 <span>
                   {t("{0} 张自定义封面", [data.posterCount || 0])}
@@ -434,7 +484,7 @@ export function Settings({
                 type="button"
                 className="icon-button settings-copy-path"
                 aria-label={t("复制配置文件路径")}
-                title={t("复制路径")}
+                data-tooltip={t("复制路径")}
                 onClick={() => {
                   void getBridge()
                     .copyText(data.stateFile)
@@ -484,8 +534,9 @@ export function Settings({
           {id === "updates" ? <>
             <h2>{t(label)}</h2>
             <SoftwareUpdate {...update} message={message} ask={ask} />
-          </> : category === id && (id === "hardware" ?
-            <HardwareSettings active={active} refreshToken={refreshToken} disabled={saving || operationBusy} /> :
+          </> : id === "hardware" ?
+            <HardwareSettings active={active && category === id} refreshToken={refreshToken} disabled={saving || operationBusy} /> :
+            category === id && (
             <>
               <h2>{t(label)}</h2>
               {error && <p className="error" role="alert">{t(error)}</p>}

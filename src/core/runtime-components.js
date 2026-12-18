@@ -6,7 +6,6 @@
 const fs = require('./preview-fs').fs;
 const path = require('path');
 const crypto = require('crypto');
-const extractZip = require('extract-zip');
 const pe = require('./pe');
 
 // 2.87.5 exists because 2.87.4 is flagged by antivirus engines - upstream
@@ -53,20 +52,81 @@ async function ensureDgVoodoo(cacheRoot, signal, options) {
   }
   // Re-extract the verified archive, never trust previously cached loose DLLs.
   signal?.throwIfAborted();
-  await extractZip(archive, { dir: base });
+  await require('./component-archive').unpack(archive, base, signal);
   require('./cache-proof').save(base, DGVOODOO.sha256);
   return base;
 }
 
+function inspectVCRuntime(bitness, exeDir, systemRoot = process.env.SystemRoot, extra = [], deps = {}) {
+  const fsApi = deps.fs || fs;
+  const getBitness = deps.getBitness || pe.getBitness;
+  const names = ['msvcp140.dll', 'vcruntime140.dll', ...(bitness === 64 ? ['vcruntime140_1.dll'] : []), ...extra];
+  const systemDir = systemRoot ? path.join(systemRoot, bitness === 32 ? 'SysWOW64' : 'System32') : null;
+  const missing = [];
+  const wrongBitness = [];
+  const unreadable = [];
+
+  const probeFile = (file) => {
+    let stat;
+    try {
+      stat = fsApi.statSync(file);
+    } catch (error) {
+      if (error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return { state: 'absent' };
+      return { state: 'unreadable' };
+    }
+    if (!stat.isFile()) return { state: 'unreadable' };
+    try {
+      // Opening a handle a second time cannot establish whether the original
+      // PE header read succeeded. Preserve I/O failures as unknown.
+      const actual = getBitness(file, { dllOnly: true, throwOnReadError: true });
+      if (actual === bitness) return { state: 'ok' };
+      return { state: 'wrongBitness' };
+    } catch {
+      return { state: 'unreadable' };
+    }
+  };
+
+  for (const name of names) {
+    if (exeDir) {
+      const localResult = probeFile(path.join(exeDir, name));
+      if (localResult.state === 'ok') continue;
+      if (localResult.state === 'wrongBitness') { wrongBitness.push(name); continue; }
+      if (localResult.state === 'unreadable') { unreadable.push(name); continue; }
+    }
+    if (!systemDir) {
+      unreadable.push(name);
+      continue;
+    }
+    const sysResult = probeFile(path.join(systemDir, name));
+    if (sysResult.state === 'ok') continue;
+    if (sysResult.state === 'absent') missing.push(name);
+    else if (sysResult.state === 'wrongBitness') wrongBitness.push(name);
+    else unreadable.push(name);
+  }
+
+  const status = (missing.length || wrongBitness.length)
+    ? 'missing'
+    : unreadable.length
+      ? 'unknown'
+      : 'available';
+  return { status, bitness, missing, wrongBitness, unreadable, checked: names };
+}
+
+function inspectSystemVCRuntime(systemRoot = process.env.SystemRoot, deps = {}) {
+  const platform = deps.platform || process.platform;
+  if (platform !== 'win32' && !systemRoot) {
+    return { x86: 'unknown', x64: 'unknown' };
+  }
+  return {
+    x86: inspectVCRuntime(32, null, systemRoot, [], deps).status,
+    x64: inspectVCRuntime(64, null, systemRoot, [], deps).status,
+  };
+}
+
 function missingVCRuntime(bitness, exeDir, systemRoot = process.env.SystemRoot, extra = []) {
   if (!systemRoot) return [];
-  const systemDir = path.join(systemRoot, bitness === 32 ? 'SysWOW64' : 'System32');
-  const names = ['msvcp140.dll', 'vcruntime140.dll', ...(bitness === 64 ? ['vcruntime140_1.dll'] : []), ...extra];
-  return names.filter(name => {
-    const local = exeDir && path.join(exeDir, name);
-    const file = local && fs.existsSync(local) ? local : path.join(systemDir, name);
-    return pe.getBitness(file) !== bitness;
-  });
+  const report = inspectVCRuntime(bitness, exeDir, systemRoot, extra);
+  return [...report.missing, ...report.wrongBitness];
 }
 
 const LUMENITE = {
@@ -228,7 +288,7 @@ async function ensureLumenite(cacheRoot, signal, {optional = false, ...options} 
 
   signal?.throwIfAborted();
   await fs.promises.rm(base, { recursive: true, force: true });
-  await extractZip(archive, { dir: base });
+  await require('./component-archive').unpack(archive, base, signal);
   const folders = fs.readdirSync(base);
   const root = folders.map((name) => path.join(base, name)).find((item) => fs.existsSync(path.join(item, 'Shaders')));
   if (!root) throw new Error('LumeniteFX archive layout is invalid');
@@ -237,4 +297,4 @@ async function ensureLumenite(cacheRoot, signal, {optional = false, ...options} 
   return root;
 }
 
-module.exports = { DGVOODOO_VERSION: DGVOODOO.version, LUMENITE, DGVOODOO, ensureLumenite, ensureDgVoodoo, missingVCRuntime, digest, download, downloadRuntimeFile, fetchBytes, fetchVerified, cached };
+module.exports = { DGVOODOO_VERSION: DGVOODOO.version, LUMENITE, DGVOODOO, ensureLumenite, ensureDgVoodoo, missingVCRuntime, inspectVCRuntime, inspectSystemVCRuntime, digest, download, downloadRuntimeFile, fetchBytes, fetchVerified, cached };

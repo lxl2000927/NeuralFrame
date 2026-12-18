@@ -11,6 +11,16 @@ const backend = require('../src/core/backend-manager');
 const journal = require('../src/core/file-journal');
 const layer = require('../src/core/vulkan-layer');
 
+test('a write access probe cannot overwrite an existing file even on a name collision', t => {
+  const {game} = fixture(t);
+  const file = path.join(game, '.dlss5_write_test_123');
+  fs.writeFileSync(file, 'unrelated');
+  t.mock.method(Date, 'now', () => 123);
+  t.mock.method(crypto, 'randomUUID', () => '123');
+  assert.equal(core.canWrite(game), false);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'unrelated');
+});
+
 test('four-part PE revisions are ordered for runtime replacement and omitted revisions compare as zero', () => {
   assert.ok(core.compareVersions('310.9.16.7','310.9.16.0') > 0);
   assert.equal(core.compareVersions('6.8.0.0','6.8.0'),0);

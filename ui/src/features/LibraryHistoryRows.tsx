@@ -6,8 +6,9 @@ import type { LibraryVersion } from "./libraryCatalog";
 // The pinned or first matching version is already rendered by the group header.
 const batchSize = 12;
 
-export function LibraryHistoryRows({ versions, initialRows = batchSize, renderRow, reveal }: {
+export function LibraryHistoryRows({ versions, initialRows = batchSize, renderRow, reveal, exiting }: {
   versions: LibraryVersion[];
+  exiting?: boolean;
   initialRows?: number;
   renderRow: (row: LibraryVersion) => ReactNode;
   reveal?: LibraryVersion;
@@ -33,13 +34,13 @@ export function LibraryHistoryRows({ versions, initialRows = batchSize, renderRo
 
   useEffect(() => {
     const button = more.current;
-    if (!button || reveal) return;
+    if (!button || reveal || exiting) return;
     const observer = new IntersectionObserver(entries => {
       if (entries.some(entry => entry.isIntersecting)) loadMore();
     }, { root: button.closest(".page-scroll"), rootMargin: "160px 0px" });
     observer.observe(button);
     return () => observer.disconnect();
-  }, [loadMore, reveal]);
+  }, [loadMore, reveal, exiting]);
 
   useLayoutEffect(() => {
     if (!focusNext.current) return;
@@ -51,7 +52,7 @@ export function LibraryHistoryRows({ versions, initialRows = batchSize, renderRo
   return <>
     {versions.slice(1, end).map(renderRow)}
     {revealOutsideBatch && renderRow(reveal)}
-    {remaining > 0 && <tr className="component-history-more">
+    {remaining > 0 && <tr className="component-history-more" inert={exiting}>
       <td colSpan={5}>
         <button type="button" ref={more} className="component-text-button" onClick={loadMore}>
           {t("显示更多版本（剩余 {0}）", [remaining])}

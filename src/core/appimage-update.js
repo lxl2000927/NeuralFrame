@@ -15,7 +15,8 @@ function selectAsset(release,arch=process.arch){
   });
   if(candidates.length!==1)throw Error('发布中没有与当前 Linux 架构唯一匹配的 AppImage');
   const asset=candidates[0],size=Number(asset.size);
-  if(!/^[\w .()+-]+\.AppImage$/i.test(asset.name)||!Number.isSafeInteger(size)||size<=0)throw Error('AppImage 文件名或大小无效');
+  if(!/^[\w .()+-]+\.AppImage$/i.test(asset.name)||!Number.isSafeInteger(size)||size<=0||size>512*1024**2)
+    throw Error('AppImage 文件名或大小无效');
   return{name:asset.name,size,url:asset.browser_download_url,metadataUrl:null,sha512:null};
 }
 function parseMetadata(text,assetName){
@@ -30,21 +31,39 @@ function parseMetadata(text,assetName){
   if(!/^[A-Za-z0-9+/]{86}==$/.test(sha512)||!Number.isSafeInteger(size)||size<=0)throw Error('AppImage 缺少有效的 SHA-512 或大小');
   return{sha512,size};
 }
+function releaseNames(version,{arch}) {
+  const suffix = arch === 'x64' ? '' : '-' + (arch === 'armv7l' ? 'arm' : arch);
+  return ['NeuralFrame-'+version+'-'+arch+'.AppImage','latest-linux'+suffix+'.yml'];
+}
 async function resolve(release,{repository,arch=process.arch,fetchImpl}={}){
   if(!/^[\w.-]+\/[\w.-]+$/.test(repository||''))throw Error('更新仓库无效');
   const asset=selectAsset(release,arch);
   const prefix=`https://github.com/${repository}/releases/download/`;
-  if(typeof asset.url!=='string'||!asset.url.startsWith(prefix))throw Error('AppImage 不在当前项目的固定发布通道');
-  const suffix = arch === 'x64' ? '' : '-' + (arch === 'armv7l' ? 'arm' : arch);
-  const name = `latest-linux${suffix}.yml`;
+  const tail=typeof asset.url==='string' && asset.url.startsWith(prefix) ? asset.url.slice(prefix.length) : '';
+  const [tag,filename,...other]=tail.split('/');
+  if(!/^v?\d+(?:\.\d+){0,2}$/.test(tag) || other.length || ![asset.name,encodeURIComponent(asset.name)].includes(filename))
+    throw Error('AppImage 不在当前项目的固定发布通道');
+  const [imageName,name]=releaseNames(tag.replace(/^v/,''),{arch});
   const metadata=release.assets.find(item=>item?.name===name) ||
     release.assets.find(item=>item?.name==='latest-linux.yml');
-  if(!metadata||typeof metadata.browser_download_url!=='string'||!metadata.browser_download_url.startsWith(prefix))throw Error(`发布缺少 ${name} 校验元数据`);
+  if(!metadata || metadata.browser_download_url!==prefix+tag+'/'+metadata.name ||
+     release.assets.filter(item=>item?.name===metadata.name).length!==1)throw Error(`发布缺少 ${name} 校验元数据`);
+  if(metadata.size>MAX_METADATA)throw Error('Linux 更新元数据过大或无效');
   const response=await fetchImpl(metadata.browser_download_url,{headers:{Accept:'application/octet-stream'},signal:AbortSignal.timeout(12000)});
   if(!response.ok)throw Error(`无法读取 Linux 更新元数据（${response.status}）`);
-  const verified=parseMetadata(await response.text(),asset.name);
+  const chunks=[];
+  let bytes=0;
+  for await(const chunk of response.body) {
+    bytes+=chunk.length;
+    if(bytes>MAX_METADATA)throw Error('Linux 更新元数据过大或无效');
+    chunks.push(chunk);
+  }
+  const verified=parseMetadata(Buffer.concat(chunks).toString('utf8'),asset.name);
   if(verified.size!==asset.size)throw Error('AppImage 大小与发布元数据不一致');
-  return{...asset,...verified,metadataUrl:metadata.browser_download_url};
+  // Older manually selected releases may use short tags. Only prefetch
+  // packages published under their exact release tag and builder filename.
+  const prefetchable=tag===release.tag_name && asset.name===imageName;
+  return{...asset,...verified,metadataUrl:metadata.browser_download_url,prefetchable};
 }
 async function hashFile(file){
   const hash=crypto.createHash('sha512');let size=0;
@@ -58,7 +77,8 @@ function stagedPath(asset, currentImage) {
 async function isStaged(asset, currentImage) {
   const file = stagedPath(asset, currentImage);
   try {
-    const info = await fs.promises.stat(file);
+    if (!(await fs.promises.lstat(path.dirname(file))).isDirectory()) return false;
+    const info = await fs.promises.lstat(file);
     if (!info.isFile() || info.size !== asset.size) return false;
     return (await hashFile(file)).sha512 === asset.sha512;
   } catch (error) {
@@ -68,7 +88,7 @@ async function isStaged(asset, currentImage) {
 }
 async function download(asset,currentImage,{fetchImpl,onProgress=()=>{},signal,idleTimeoutMs=60_000}={}){
   const current=path.resolve(currentImage),directory=path.join(path.dirname(current),'.neuralframe-update');
-  await fs.promises.mkdir(directory,{recursive:true});
+  await require('./update-storage').checkSpace([[directory,asset.size]]);
   const staged=stagedPath(asset,current),partial=staged+'.part';
   await fs.promises.rm(partial,{force:true});
   const timeout = new AbortController();
@@ -91,7 +111,7 @@ async function download(asset,currentImage,{fetchImpl,onProgress=()=>{},signal,i
     const length=Number(response.headers.get('content-length'));
     if(Number.isFinite(length)&&length>0&&length!==asset.size)throw Error('下载服务器返回了不同的 AppImage 大小');
     if(!reader)throw Error('更新通道不支持流式下载');
-    output=await fs.promises.open(partial,'wx',0o755);
+    output=await fs.promises.open(partial,'wx',0o600);
     while(true){
       const{done,value}=await reader.read();
       active.throwIfAborted();
@@ -106,7 +126,7 @@ async function download(asset,currentImage,{fetchImpl,onProgress=()=>{},signal,i
     if(received!==asset.size||hash.digest('base64')!==asset.sha512)throw Error('AppImage 大小或 SHA-512 校验失败');
     clearTimeout(timer);
     await output.close(); output=undefined;
-    await fs.promises.chmod(partial,0o755);
+    // replaceImage grants execute permission only on explicit installation.
     active.throwIfAborted();
     await fs.promises.rename(partial,staged);
     onProgress({phase:'verified',received,total:asset.size});return{staged};
@@ -230,9 +250,11 @@ async function rollback(currentImage) {
   return {rejected};
 }
 module.exports = {
-  selectAsset, parseMetadata, resolve, hashFile, stagedPath, isStaged,
+  releaseNames, selectAsset, parseMetadata, resolve, hashFile, stagedPath, isStaged,
   download: (asset, current, options) => withImageLock(current, () => download(asset, current, options)),
   apply: (asset, current, staged) => withImageLock(current, () => apply(asset, current, staged)),
   rollback: current => withImageLock(current, () => rollback(current)),
   recoverInterrupted: current => withImageLock(current, () => recoverInterrupted(current)),
+  sweep: (current,keep) => withImageLock(current, () => require('./update-storage').sweep(
+    path.join(path.dirname(path.resolve(current)),'.neuralframe-update'),{keep,linux:true})).catch(()=>{}),
 };

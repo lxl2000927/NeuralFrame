@@ -1,27 +1,37 @@
 import { TriangleAlert } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
-import { getBridge } from "../bridge";
+import { Fragment, type ReactNode } from "react";
 import { navigateRadioGroup, Select } from "../components";
 import { SlidingPill } from "../SlidingPill";
-import { defaultStack, errorText, formatRuntimeStack, mfgGpuReason, modelArchitectureLimit, neuralChoice, neuralGpuReason, neuralModeForModel, otherRunningExecutable, recommendedNeuralModelId, resolveDraftResourceTier, sameExecutable } from "../domain";
+import { defaultStack, formatRuntimeStack, mfgGpuReason, modelArchitectureLimit, neuralChoice, neuralGpuReason, neuralModeForModel, recommendedNeuralModelId, resolveDraftResourceTier, sameExecutable } from "../domain";
 import { dateTime, t } from "../i18n";
-import type { Draft, MfgAdvanced, Model, ResourcePreset, Runtime, Status } from "../types";
+import { sampleTime } from "./RuntimeComparison";
+import { ComponentLink } from "./ComponentLink";
+import { componentForFile, deployedProvider } from "./componentReferences";
+import type { Details, Draft, MfgAdvanced, Model, ResourcePreset, Status } from "../types";
 import { StandaloneStatus } from "./StandaloneStatus";
-import { frameModeLabel, PendingSetting } from "./PendingSetting";
+import { frameModeLabel } from "./PendingSetting";
+import { PendingFieldFeedback } from "./PendingFieldFeedback";
+import {
+  buildClassicFieldResetPatch,
+  describeHdrPolicyChange,
+  describeNeuralModeChange,
+  describeResourcePresetChange,
+  describeRuntimeStackChange,
+  shouldShowMfgTargetProgram,
+  shouldShowNeuralInstallStatus,
+  shouldShowNeuralTargetArchitecture,
+} from "./graphicsPanelHelpers";
 import { describeRouteSharedRuntimes } from "./setupSummary";
+import { useVerificationClock } from "./useVerificationClock";
+import { runtimeReadings } from "./runtimeReadings";
+import { useRuntimeProbe, type ReadingProps } from "./useRuntimeProbe";
+import { Facts, targetArchitecture, workingResolution, type Fact } from "./TechnicalFacts";
 import "./GraphicsPanels.css";
 
 const originalInputs: string[][] = [
   ["false", "原生输入模式 · QualityGuardMode 0（推荐默认）"],
   ["true", "HDR UI 保护模式 · QualityGuardMode 2（特定 HDR 游戏）"],
 ];
-
-type Fact = [label: string, value: ReactNode, copyable?: boolean];
-function Facts({ rows }: { rows: Fact[] }) {
-  return <dl className="module-facts">{rows.filter(([, value]) => value !== undefined).map(([label, value, copyable]) =>
-    <div key={label}><dt>{t(label)}</dt><dd data-copyable={copyable}>{value}</dd></div>
-  )}</dl>;
-}
 
 function isLegacyModel(role?: string) {
   return role === "legacy" || role === "legacy_blackwell" || role === "stock_blackwell";
@@ -31,61 +41,47 @@ function nativeFileVersion(file?: { rel: string; version: string | null }) {
   return file ? <span title={file.rel} data-copyable={!!file.version}>{file.version || t("版本未知")}</span> : t("未检测到");
 }
 
-function MultiplierReading({ dir, exePath, active }: { dir: string; exePath?: string; active:boolean }) {
-  const [reading, setReading] = useState<Runtime>();
-  const [error, setError] = useState("");
-  const [retry, setRetry] = useState(0);
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!reading) return;
-    const update = () => setNow(Date.now());
-    update();
-    const timers = [reading.mfg.at || reading.checkedAt, reading.mfg.fpsAt].flatMap(at => {
-      const expires = (at || 0) + 30001 - Date.now();
-      return expires > 0 ? [setTimeout(update, expires)] : [];
-    });
-    // A suspended/background window may not run the expiry timer on time.
-    window.addEventListener("focus", update);
-    document.addEventListener("visibilitychange", update);
-    return () => {
-      timers.forEach(clearTimeout);
-      window.removeEventListener("focus", update);
-      document.removeEventListener("visibilitychange", update);
-    };
-  }, [reading]);
-  useEffect(() => {
-    if (!active) return;
-    let alive = true, pending = false;
-    const inspect = async () => {
-      if (pending || document.hidden) return;
-      pending = true;
-      try {
-        const result = await getBridge().componentRuntime(dir);
-        if (!result.ok) throw Error(result.message || t("检测失败"));
-        if (alive) { setReading(result); setNow(Date.now()); setError(""); }
-      } catch (e) { if (alive) { setReading(undefined); setError(errorText(e)); } }
-      finally { pending = false; }
-    };
-    void inspect();
-    // Runtime telemetry becomes stale visibly after 30 seconds. Refresh on
-    // demand/window return instead of spawning PowerShell every 10 seconds.
-    document.addEventListener("visibilitychange",inspect);
-    return () => { alive = false; document.removeEventListener("visibilitychange",inspect); };
-  }, [dir,active,retry]);
-  const other = otherRunningExecutable(reading,exePath);
-  const sample = other ? undefined : reading?.mfg;
-  const stale = !!reading && now - (sample?.at || reading.checkedAt) > 30000;
-  const fpsStale = !!sample?.fpsAt && now - sample.fpsAt > 30000;
-  const fpsRatio = !stale && !fpsStale && sample?.state === "active" && sample.sourceFps && sample.sourceFps > 0 &&
-    sample.reportedOutputFps && sample.reportedOutputFps > 0 ? sample.reportedOutputFps / sample.sourceFps : null;
-  return <div className="multiplier-reading">
-    <span aria-live="polite" data-copyable={!!error || (!stale && !!other)}>{error || (stale ? t("运行记录已过期") : other ? t("正在运行的是其他程序：{0}",[other]) : sample ? t(sample.label) : t("等待本次运行采样"))}</span>
-    {fpsRatio != null && <small>{t("插件输出 / 基础帧率 ≈ {0}×", [fpsRatio.toFixed(2)])}</small>}
-    {reading && <small>{dateTime(reading.checkedAt)}
-      {!stale && sample?.state === "active" && sample.appliedMultiplier ? " · " + t("已应用请求 {0}×", [sample.appliedMultiplier]) : ""}
-    </small>}
-    <button type="button" className="component-text-button" onClick={() => setRetry(value => value + 1)}>{t("刷新检测")}</button>
-  </div>;
+function targetProgram(exePath?: string, pid?: number): Fact {
+  const file = exePath?.split(/[\\/]/).pop();
+  return ["目标程序", file ? <span title={exePath}>{file}{pid ? " · PID " + pid : ""}</span> : t("未识别"), !!file];
+}
+
+function MultiplierReading({ dir, exePath, active, onRuntime, showMeasurements, runtime:reading, runtimeContext, returnRevision }: ReadingProps & {
+  dir: string;
+  exePath?: string;
+  active: boolean;
+  showMeasurements: boolean;
+}) {
+  const now = useVerificationClock(active, [reading?.checkedAt, reading?.mfg.at, reading?.mfg.fpsAt]);
+  const { error, busy, refresh } = useRuntimeProbe({ dir, active, target:exePath,
+    revision:returnRevision, afterApply:runtimeContext.appliedAt, onRuntime });
+  const { matched, other, fresh, running, mfg, fps, fpsPending, fpsExpired, applied } = runtimeReadings(reading, exePath, now, runtimeContext);
+  const stale = !!reading && (!fresh || mfg.expired);
+  // Keep the controls stationary as a sample arrives or expires. Empty values
+  // are distinct from a reported 0 FPS or a confirmed 1× reading.
+  const waiting = showMeasurements ? "—" : undefined;
+  const label = error || (stale ? t("运行记录已过期") : other ? t("正在运行的是其他程序：{0}",[other])
+    : running && !matched ? t("目标进程未匹配")
+    : mfg.pending ? t(mfg.pending)
+    : fpsPending ? t(fpsPending)
+    : reading?.mfg.state === "active" && !mfg.output ? t("采样时间未确认")
+    : t(reading?.mfg.label || "等待本次运行采样"));
+  return (
+    <div className="multiplier-reading">
+      <Facts rows={[
+        targetProgram(exePath, matched ? reading?.process?.pid : undefined),
+        ["补帧采样", <span className="sample-actions">
+          <span aria-live="polite" data-copyable={!!error || !!other}>{label}</span>
+          {reading && <small title={dateTime(reading.checkedAt)}>{sampleTime(reading.checkedAt)}</small>}
+          <button type="button" disabled={busy} onClick={refresh}>{t("刷新检测")}</button>
+        </span>,
+          false, error || (matched && !stale && reading?.mfg.state === "error") ? "danger" : mfg.output ? "ok" : "muted"],
+        ["插件接受", applied ? frameModeLabel(applied) : waiting, false, applied ? undefined : "muted"],
+        ["基础 / 插件输出 FPS", fps ? fps.source.toFixed(1) + " → " + fps.output.toFixed(1) : fpsExpired ? t("帧率采样已过期") : waiting, !!fps, fps ? undefined : "muted"],
+        ["采样输出比", fps?.ratio ? "≈ " + fps.ratio.toFixed(2) + "×" : waiting, !!fps?.ratio, fps?.ratio ? "ok" : "muted"],
+      ]}/>
+    </div>
+  );
 }
 
 type ModeOption = [string, string, string];
@@ -105,24 +101,24 @@ export function Modes({ label, value, options, onChange, disabledValues = [] }: 
   </div>;
 }
 
-export function GraphicsPanels({ status, exePath, base, draft, onChange, onApply, gameDir, active = true, onRuntime, neuralAdvanced, advancedDraft, engineControl, selectedEngineName, alternative, onResetTuning, resetPending, mfgSupported = true, mfgIssue, neuralApplyIssue, mfgApplyIssue, noNativeDlss = false, nrRoute, setupPending = false, hostStack = false, modelOverrideNote }: {
-  status: Status; exePath?: string; base?: Draft | null; draft: Draft;
+export function GraphicsPanels({ status, details, exePath, base, draft, onChange, onApply, gameDir, active = true, onRuntime, runtime, runtimeContext, returnRevision, neuralAdvanced, advancedDraft, engineControl, selectedEngineName, alternative, onResetTuning, resetPending, mfgSupported = true, mfgIssue, neuralApplyIssue, mfgApplyIssue, nativeDlss, nrRoute, hostStack = false, modelOverrideNote }: ReadingProps & {
+  status: Status; details?: Details; exePath?: string; base?: Draft | null; draft: Draft;
   onChange: (patch: Partial<Draft>) => void;
   onApply: (scope: "neural" | "mfg") => void;
   neuralApplyIssue?: string | null;
   mfgApplyIssue?: string | null;
   gameDir: string;
   active?: boolean;
-  onRuntime?: (value: Runtime | null) => void;
   neuralAdvanced?:ReactNode; engineControl?:ReactNode; onResetTuning?:()=>void; resetPending?:boolean;
   advancedDraft?: MfgAdvanced;
-  selectedEngineName?:string; mfgSupported?:boolean; mfgIssue?:string|null; noNativeDlss?:boolean; nrRoute?:string; setupPending?:boolean; hostStack?:boolean;
-  alternative?:{ fields:ReactNode; neuralControl?:ReactNode; supportedModes:string; blocked:boolean; blockedReason?:string };
+  selectedEngineName?:string; mfgSupported?:boolean; mfgIssue?:string|null; nativeDlss?:boolean; nrRoute?:string; hostStack?:boolean;
+  alternative?:{ controls:ReactNode; details:ReactNode; neuralControl?:ReactNode; supportedModes:string; blocked:boolean; blockedReason?:string };
   modelOverrideNote?: { current: string; pinned: boolean; pending?: string; willReplace?: boolean; onOpenComponents: () => void; onClearPending: () => void };
 }) {
   const nr = status.neural, mfg = status.mfg;
   const targetInspected = !exePath || !status.exePath || sameExecutable(status.exePath,exePath);
   const protectedGame = status.launcherProtected;
+  const noNativeDlss = nativeDlss === false && !protectedGame;
   const nativeStack = status.nativeRuntimeStack;
   const nativeStackHint = t(nativeStack?.indexMissing
     ? "该渠道无官服资源清单，保留原文件；实际加载版本见运行诊断"
@@ -142,9 +138,7 @@ export function GraphicsPanels({ status, exePath, base, draft, onChange, onApply
     if (value !== undefined) target[setting] = value;
   }
   const singlePassResource = Boolean(protectedGame || onResetTuning);
-  const resourceTierSummary = effectiveTier === "full"
-    ? (protectedGame ? t("100% 工作分辨率") : t("100% 工作分辨率 · 8 工作集"))
-    : (protectedGame ? t("75% 工作分辨率") : t("75% 工作分辨率 · 4 工作集"));
+  const resourceTierSummary = workingResolution(effectiveTier, !protectedGame);
   const resourceModePrefix = draft.resourcePreset === "auto"
     ? t("自动（按本机显存）")
     : draft.resourcePreset === "full" ? t("原生满血") : t("省显存模式");
@@ -197,7 +191,8 @@ export function GraphicsPanels({ status, exePath, base, draft, onChange, onApply
     : support?.nativeX2 ? "2× 原生" : support?.modeBadges?.x2?.status === "incompatible" ? "不兼容" : "尚未确认";
   const detectedModes = support?.nativeX3X4 ? "2× / 3× / 4× 原生能力 · 需游戏与运行库支持"
     : communityModes ? supportedModes : support?.unlockRequiredForX3X4 ? "2× 原生 · 3× / 4× 社区支持，需游戏验证" : supportedModes;
-  const savedMode = mfg?.currentConfig?.mode;
+  const installed = mfg?.currentConfig;
+  const savedMode = installed?.mode;
   const savedModelId = targetInspected ? (nr?.mode === "off" && nr.rememberedModelId) || model?.id : undefined;
   const savedModeLabel = savedMode === "dynamic" ? t("动态 · 由运行库调节倍率") : savedMode === "follow" ? t("跟随游戏") : savedMode === "off" ? t("关闭") : savedMode?.startsWith("x") ? savedMode.slice(1) + "×" : t("未记录");
   const hostControlsFrames = status.graphicsRoute?.route === "optifg" || status.graphicsRoute?.route === "xemfg-optiscaler";
@@ -205,24 +200,60 @@ export function GraphicsPanels({ status, exePath, base, draft, onChange, onApply
     ? ["已保存倍率上限", status.graphicsRoute.driverDefault ? t("跟随驱动默认") : status.graphicsRoute.multiplier ? status.graphicsRoute.multiplier + "×" : t("未记录")]
     : ["已保存倍率", savedModeLabel];
   const dlssg = mfg?.dlssg;
-  const targetVersion = protectedGame || alternative || hostStack ? undefined : selectedStack?.dlssgVersion;
+  const targetVersion = protectedGame || alternative || hostStack || !mfgSupported || noNvidia ? undefined : selectedStack?.dlssgVersion;
   const knownGame = mfg?.knownGame;
-  const gameCompatibility = [status.graphicsApi, status.bitness && status.bitness + "-bit", knownGame?.title,
+  const gameCompatibility = [knownGame?.title,
     t(knownGame?.notes || "未收录游戏专用兼容说明，请以运行检测和实际画面为准。")].filter(Boolean).join(" · ");
-  const latest = models.find(m => m.role === "latest_compatible");
+  const latest = nr?.availableModels?.find(m => m.role === "latest_compatible");
   const sm = gpu?.architecture?.sm;
   const comparedModel = model || modelsById.get(draft.neuralModelId);
   const kernels = sm && comparedModel?.smCounts?.[sm];
   const octoberModel = modelsById.get("310.9.16");
+  const dependencies = nr?.dependencies;
+  const inspectedDetails = !details?.exePath || !exePath || sameExecutable(details.exePath, exePath) ? details : undefined;
+  // Do not borrow a publisher from a different build with the same file version.
+  const modelRecord = model ? model.sha256 && nr?.availableModels?.find(item =>
+    item.sha256?.toLowerCase() === model.sha256?.toLowerCase()) : comparedModel;
+  const modelSource = modelRecord && (modelRecord.upstreamRepo || t(modelRecord.sourceType));
+  const renderInputs = nrRoute === "feeder" ? "Feeder" : hostStack ? "OptiScaler"
+    : nrRoute === "renodx" ? "RenoDX" : nativeDlss ? t("原生 DLSS SR")
+    : nativeDlss === false ? t("未检测到原生超分") : t("尚未确认");
+  const srVersion = dependencies?.hasDlssSrDll && dependencies.dlssSrVersion;
+  const plugins = dependencies?.consumerAddons?.map((name, index) => {
+    const file = inspectedDetails?.files?.find(item => item.name.toLowerCase() === name.toLowerCase() && !item.featureMismatch);
+    const component = componentForFile({name});
+    const version = file?.version || (component === "feeder" && dependencies.feederFileVersion) || undefined;
+    const text = [name, version].filter(Boolean).join(" · ");
+    return <Fragment key={name}>{index > 0 && " / "}{component
+      ? <ComponentLink component={component} name={name} version={version}>{text}</ComponentLink> : text}</Fragment>;
+  });
+  const hosts = [
+    (dependencies?.optiInstalled || inspectedDetails?.optiscaler?.installed) &&
+      ["OptiScaler", inspectedDetails?.optiscaler?.version].filter(Boolean).join(" "),
+    (dependencies?.reshadeInstalled || inspectedDetails?.reshade?.installed) &&
+      ["ReShade", inspectedDetails?.reshade?.version].filter(Boolean).join(" "),
+  ].filter(Boolean).join(" / ");
+  const showNeuralTargetArch = shouldShowNeuralTargetArchitecture({ exePath, status, details });
+  const showNeuralInstallStatus = shouldShowNeuralInstallStatus({ nrInstalled: nr?.installed, overallBadge: nr?.overallBadge });
   const neuralFacts: Fact[] = [
-    ["渲染资源开销", singlePassResource ? resourceSummary : undefined],
-    ["当前模型", model ? (model.name || model.id) + (model.version ? " (" + model.version + ")" : "") : t(nr?.installed ? "未识别" : "未安装"), !!model],
-    ["最新模型", latest ? [latest.name || latest.id, latest.version].filter(Boolean).join(" · ") : t("未识别"), !!latest],
+    ["图像输入", srVersion && nativeDlss && nrRoute !== "feeder" && !hostStack
+      ? <ComponentLink component="dlss-sr" name="nvngx_dlss.dll" version={srVersion}>{t("原生 DLSS SR")} · {srVersion}</ComponentLink>
+      : renderInputs],
+    ...(showNeuralTargetArch ? [["目标架构", targetArchitecture(status, details)] as Fact] : []),
+    ["渲染插件", plugins?.length ? plugins : t(dependencies?.hasConsumer == null ? "尚未确认" : dependencies.hasConsumer ? "已安装" : "未检测到"), !!plugins?.length],
+    ["插件宿主", hosts || (!protectedGame && dependencies?.reshadeInstalled != null && dependencies?.optiInstalled != null ? t("未检测到") : t("尚未确认")), !!hosts],
+    ["渲染资源开销", singlePassResource ? resourceSummary : undefined, false, base && base.resourcePreset !== draft.resourcePreset ? "warn" : undefined],
+    ["当前模型", model
+      ? <ComponentLink component="dlss-nr" name="nvngx_dlssnr.dll" version={model.version} sha256={model.sha256} source={modelSource || undefined}>
+        {(model.name || model.id) + (model.version ? " (" + model.version + ")" : "")}
+      </ComponentLink> : t(nr?.installed == null ? "尚未检测" : nr.installed ? "未识别" : "未安装"), !!model, model ? "accent" : undefined],
+    [model ? "模型指纹匹配来源" : "所选模型来源", modelSource || (model ? t("来源未记录") : undefined), !!modelSource],
+    ["目录推荐模型", latest ? [latest.name || latest.id, latest.version].filter(Boolean).join(" · ") : t("无目录记录"), !!latest],
     ["2026-10 模型追踪", octoberModel
       ? [octoberModel.name, t(octoberModel.availableOnDisk ? "已入库" : "按需下载")].join(" · ") : t("无目录记录"), !!octoberModel],
-    ["本地推荐模型", recommended?.name || recommended?.id || t("未找到本地兼容模型"), !!recommended],
+    ["本地推荐模型", recommended ? [recommended.name || recommended.id, recommended.availableOnDisk && t("已入库")].filter(Boolean).join(" · ") : t("未找到本地兼容模型"), !!recommended],
     ["GPU 兼容性", [gpu?.name || t("未识别"), sm && (gpu?.architecture?.family ? `${gpu.architecture.family} · sm_${sm}` : `sm_${sm}`), t(gpuCheck?.reason || gpuCheck?.badge || recommended?.compatBadge || "尚未检测")].filter(Boolean).join(" · ")],
-    ["安装状态", t(nr?.installed == null ? "尚未检测" : nr.installed ? "已安装" : "未安装")],
+    ...(showNeuralInstallStatus ? [["安装状态", t(nr?.installed == null ? "尚未检测" : nr.installed ? "已安装" : "未安装"), false, nr?.installed ? "ok" : undefined] as Fact] : []),
   ];
   if (sm && kernels) neuralFacts.push([model ? "当前模型 CUDA 模块" : "所选模型 CUDA 模块",
     t("sm_{0} · {1} 个模块",[sm,kernels])]);
@@ -254,25 +285,39 @@ export function GraphicsPanels({ status, exePath, base, draft, onChange, onApply
   const frameStack = hostStack ? stacks.find(stack => stack.id === defaultStackId) : selectedStack;
   if (frameStack?.dlssgVersion && draft.mfgMode !== "off")
     stackFiles.push(["nvngx_dlssg.dll", diskVersion(dlssg?.version, dlssg?.exists), frameStack.dlssgVersion]);
-  const installed = mfg?.currentConfig;
-  const provider = status.graphicsRoute ? (status.graphicsRoute.route === "optifg" ? "OptiScaler · OptiFG" : status.graphicsRoute.route.startsWith("xemfg") ? "MFG Unlocker · XeMFG" : status.graphicsRoute.route.startsWith("anr") ? "ANR FG" : "Dlssg_for_sm86")
-    : protectedGame && mfg?.version ? "MFG Universal" : installed?.backend === "renodx-mfgunlock" ? "MFGAdaUnlock-RenoDX"
-    : installed?.backend === "mfg-unlocker-asi" ? "MFG-Unlocker ASI" : undefined;
-  const providerVersion = status.graphicsRoute ? status.graphicsRoute.providerVersion : mfg?.version || installed?.version;
+  const provider = deployedProvider(status);
+  const interposer = mfg?.streamline?.interposerVersion;
   const dlssgVersion = dlssg?.exists ? dlssg.version : dlssg?.exists === false ? targetVersion : undefined;
+  const fgLabel = (dlssg?.version || "—") + " (" + t(dlssg?.valid == null ? "尚未确认" : dlssg.valid ? "原生 NVIDIA NGX DLSS-G" : "非原生 DLL") + ")";
   const mfgFacts: Fact[] = [
     ["当前所选引擎", selectedEngineName || (protectedGame ? t("鸣潮独立加载器") : t("NVIDIA DLSS 帧生成"))],
-    [status.graphicsRoute?.route === "optifg" ? "已识别宿主" : "已部署的补帧插件", provider ? provider + " · " + (providerVersion || t("版本未知")) : t("未检测到"), !!(provider && providerVersion)],
+    [status.graphicsRoute?.route === "optifg" ? "已识别宿主" : "已部署的补帧插件", provider
+      ? <ComponentLink {...provider}>{provider.name} · {provider.version || t("版本未知")}</ComponentLink>
+      : t(status.graphicsRoute?.filesPresent === false ? "部署文件不完整" : "未检测到"), !!provider?.version,
+      status.graphicsRoute?.filesPresent === false ? "warn" : undefined],
     ["当前显卡", gpu?.name || t("未识别")],
-    ["DLSS-G 版本", protectedGame ? (nativeStack?.indexAvailable ? nativeFileVersion(nativeStack.fg) : nativeStackHint) : dlssg?.exists ? (dlssg.version || "—") + " (" + t(dlssg.valid ? "原生 NVIDIA NGX DLSS-G" : "非原生 DLL") + ")" :
-      dlssgVersion ? t("未部署 (应用时自动部署 {0})", [dlssgVersion]) : t("未检测到"), !protectedGame && !!dlssgVersion],
-    ["支持模式", alternative?.supportedModes || t(noNvidia ? mfgGpuReason : mfgSupported ? detectedModes : mfgIssue || "多帧生成需要 64 位 DirectX 12 或 Vulkan 游戏。")],
-    [protectedGame ? "已保存补帧控制" : "实际生效倍率", protectedGame ? savedModeLabel : gameDir && <MultiplierReading key={gameDir} dir={gameDir} exePath={exePath} active={active} />],
-    ["当前游戏兼容性", protectedGame ? t("鸣潮启动器兼容路线 · version.dll") : knownGame ? knownGame.title + " (" + t(knownGame.notes) + ")" : gameCompatibility],
+    ["Streamline", protectedGame ? (nativeStack?.indexAvailable ? nativeFileVersion(nativeStack.streamline) : undefined)
+      : interposer ? <ComponentLink component="streamline" name="sl.interposer.dll" version={interposer}>{interposer}</ComponentLink> : t("未检测到"), true],
+    ["DLSS-G 版本", protectedGame ? (nativeStack?.indexAvailable ? nativeFileVersion(nativeStack.fg) : nativeStackHint)
+      : dlssg?.exists ? dlssg.valid ? <ComponentLink component="dlss-fg" name="nvngx_dlssg.dll" version={dlssg.version}>{fgLabel}</ComponentLink> : fgLabel :
+      dlssgVersion ? t("未部署 · 所选组合 {0}", [dlssgVersion]) : t(dlssg?.exists === false ? "未部署" : "未检测到"), !protectedGame && !!dlssgVersion],
+    ["支持模式", alternative?.supportedModes || t(noNvidia || !mfgSupported ? "暂无可用倍率" : detectedModes)],
     savedModeFact,
-    ["日志记录的生效倍率", mfg?.runtimeVerification?.effectiveMultiplier ? mfg.runtimeVerification.effectiveMultiplier + "×" : t("未记录")],
-    ["目标程序", exePath || t("未识别"), !!exePath],
   ];
+  if (shouldShowMfgTargetProgram({ protectedGame, gameDir, exePath, status, details })) {
+    mfgFacts.push(targetProgram(exePath));
+  }
+  const compatibility = targetInspected && (
+    <section className="module-compat">
+      <h3>{t("当前游戏兼容说明")}</h3>
+      <Facts rows={[
+        ["当前游戏兼容性", protectedGame ? t("鸣潮启动器兼容路线 · version.dll") : gameCompatibility],
+        ["日志记录的生效倍率", mfg?.runtimeVerification?.effectiveMultiplier ? mfg.runtimeVerification.effectiveMultiplier + "×" : t("未记录")],
+        ["目标路径", exePath, true],
+      ]} />
+      {!alternative && <p>{t("RTX 50 使用原生多帧生成控制，无需解锁；RTX 20 / 30 / 40 使用对应社区方案，支持范围以组件、游戏与运行库要求为准。")}</p>}
+    </section>
+  );
   const nrModes: ModeOption[] = [
     ["off", t("关闭"), "关闭神经渲染"],
     ["on", t("启用"), "使用下方所选模型"],
@@ -295,26 +340,83 @@ export function GraphicsPanels({ status, exePath, base, draft, onChange, onApply
   const showMfgControls = !noNativeDlss || (mfgSupported && !noNvidia) || (targetInspected && (installed?.installed || (installed?.mode && installed.mode !== "off") || draft.mfgMode !== "off"));
   const showNrControls = !noNativeDlss || !noNvidia || (targetInspected && (nr?.installed || (nr?.mode && nr.mode !== "off") || draft.neuralMode !== "off"));
   const showSharedStack = !alternative && (showNrControls || showMfgControls);
+  const resetOpts = {
+    neuralModeForModel,
+    disabledModels,
+    neuralUnavailable,
+    mfgAvailable: mfgSupported && !noNvidia,
+  };
+  const resetPatchFor = (field: Parameters<typeof buildClassicFieldResetPatch>[0]) =>
+    base ? buildClassicFieldResetPatch(field, base, draft, resetOpts) : null;
+  const resetField = (field: Parameters<typeof buildClassicFieldResetPatch>[0]) => {
+    const patch = resetPatchFor(field);
+    if (patch) onChange(patch);
+  };
+  const neuralModeDiff = describeNeuralModeChange({
+    base,
+    draft,
+    targetInspected,
+    savedRawMode: nr?.mode,
+  });
+  const modelChanged = Boolean(base && draft.neuralModelId !== base.neuralModelId);
+  const resourcePresetDiff = describeResourcePresetChange({
+    base,
+    draft,
+    targetInspected,
+    savedResourcePreset: status.resourcePreset,
+  });
+  const mfgModeChanged = Boolean(base && draft.mfgMode !== base.mfgMode);
+  const hdrPolicyDiff = !protectedGame && !hostStack ? describeHdrPolicyChange({
+    base,
+    draft,
+    targetInspected,
+    mfgInstalled: installed?.installed,
+  }) : null;
+  const runtimeStackDiff = !protectedGame && !hostStack ? describeRuntimeStackChange({
+    base,
+    draft,
+    targetInspected,
+    configuredStackId: status.configuredRuntimeStack || nr?.configuredRuntimeStack,
+  }) : null;
   return <div className="graphics-modules">
     <section className="graphics-module" data-module="neural" aria-label={t("神经渲染配置")}>
-      <header className="module-heading"><div><span className="module-eyebrow">{t("模块 A · DLSS 5 神经渲染")}</span>
-        <h2>{t("神经渲染")}</h2></div>
+      <div className="module-parameters">
+      <header className="module-heading">
+        <h2><span className="module-eyebrow" aria-hidden="true">A · DLSS 5</span>{t("神经渲染")}</h2>
         <span className={`module-badge ${nr?.overallStatus === "verified" ? "ok" : nr?.overallStatus === "incompatible" ? "warn" : ""}`}>{nr?.overallStatus === "incompatible" && <TriangleAlert size={13} aria-hidden="true"/>}{t(nr?.overallBadge || "尚未测试")}</span>
       </header>
       {noNativeDlss && !alternative
         ? <p className="manager-description">{t(noNvidia ? neuralGpuReason : nrRoute === "feeder" ? "此游戏没有原生 DLSS 超分，神经渲染通过 Feeder 获取画面输入。" : nrRoute === "optiscaler" ? "此游戏通过 OptiScaler 提供超分输入。" : "此游戏未检测到原生 DLSS 超分。")}</p>
-        : <p className="manager-description">{t(protectedGame ? "管理神经渲染开关、模型选择与 CUDA 架构兼容性。" : "管理神经渲染开关、模型选择、CUDA 架构校验与推理资源开销。")}</p>}
+        : null}
       {targetInspected ? <Facts rows={neuralFacts}/> : <p className="module-note">{t("安装到所选程序后可读取其组件与运行状态。")}</p>}
-      {alternative ? <div className="module-fields">{alternative.neuralControl || <p className="module-note">{t("此安装方式仅管理帧生成。")}</p>}</div> : !showNrControls ? null : <>
+      </div>
+      <div className="module-options">
+      {alternative ? (
+        <div className="module-fields">{alternative.neuralControl || <p className="module-note">{t("此安装方式仅管理帧生成。")}</p>}</div>
+      ) : showNrControls && <>
       <div className="module-fields">
-        <div className="module-field"><span className="mode-caption">{t("启用神经渲染")}<small>{t("选中项仅代表待应用配置")}</small></span>
+        <div className="module-field" data-changed={neuralModeDiff ? "true" : undefined}><span className="mode-caption">{t("启用神经渲染")}<small>{t("选中项仅代表待应用配置")}</small></span>
           <Modes label="神经渲染" value={draft.neuralMode === "off" ? "off" : "on"} onChange={v => onChange(neuralChoice(draft, v))} options={noNvidia && !protectedGame ? nrModes.slice(0,1) : nrModes}
             disabledValues={neuralUnavailable ? ["on"] : []} />
+          {neuralModeDiff && (
+            <PendingFieldFeedback
+              before={neuralModeDiff.before ? t(neuralModeDiff.before) : undefined}
+              after={t(neuralModeDiff.after)}
+              fieldLabel={t("启用神经渲染")}
+              onReset={resetPatchFor("neuralMode") ? () => resetField("neuralMode") : undefined}
+            />
+          )}
         </div>
-        <div className="module-field" data-model-picker tabIndex={-1}><span>{t(modelLabel)}</span>
+        <div className="module-field" data-model-picker data-changed={modelChanged ? "true" : undefined} tabIndex={-1}><span>{t(modelLabel)}</span>
           <Select label={modelLabel} value={draft.neuralModelId} disabled={!!neuralUnavailable} disabledValues={disabledModels} onChange={v => onChange({ neuralModelId: v, ...(draft.neuralMode !== "off" && {neuralMode:neuralModeForModel(v)}) })} options={labeledModels} />
-          {base && draft.neuralModelId !== base.neuralModelId &&
-            <PendingSetting before={modelOverrideNote?.pinned ? modelOverrideNote.current : savedModelId} after={draft.neuralModelId} />}
+          {modelChanged && (
+            <PendingFieldFeedback
+              before={modelOverrideNote?.pinned ? modelOverrideNote.current : savedModelId}
+              after={draft.neuralModelId}
+              fieldLabel={t(modelLabel)}
+              onReset={resetPatchFor("neuralModelId") ? () => resetField("neuralModelId") : undefined}
+            />
+          )}
           {modelOverrideNote && (
             <div className="component-sync-note" role="status">
               <span>{t("当前指定的组件模型 · {0}", [modelOverrideNote.current])}</span>
@@ -336,65 +438,95 @@ export function GraphicsPanels({ status, exePath, base, draft, onChange, onApply
         {!protectedGame && onResetTuning && <section className="module-compat module-advanced" aria-label={t("神经渲染高级微调")}>
           <h3>{t("神经渲染高级微调")}</h3>
           <div className="module-fields">
-            <div className="module-field"><span>{t("渲染资源开销")}</span>
+            <div className="module-field" data-changed={resourcePresetDiff ? "true" : undefined}><span>{t("渲染资源开销")}</span>
               <Select label={t("渲染资源开销")} value={draft.resourcePreset} disabled={!!neuralUnavailable}
                 onChange={v => onChange({ resourcePreset: v as ResourcePreset })}
                 options={[
-                  ["auto", t("自动（按本机显存 · 当前 {0}）", [autoTier === "full" ? t("100% 满血") : t("75% 省显存")])],
+                  ["auto", t("自动（按本机显存 · 当前 {0}）", [workingResolution(autoTier)])],
                   ["saving", t("省显存模式（75% 工作分辨率 · 4 工作集）")],
                   ["full", t("原生满血（100% 工作分辨率 · 8 工作集）")],
                 ]} />
+              {resourcePresetDiff && (
+                <PendingFieldFeedback
+                  before={resourcePresetDiff.before ? t(resourcePresetDiff.before) : undefined}
+                  after={t(resourcePresetDiff.after)}
+                  fieldLabel={t("渲染资源开销")}
+                  onReset={resetPatchFor("resourcePreset") ? () => resetField("resourcePreset") : undefined}
+                />
+              )}
             </div>
-            <p className="footnote">{t("自动模式按本机显存匹配工作分辨率与缓冲工作集（10 GiB 及以下使用 75% 省显存，大于 10 GiB 使用 100% 满血）。重新应用模型会保留游戏内调整的外观参数，重置将恢复默认调校参数。")}</p>
+            <p className="footnote">{t("自动模式按显存容量设定工作分辨率，10 GiB 及以下为 75%，更高为 100%。重新应用模型保留外观参数，重置恢复默认调校。")}</p>
             <button type="button" disabled={noNvidia || draft.neuralMode === 'off' || resetPending} onClick={onResetTuning}>{t(resetPending ? "重置待应用" : "重置神经渲染调校")}</button>
           </div>
         </section>}
       </div>
       <div className="module-actions">
         <button className="module-command"
-          title={neuralApplyIssue ? t(neuralApplyIssue) : noNativeDlss && setupPending ? t("请先预览并应用安装方式，再应用该路线的参数。") : undefined}
-          disabled={!!neuralApplyIssue || (noNativeDlss && setupPending) || (!!neuralUnavailable && draft.neuralMode !== "off")}
+          title={neuralApplyIssue ? t(neuralApplyIssue) : undefined}
+          disabled={!!neuralApplyIssue || (!!neuralUnavailable && draft.neuralMode !== "off")}
           onClick={() => onApply("neural")}>{t("仅应用神经渲染设置")}</button>
-        {noNativeDlss && setupPending && <small>{t("请先预览并应用安装方式，再应用该路线的参数。")}</small>}
       </div>
       </>}
+      </div>
     </section>
     <section className="graphics-module" data-module="mfg" aria-label={t("多帧生成配置")}>
-      <header className="module-heading"><div><span className="module-eyebrow">{t("模块 B · 多帧生成")}</span>
-        <h2>{t("多帧生成")}</h2></div>
+      <div className="module-parameters">
+      <header className="module-heading">
+        <h2><span className="module-eyebrow" aria-hidden="true">B · MFG</span>{t("多帧生成")}</h2>
         <span className={`module-badge ${mfg?.status === "verified" ? "ok" : mfg?.status === "incompatible" ? "warn" : ""}`}>{mfg?.status === "incompatible" && <TriangleAlert size={13} aria-hidden="true"/>}{t(noNativeDlss && !alternative && !showMfgControls ? "当前引擎不可用" : mfg?.statusBadge || "尚未测试")}</span>
       </header>
-      <p className="manager-description">{t("RTX 50 使用原生多帧生成控制，无需解锁；RTX 20 / 30 / 40 使用对应社区方案，支持范围以组件、游戏与运行库要求为准。")}</p>
       {targetInspected && <Facts rows={mfgFacts}/>}
-      {alternative ? <><div className="module-fields">{alternative.fields}</div>
+      {targetInspected && !protectedGame && gameDir && (
+        <MultiplierReading key={gameDir} dir={gameDir} exePath={exePath} active={active} onRuntime={onRuntime}
+          runtime={runtime} runtimeContext={runtimeContext} returnRevision={returnRevision}
+          showMeasurements={!!alternative || showMfgControls} />
+      )}
+      </div>
+      <div className="module-options">
+      {alternative ? <><div className="module-fields">{alternative.controls}{alternative.details}{compatibility}</div>
         <div className="module-actions"><button disabled={alternative.blocked} title={alternative.blockedReason} className="module-command" onClick={()=>onApply("mfg")}>{t("预览帧生成设置")}</button></div></> : !showMfgControls ? <p className="module-note">{t(noNvidia ? mfgGpuReason : mfgIssue || "多帧生成需要 64 位 DirectX 12 或 Vulkan 游戏。")}</p> : <>
       <div className="module-fields">
-        {engineControl}
-        <div className="module-field"><span className="mode-caption">{t("补帧倍率")}
-          {mfgSupported && !noNvidia && <small>{t(protectedGame ? "动态与固定倍率独立选择，不把动态倍率当作固定输出" : blackwell ? "RTX 50 原生支持，无需解锁；实际倍率需游戏验证" : "架构补丁按检测到的物理显卡自动匹配，支持能力以实际显卡和游戏为准")}</small>}</span>
+        <div className="module-field" data-changed={mfgModeChanged ? "true" : undefined}><span className="mode-caption">{t("补帧倍率")}
+          {mfgSupported && !noNvidia && <small>{t(protectedGame ? "动态或固定倍率" : blackwell ? "RTX 50 原生多帧生成" : "按显卡架构匹配补丁")}</small>}</span>
           <Modes label="补帧倍率" value={draft.mfgMode} onChange={v => onChange({ mfgMode: v })} options={protectedGame || (mfgSupported && !noNvidia) ? mfgModes : mfgModes.slice(0,1)}
             disabledValues={protectedGame && (!mfgSupported || noNvidia) ? mfgModes.slice(1).map(([id]) => id) : []} />
-          {base && draft.mfgMode !== base.mfgMode &&
-            <PendingSetting before={targetInspected && savedMode ? frameModeLabel(savedMode) : undefined} after={frameModeLabel(draft.mfgMode)} />}
+          {mfgModeChanged && (
+            <PendingFieldFeedback
+              before={targetInspected && savedMode ? frameModeLabel(savedMode) : undefined}
+              after={frameModeLabel(draft.mfgMode)}
+              fieldLabel={t("补帧倍率")}
+              onReset={resetPatchFor("mfgMode") ? () => resetField("mfgMode") : undefined}
+            />
+          )}
         </div>
+        {engineControl}
         {!mfgSupported && <p className="module-note">{t(mfgIssue || "多帧生成需要 64 位 DirectX 12 或 Vulkan 游戏。")}</p>}
-        {mfgSupported && !noNvidia && !hostStack && <div className="module-field"><span>{t(inputLabel)}</span>
+        {mfgSupported && !noNvidia && !hostStack && <div className="module-field" data-changed={hdrPolicyDiff ? "true" : undefined}><span>{t(inputLabel)}</span>
           <Select label={inputLabel} value={String(draft.hdrCompatibility)} onChange={v => onChange({ hdrCompatibility: v === "true" })}
             disabled={protectedGame} options={protectedGame ? [[String(draft.hdrCompatibility), t("使用游戏原生输入")]] : originalInputs} />
+          {hdrPolicyDiff && (
+            <PendingFieldFeedback
+              before={hdrPolicyDiff.before ? t(hdrPolicyDiff.before) : undefined}
+              after={t(hdrPolicyDiff.after)}
+              fieldLabel={t(inputLabel)}
+              onReset={resetPatchFor("hdrCompatibility") ? () => resetField("hdrCompatibility") : undefined}
+            />
+          )}
         </div>}
         {noNvidia ? <p className="module-note">{t(mfgGpuReason)}</p> : !mfgSupported || hostStack ? null : protectedGame ? <p className="module-note">{t("应用后在游戏中开启 DLSS 帧生成。实际倍率可在运行诊断中查看。")}</p> : <>
           <p className="module-note">{t("默认使用原生输入。仅在开启 HDR 后出现 UI 闪烁等问题时尝试 HDR UI 保护。实际倍率请查看运行诊断。")}</p>
-          <section className="module-compat"><h3>{t("当前游戏兼容说明")}</h3><p>{gameCompatibility}</p><p>{exePath ? <span className="path">{exePath}</span> : t("未识别")}</p></section>
         </>}
+        {compatibility}
       </div>
       <div className="module-actions">
         <button className="module-command"
-          title={mfgApplyIssue ? t(mfgApplyIssue) : noNativeDlss && setupPending ? t("请先预览并应用安装方式，再应用该路线的参数。") : undefined}
-          disabled={!!mfgApplyIssue || (noNativeDlss && setupPending) || ((!mfgSupported || noNvidia) && draft.mfgMode !== "off")}
+          title={mfgApplyIssue ? t(mfgApplyIssue) : undefined}
+          disabled={!!mfgApplyIssue || ((!mfgSupported || noNvidia) && draft.mfgMode !== "off")}
           onClick={() => onApply("mfg")}>{t("仅应用补帧设置")}</button>
-        {noNativeDlss && setupPending && <small>{t("请先预览并应用安装方式，再应用该路线的参数。")}</small>}
       </div>
       </>}
+      {!alternative && !showMfgControls && compatibility}
+      </div>
     </section>
     {showSharedStack && <section className="graphics-module graphics-shared-stack" data-module="runtime-stack" aria-label={t("共享底层运行库")}>
       <header className="module-heading"><div><span className="module-eyebrow">{t("本游戏内共享 · 模块 A & B 底座")}</span>
@@ -435,13 +567,22 @@ export function GraphicsPanels({ status, exePath, base, draft, onChange, onApply
         </div> : hostStack ? <div className="module-field"><span>{t(stackLabel)}</span>
           <Select label={stackLabel} value="optiscaler" disabled onChange={() => {}}
             options={[["optiscaler", t("使用 OptiScaler 的底层运行库")]]} />
-        </div> : <div className="module-field"><span>{t(stackLabel)}</span>
+        </div> : <div className="module-field" data-changed={runtimeStackDiff ? "true" : undefined}><span>{t(stackLabel)}</span>
           <Select label={stackLabel} value={draft.runtimeStack} onChange={v => onChange({ runtimeStack: v })} options={stackOptions} />
+          {runtimeStackDiff && (
+            <PendingFieldFeedback
+              before={runtimeStackDiff.before ? t(runtimeStackDiff.before) : undefined}
+              after={t(runtimeStackDiff.after)}
+              fieldLabel={t(stackLabel)}
+              onReset={resetPatchFor("runtimeStack") ? () => resetField("runtimeStack") : undefined}
+            />
+          )}
         </div>}
       </div>
     </section>}
     {protectedGame && status.standaloneProfile && <StandaloneStatus key={gameDir} dir={gameDir} exePath={exePath}
       profile={{ ...status.standaloneProfile, target }}
-      enabled={draft.neuralMode !== 'off'} active={active} onRuntime={onRuntime} />}
+      enabled={draft.neuralMode !== 'off'} active={active} runtime={runtime} runtimeContext={runtimeContext}
+      returnRevision={returnRevision} onRuntime={onRuntime} />}
   </div>;
 }

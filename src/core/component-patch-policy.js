@@ -93,33 +93,7 @@ async function publisherMatches(file,signal,publicKey='AlBkq8AM888tdZBoPjeJrhyqB
     return true;
   } catch { signal?.throwIfAborted(); return false; }
 }
-// The distribution pairs this base with the private Encore FG runtime. Read
-// both official manifests, then verify the companion ZIP itself on preparation.
-async function matchesCompanion(c,fetcher,signal) {
-  const get=async file=>{
-    const res=await fetcher('https://raw.githubusercontent.com/pandaligx/RTX-FG-Manager/main/rust/'+file,
-      {signal:signal?AbortSignal.any([signal,AbortSignal.timeout(12000)]):AbortSignal.timeout(12000)});
-    if (!res.ok || Number(res.headers.get('content-length'))>2*1024*1024) throw Error('catalog unavailable');
-    return (await require('./download-sources').bounded(res,2*1024*1024)).toString('utf8');
-  };
-  try {
-    // The base ZIP omits its private runtime and has no dependency manifest.
-    // The distributor defines that pairing in these two small source files.
-    // Ignore formatting, commentary and tests when comparing the reviewed wiring.
-    const wiring=async (file,expected)=>{
-      const source=(await get(file)).split('#[cfg(test)]')[0].replace(/^\s*\/\/.*$/gm,'').replace(/\s+/g,'');
-      return hash(source)===expected;
-    };
-    const [catalog,runtimes,assembly,binding]=await Promise.all([get('cloud-catalog.json').then(JSON.parse),
-      get('assets/runtime-files.json').then(JSON.parse),wiring('src/cloud/opti_distribution.rs','d96d6fd8c409e21fa64eaa5b8fc4985226470b49123880743924a0daf08c707a'),
-      wiring('src/runtime_files/opti_streamline.rs','362b148db8b683207e841475b31c20b60670590a58fdb9b87152bc36bf223197')]);
-    const scheme='optiscaler-nr-presr-mfg',policy=catalog?.scheme_policies?.[scheme];
-    return assembly && binding && policy?.ini_policy==='optiscaler_nr' && policy.parameter_profile==='optiscaler_nr_ini' &&
-      catalog.packages?.some(p=>p.scheme_id===scheme && p.proxy==='dxgi.dll' && p.archive===c.name && p.sha256===c.sha256 && p.bytes===c.size && p.version===c.version) &&
-      runtimes?.some(p=>p.kind==='encorefg' && p.sha256===companion.sha256 && p.bytes===companion.size);
-  } catch { signal?.throwIfAborted(); return false; }
-}
-async function assess(c,root,{signal,fetcher=globalThis.fetch}={}) {
+async function assess(c,root,{signal}={}) {
   const runtimes=require('./runtime-release-policy');
   const runtime=runtimes.offer(c);
   if (runtime) return runtimes.assess(runtime,root,signal,publisherMatches);
@@ -165,7 +139,7 @@ async function assess(c,root,{signal,fetcher=globalThis.fetch}={}) {
     members.push({rel,sha256,size});
   }
   if (c.provider==='encore' && await digest(files.get('THIRD-PARTY-NOTICES.md').file)!==require('./engine-packages').byVersion('encore','2.5.2').notice.sha256) return {issue:'files'};
-  if (c.provider==='optiscaler-presr' && !await matchesCompanion(c,fetcher,signal)) return {issue:'companion'};
+  if (c.provider==='optiscaler-presr' && !require('./optiscaler-streamline').resolveFiles(companion)) return {issue:'companion'};
   return {members};
 }
 module.exports={offer,assess,expectedFiles,bundledMember,reasons};

@@ -1,9 +1,11 @@
+import { ProgressBar } from "../ProgressBar";
 import {useEffect,useLayoutEffect,useMemo,useRef,useState} from "react";
 import {ArrowRight, ChevronDown, Download} from "lucide-react";
 import {getBridge} from "../bridge";
 import {t} from "../i18n";
 import {errorText,gamePathKey,gameRouteLabels} from "../domain";
-import type {BatchScanProgress,BatchScanTask,CompatibilityReport,Game,MessageFn} from "../types";
+import {createBatchQueue} from "./batchProgress";
+import type {BatchScanTask,CompatibilityReport,Game,MessageFn} from "../types";
 import {Empty,Modal} from "../components";
 import {LibrarySearch} from "../GlassControls";
 import {moveMenuFocus,useMenuDisclosure} from "../menuFocus";
@@ -28,60 +30,43 @@ export function BatchScan({games,onClose,onOpenGame,message}:{games:Game[];onClo
   const searchInput=useRef<HTMLInputElement>(null),trigger=useRef<HTMLButtonElement>(null);
   const initialFocus=useRef<"Home"|"End">("Home");
   const returnExportFocus=useRef(false);
-  const activeId=useRef<string|null>(null),pending=useRef<BatchScanProgress[]>([]),forceStart=useRef(false);
+  const activeId=useRef<string|null>(null);
   // A scan describes the library as it was when the dialog opened. Background
   // artwork and individual scan results can replace the games array meanwhile.
   const [directories]=useState(()=>games.map(game=>game.dir));
   useEffect(()=>{
-    // Each mount or rescan owns its own generation: a late response from a
-    // replaced effect must never overwrite the task the dialog now shows.
     let alive=true;
-    activeId.current=null;pending.current=[];
-    const applyEvent=(event:BatchScanProgress)=>{
-      if(event.status!=="running"){
-        setTask(event.task);
-        setStopping(false);
-        return;
-      }
-      setTask(previous=>{
-        if(!previous||previous.id!==event.taskId||previous.status!=="running")return previous;
-        // A snapshot may already include rows whose events arrived while it was being fetched.
-        if(event.row && event.index===previous.rows.length+1)
-          return {...previous,currentGame:event.currentGame,rows:[...previous.rows,event.row],rowDirs:[...(previous.rowDirs||[]),event.dir||""]};
-        if(!event.row && event.index===previous.rows.length)
-          return {...previous,currentGame:event.currentGame};
-        return previous;
-      });
+    activeId.current=null;
+    setStarting(true);setStopping(false);setError("");setQuery("");setStatus("all");setTask(null);
+    const bridge=getBridge();
+    const read=async()=>{
+      const result=await bridge.gamesBatchScanState();
+      return result.ok ? result.task ?? null : null;
     };
-    const adopt=(next:BatchScanTask)=>{
-      if(!alive)return;
-      activeId.current=next.id;setTask(next);setStarting(false);
-      const buffered=pending.current.filter(event=>event.taskId===next.id);pending.current=[];
-      for(const event of buffered)applyEvent(event);
-    };
-    const begin=async()=>{
-      setStarting(true);setError("");setQuery("");setStatus("all");setTask(null);activeId.current=null;
-      try{
-        const result=await getBridge().gamesBatchScan(directories);
-        if(!alive)return;
-        if(!result.ok||!result.task)throw Error(result.message||t("扫描失败"));
-        adopt(result.task);
-      }catch(reason){if(alive)setError(errorText(reason));}
-      finally{if(alive)setStarting(false);}
-    };
+    const queue=createBatchQueue(task=>{
+      activeId.current=task.status==="running"?task.id:null;
+      setTask(task);
+      if(task.status!=="running")setStopping(false);
+    },read);
     let unsubscribe=()=>{};
-    try{unsubscribe=getBridge().onBatchScanProgress((event:BatchScanProgress)=>{if(!alive)return;if(!activeId.current){pending.current.push(event);return;}if(event.taskId===activeId.current)applyEvent(event);});}catch{}
     void (async()=>{
       try{
-        const state=await getBridge().gamesBatchScanState();
+        unsubscribe=bridge.onBatchScanProgress(queue.receive);
+        const existing=generation===0 ? await read() : null;
         if(!alive)return;
-        const existing=state.ok?(state.task??null):null;
-        if(existing&&!forceStart.current)adopt(existing);
-        else{forceStart.current=false;await begin();}
-      }catch(reason){if(alive){setError(errorText(reason));setStarting(false);}}
+        if(existing)queue.start(existing);
+        else{
+          const result=await bridge.gamesBatchScan(directories);
+          if(!alive)return;
+          if(!result.ok||!result.task)throw Error(result.message||t("扫描失败"));
+          queue.start(result.task);
+        }
+      }catch(reason){
+        queue.close();
+        if(alive)setError(errorText(reason));
+      }finally{if(alive)setStarting(false);}
     })();
-    return()=>{alive=false;unsubscribe();};
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return()=>{alive=false;activeId.current=null;queue.close();unsubscribe();};
   },[directories,generation]);
   useEffect(()=>{
     if(!menuOpen)return;
@@ -99,12 +84,12 @@ export function BatchScan({games,onClose,onOpenGame,message}:{games:Game[];onClo
       trigger.current?.focus();
     }
   },[menuOpen,exporting,menu]);
-  const rescan=()=>{forceStart.current=true;dismissMenu();setGeneration(value=>value+1);};
+  const rescan=()=>{dismissMenu();setGeneration(value=>value+1);};
   const stop=async()=>{
     if(!task||task.status!=="running")return;
     setStopping(true);
     try{const result=await getBridge().gamesBatchScanStop(task.id);if(!result.ok&&!result.stopping)throw Error(result.message||t("停止失败"));}
-    catch(reason){setError(errorText(reason));setStopping(false);}
+    catch(reason){if(activeId.current===task.id){setError(errorText(reason));setStopping(false);}}
   };
   const exportingLabel=()=>exporting?t("正在导出…"):report&&report.complete===false?t("导出部分报告"):t("导出完整报告");
   const exportReport=async(format:"json"|"csv")=>{
@@ -127,15 +112,23 @@ export function BatchScan({games,onClose,onOpenGame,message}:{games:Game[];onClo
     return next;
   },[rows]);
   const needle=query.trim().toLowerCase();
+  const gameIndex=useMemo(()=>{
+    const byDir=new Map<string,string>();
+    const byUniqueName=new Map<string,string|null>();
+    for(const game of games){
+      byDir.set(gamePathKey(game.dir),game.dir);
+      const key=game.name.trim().toLowerCase();
+      byUniqueName.set(key,byUniqueName.has(key)?null:game.dir);
+    }
+    return {byDir,byUniqueName};
+  },[games]);
   const indexedRows=useMemo(()=>rows.map((row,index)=>{
     const rawDir=task?.rowDirs?.[index]||"";
-    const matched=rawDir
-      ?games.find(game=>gamePathKey(game.dir)===gamePathKey(rawDir))
-      :games.filter(game=>game.name===row.name).length===1
-        ?games.find(game=>game.name===row.name)
-        :undefined;
-    return {row,index,gameDir:matched?.dir||""};
-  }),[rows,task?.rowDirs,games]);
+    const gameDir=rawDir
+      ?(gameIndex.byDir.get(gamePathKey(rawDir))||"")
+      :(gameIndex.byUniqueName.get(row.name.trim().toLowerCase())||"");
+    return {row,index,gameDir};
+  }),[rows,task?.rowDirs,gameIndex]);
   const filtered=useMemo(()=>indexedRows.filter(({row})=>{
     if(status!=="all"&&row.status!==status)return false;
     if(!needle)return true;
@@ -201,7 +194,7 @@ export function BatchScan({games,onClose,onOpenGame,message}:{games:Game[];onClo
       {running&&<div className="batch-progress">
         <span className="batch-progress-copy" role="status" aria-live="polite">{starting&&!task?t("正在启动只读扫描…"):t("正在只读扫描 {0} / {1} 个游戏…",[rows.length,total])}</span>
         {starting&&!task&&<span className="batch-progress-track" aria-hidden="true"><i/></span>}
-        {task&&<progress className="batch-progress-bar" max={Math.max(total,1)} value={rows.length} aria-label={t("批量扫描进度")}/>}
+        {task&&<ProgressBar className="batch-progress-bar" max={Math.max(total,1)} value={rows.length} aria-label={t("批量扫描进度")}/>}
         {task?.currentGame&&<span className="batch-progress-current">{t("正在读取：{0}",[task.currentGame])}</span>}
         {task&&<span className="batch-task-id" title={task.id}>{t("任务 {0}",[taskLabel(task.id)])}</span>}
         {task&&<button type="button" className="batch-stop" disabled={stopping} onClick={()=>void stop()}>{stopping?t("正在停止…"):t("停止扫描")}</button>}

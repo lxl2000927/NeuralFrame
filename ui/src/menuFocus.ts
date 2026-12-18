@@ -1,4 +1,23 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
+
+// Follow the actual CSS lifetime, including interruptions and zero-duration modes.
+export function useExitTransition(panel: RefObject<HTMLElement | null>, closing: boolean,
+  property: string, dismiss: () => void) {
+  useLayoutEffect(() => {
+    if (!closing) return;
+    const transition = panel.current?.getAnimations().find(animation =>
+      animation instanceof CSSTransition && animation.transitionProperty === property);
+    if (!transition) {
+      dismiss();
+      return;
+    }
+    let active = true;
+    const finish = () => { if (active) dismiss(); };
+    // A change to reduced motion or safe graphics cancels the running transition.
+    transition.finished.then(finish, finish);
+    return () => { active = false; };
+  }, [closing, panel, property, dismiss]);
+}
 
 // Release focus and hit testing as soon as a menu closes. Retain its surface
 // only while Chromium is actually painting the outgoing opacity transition.
@@ -10,20 +29,7 @@ export function useMenuDisclosure() {
     else setPhase(current => current === "open" ? "closing" : current);
   }, []);
   const dismiss = useCallback(() => setPhase("closed"), []);
-  useLayoutEffect(() => {
-    if (phase !== "closing") return;
-    const fade = panel.current?.getAnimations().find(animation =>
-      animation instanceof CSSTransition && animation.transitionProperty === "opacity");
-    if (!fade) {
-      dismiss();
-      return;
-    }
-    let active = true;
-    const finish = () => { if (active) dismiss(); };
-    // A change to reduced motion or safe graphics cancels the running fade.
-    fade.finished.then(finish, finish);
-    return () => { active = false; };
-  }, [phase, dismiss]);
+  useExitTransition(panel, phase === "closing", "opacity", dismiss);
   return { open: phase === "open", present: phase !== "closed", panel, setOpen, dismiss };
 }
 

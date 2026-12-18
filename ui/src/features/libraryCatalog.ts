@@ -1,6 +1,8 @@
 import type { ComponentAddition, ComponentCompatibility, ComponentSource, Library, Updates, ModelRequirements } from "../types";
 import { projectEvidence } from "../../../src/shared/component-evidence.js";
 import { additionVariant } from "../../../src/shared/component-addition.js";
+import { componentSpec } from "./componentSpecs.ts";
+import { defaultBuild } from "../../../src/shared/sm86-modes.js";
 
 export type LibraryVersion = {
   id: string;
@@ -105,6 +107,15 @@ export function groupLibrary(data: Pick<Library,'packages'|'runtimePacks'>, cand
       id: "local:" + local.id, packages: [local], releases: [], compatibility: local.compatibility, modelRequirements: local.modelRequirements,
     });
   }
+  // The first version is the only one shown with history collapsed. Feature
+  // a verified upstream option without changing installed choices or counts.
+  for (const component of ["sm86","optiscaler"]) {
+    const versions=groups.get(component)?.versions;
+    if (!versions) continue;
+    const i=versions.findIndex(row=>component==="sm86" ? row.pack?.id===defaultBuild(component) :
+      row.compatibility?.gameSelectable && row.releases.some(r=>r.provider==="shyvortex-presr" && r.downloadable && !r.stale));
+    if (i>0) versions.unshift(...versions.splice(i,1));
+  }
   return [...groups.values()];
 }
 
@@ -126,7 +137,7 @@ export function localState(row: LibraryVersion): "cached" | "missing" | "damaged
   // Runtime payloads and imported library files are separate copies. A healthy
   // payload must not hide a missing library file or another broken variant.
   if (row.packages.some(p => !p.present)) return "damaged";
-  if (row.pack?.downloaded || row.packages.some(p => p.present)) return "cached";
+  if (row.pack?.downloaded || row.pack?.stored || row.packages.some(p => p.present)) return "cached";
   return "missing";
 }
 
@@ -192,6 +203,7 @@ export function pairedXeMfgEngine(row: LibraryVersion) {
 export function applicationVerdict(row:LibraryVersion,gpuSm:string|null,nvidiaPresent?:boolean|null) {
   const state = applicationState(row,gpuSm,nvidiaPresent), local = localState(row), model = modelEligibility(row,gpuSm,nvidiaPresent);
   const engine = engineInfo(row);
+  const acquisition = versionAcquisition(row);
   let label = applicationLabels[state], availability = local === 'cached' ? "可进入游戏页预览；仍需检查游戏支持。" : "尚未下载；下载校验后可进入游戏页预览。";
   let reason = row.compatibility?.reason || "此组件允许选择，应用前还会校验文件与游戏支持。";
   let next = local === 'cached' ? "在游戏页选择此版本，检查预览后再应用。" : "下载入库，再到游戏页选择并预览。";
@@ -259,12 +271,17 @@ export function applicationVerdict(row:LibraryVersion,gpuSm:string|null,nvidiaPr
     reason = row.compatibility?.reason || "此组件随 NeuralFrame 维护，由对应功能按需使用。";
     next = "通过对应功能使用；需要新版本时更新 NeuralFrame。";
     shortReason = "随软件维护，由功能按需使用"; nextShort = "下一步：使用对应功能";
+    if (local === "damaged") {
+      label = "内置文件异常";
+      availability = "内置组件缺少可用文件。";
+      next = acquisition.notice;
+      shortReason = "本地文件缺失或大小异常"; nextShort = "下一步：修复软件";
+    }
   }
   const evidence = model === 'not-model' ? "软件支持状态来自 NeuralFrame 的部署规则；游戏内是否生效需查看运行诊断。"
     : row.modelRequirements?.source === 'binary' ? "模型架构已从下载的 DLL 中读取。"
       : row.modelRequirements?.source === 'fingerprint' ? "模型架构依据文件指纹对应记录。"
       : row.modelRequirements?.source === 'catalog' ? "模型架构依据发布目录，实际文件仍需校验。" : "目录暂无模型架构记录。";
-  const acquisition = versionAcquisition(row);
   if (state === 'selectable') {
     label = updateReadiness(row,gpuSm,nvidiaPresent);
     if (row.compatibility?.patchCheck) reason = shortReason = row.compatibility.reason;
@@ -272,6 +289,21 @@ export function applicationVerdict(row:LibraryVersion,gpuSm:string|null,nvidiaPr
     label = updateReadiness(row,gpuSm,nvidiaPresent);
     availability = local==='cached' ? "可在对应游戏路线中选择，确认预览后应用。" : "下载并校验后，可在对应游戏路线中选择此版本。";
     if (row.compatibility.patchCheck) reason = row.compatibility.reason;
+    const component=versionComponent(row);
+    if ((component === "anr" || component === "anr-addon") && !row.compatibility.patchCheck) {
+      reason = component === "anr-addon"
+        ? "附加包沿用现有宿主，需核对插件接口、DLSS-G 输入和显卡支持。"
+        : "完整包自带宿主，需核对加载入口、DLSS-G 输入和显卡支持。";
+      next = component === "anr-addon"
+        ? "在「画质与补帧」中选择 ANR 附加包，预览文件和配置变化。"
+        : "在「画质与补帧」中选择 ANR 完整包，预览宿主和配套文件。";
+    } else if (component==='optiscaler' || component==='sm86' || component==='sm86-delta') {
+      reason = row.compatibility.reason || reason;
+      next = component==='optiscaler'
+        ? "在游戏的「安装与运行环境」中选择 OptiScaler 构建版本，再预览。"
+        : "在游戏的「画质与补帧」中选择 sm86 组件版本，再预览。";
+      if (local!=='cached') nextShort = "下一步：下载入库 → 游戏页";
+    }
   } else if (state==='route-version' || state==='unsupported' || state==='verify' && (row.compatibility?.patchCheck || ['encore','mfg-universal'].includes(versionComponent(row)))) {
     label = updateReadiness(row,gpuSm,nvidiaPresent);
     if (row.compatibility?.reason) shortReason = row.compatibility.reason;
@@ -283,6 +315,63 @@ export function applicationVerdict(row:LibraryVersion,gpuSm:string|null,nvidiaPr
   return {state,label,availability,reason,next,shortReason,nextShort,downloadLabel,evidence};
 }
 
+const managerRepo = "pandaligx/RTX-FG-Manager";
+const rhiRepo = "RankFTW/rhi-repo";
+const shyRepo = "ShyVortex/OptiScaler-NR-PreSR-MFG";
+const sm86Repo = "sdli1995/dlssg_for_sm86";
+const ownRepo = "lxl2000927/NeuralFrame";
+
+function publisher(row: LibraryVersion) {
+  return row.pack?.repository || row.releases.find(r=>r.downloadable && !r.stale)?.repo ||
+    row.releases[0]?.repo || row.packages.find(p=>/^[\w.-]+\/[\w.-]+$/.test(p.source))?.source;
+}
+
+// A project's upstream, a custom build and the selected download can be
+// different. A repository is only attributed when its role is known.
+const pairedOptiVersions = new Set(["0.10.11","0.10.10","0.10.0","0.9.97"]);
+function knownProject(row: LibraryVersion) {
+  const repo=publisher(row), component=versionComponent(row);
+  if (repo===managerRepo && component==="sm86") return sm86Repo;
+  if (repo===managerRepo && component==="optiscaler" && pairedOptiVersions.has(catalogVersion(row))) return shyRepo;
+  if (repo===rhiRepo) {
+    if (component==="streamline") return "NVIDIA-RTX/Streamline";
+    if (["dlss-sr","dlss-fg","dlss-rr"].includes(component)) return "NVIDIA/DLSS";
+    if (["renodx-nr","renodx-multipass"].includes(component)) return "clshortfuse/renodx";
+  }
+  return undefined;
+}
+
+export function buildLabel(row: LibraryVersion) {
+  const repo=publisher(row), component=versionComponent(row);
+  if (repo===managerRepo) {
+    if (component==="sm86-delta") return "游戏专用构建";
+    if (component==="optiscaler" && knownProject(row)) return "中文构建";
+    return "定制构建";
+  }
+  if (repo===rhiRepo) return "社区分发";
+  if (["NVIDIA/DLSS","NVIDIA-RTX/Streamline","intel/xess"].includes(repo || "")) return "厂商发布";
+  if (repo && [shyRepo,sm86Repo,"jlrouzies-fr/OptiScaler-DLSSNR-PreSR-Multipass","Dagherbou/OptiScaler_DLSSNR",
+    "dashdogy/OptiScaler","dashdogy/MFG-Unlocker","SilyNoMeta/rtx-encore","apex-compute/ANR"].includes(repo)) return "作者发布";
+  return "";
+}
+
+export function sourceRoles(row: LibraryVersion) {
+  const repo=publisher(row);
+  const sources=versionSourceDetails(row);
+  const release=versionAcquisition(row).candidate;
+  const download=row.pack?.url?.replace(/\/download\/([^/]+)\/[^/]+$/, "/tag/$1") || release?.releaseUrl;
+  const details=sources.map(source=>{
+    const same=source.name===repo || !!repo && source.url?.toLowerCase().startsWith("https://github.com/"+repo.toLowerCase()+"/");
+    const role=source.name===managerRepo ? "定制与分发" : source.name===rhiRepo ? "社区分发" :
+      same && (row.pack || release?.downloadable) ? "项目与下载" : source.url ? "上游项目" : "";
+    return {role,source:same && download && !row.pack?.upstreams?.some(s=>s.kind==="release" && s.name===source.name)
+      ? {...source,url:download} : source};
+  });
+  if (repo===ownRepo && row.pack?.url)
+    details.push({role:"下载来源",source:{name:"NeuralFrame 配套包",url:download}});
+  return details;
+}
+
 export function versionSourceDetails(row: LibraryVersion): ComponentSource[] {
   const sources: ComponentSource[] = [];
   const add = (source: ComponentSource) => {
@@ -291,7 +380,11 @@ export function versionSourceDetails(row: LibraryVersion): ComponentSource[] {
     if (!source.name || /^lxl2000927\/NeuralFrame$/i.test(source.name)) return;
     if (!sources.some(s => s.name.toLowerCase() === source.name.toLowerCase())) sources.push(source);
   };
+  const project=knownProject(row);
+  if (project) add({name:project,url:'https://github.com/'+project,kind:'project'});
   for (const source of row.pack?.upstreams || []) add(source);
+  const repo=row.pack?.repository;
+  if (repo===managerRepo || repo===rhiRepo) add({name:repo,url:'https://github.com/'+repo,kind:'release'});
   for (const release of row.releases) if (release.repo) add({name:release.repo,
     url:release.releaseUrl || 'https://github.com/'+release.repo,kind:'release'});
   for (const pkg of row.packages) if (/^[\w.-]+\/[\w.-]+$/.test(pkg.source))
@@ -305,16 +398,23 @@ export function versionSources(row: LibraryVersion): string[] {
 }
 
 export function versionAcquisition(row: LibraryVersion) {
+  if (row.compatibility?.kind === "internal") {
+    const local = localState(row);
+    return {candidate:undefined, cached:local === "cached", disabled:true,
+      notice:local === "damaged" ? "内置文件缺失或大小异常，请修复或重新安装 NeuralFrame。" : "随软件维护，无需单独下载。"};
+  }
   const cachedRelease = (release:Updates['candidates'][number]) => !release.requiresArchiveDownload &&
     row.packages.some(p=>p.present && p.id===release.cachedPackageId);
   const candidate = row.releases.find(c=>c.downloadable && !c.stale)
     || row.releases.find(c=>c.downloadable && cachedRelease(c))
     || row.releases.find(c=>c.downloadable) || row.releases[0];
-  const cached = row.pack ? row.pack.downloaded || row.packages.some(p=>p.present && p.files?.length===1 && /\.zip$/i.test(p.files[0].rel) &&
+  const cached = row.pack ? row.pack.downloaded || row.pack.stored || row.packages.some(p=>p.present && p.files?.length===1 && /\.zip$/i.test(p.files[0].rel) &&
     p.files[0].sha256===row.pack?.sha256 && p.files[0].size===row.pack?.size) || row.releases.some(r=>!!r.sha256 && r.sha256===row.pack?.sha256 && cachedRelease(r))
     : row.releases.some(cachedRelease);
   if (row.pack) return {candidate,cached,disabled:false,notice:""};
-  if (!candidate) return {candidate,cached,disabled:true,notice:"没有在线下载记录；需要文件时请重新导入。"};
+  if (!candidate) return {candidate,cached,disabled:true,notice:localState(row) === "cached"
+    ? "此版本只保留了本地记录，可在「文件、缓存与指纹」中核对文件。"
+    : "没有在线下载记录；需要文件时请重新导入。"};
   if (candidate.releaseOnly) return {candidate,cached,disabled:true,notice:candidate.provider === 'reshade'
     ? "此版本来自 ReShade 官方源码标签。需要安装加载器时，请使用配套版本。"
     : "上游发布页记录了此版本，但没有附带组件包。"};
@@ -346,7 +446,14 @@ export function versionLabel(row: LibraryVersion): string {
 // their own unknown evidence instead of borrowing the latest version's tests.
 export function versionProjectEvidence(row: LibraryVersion) {
   const version = engineInfo(row)?.version || catalogVersion(row);
-  return projectEvidence(versionComponent(row), version);
+  const component=versionComponent(row);
+  if (component==='optiscaler' && pairedOptiVersions.has(version)) {
+    const legacy=version==='0.10.0' || version==='0.9.97';
+    if (publisher(row)===managerRepo) return projectEvidence(component,legacy ? version : version+'+rtxfg');
+    if (publisher(row)===shyRepo) return projectEvidence(component,legacy ? version+'+shyvortex' : version);
+    return projectEvidence(component,'');
+  }
+  return projectEvidence(component, version);
 }
 
 export const componentCategories: Record<string, string> = {
@@ -360,24 +467,47 @@ export const emptyFilters: CatalogFilters = {query: "", category: "all", local: 
 export function libraryCategory(component: string, data: Library) {
   return data.definitions[component]?.internal ? "internal" : componentCategories[component] || "runtime";
 }
-export function filterLibrary(groups: ComponentGroup[], data: Library, filters: CatalogFilters, gpuSm: string | null, nvidiaPresent?: boolean | null): ComponentGroup[] {
+type SearchRecord = {identity:string; description:string};
+
+// Only index the component's own role and interface. Dependency prose mentions
+// other products, and a release note must never match a different build.
+export function catalogSearchIndex(groups: ComponentGroup[], definitions: Library["definitions"], translate?: (value: string) => string) {
+  const result = new Map<LibraryVersion, SearchRecord>();
+  const localized = (value?: string) => value && translate ? value + " " + translate(value) : value;
+  for (const {component,versions} of groups) {
+    const def = definitions[component];
+    const spec = componentSpec(component);
+    const name = localized(def?.name);
+    const general = [spec?.role, spec?.summary, spec?.input].map(localized).filter(Boolean).join(" ");
+    for (const row of versions) {
+      const xeMfgTerms = component === "xemfg-intel" || pairedXeMfgEngine(row) ? "XeMFG XeFG XeSS FG XeSS-FG AMD Radeon Intel" : "";
+      const identity = [component, name, name?.replace(/\s+/g,''), xeMfgTerms, ...(def?.files || []), row.id, row.pack?.name, versionLabel(row), buildLabel(row), ...versionSources(row),
+        ...row.releases.flatMap(r => [r.name, r.tag, r.version, r.catalogModelId]),
+        ...row.packages.flatMap(p => [p.version, ...(p.files || []).map(f => f.rel)]),
+        ...(row.pack?.files || []).map(f => f.path)].filter(Boolean).join(" ").toLocaleLowerCase();
+      const evidence = versionProjectEvidence(row);
+      const description = [general, evidence.checkedAt && localized(evidence.summary)].filter(Boolean).join(" ").toLocaleLowerCase();
+      result.set(row, {identity, description});
+    }
+  }
+  return result;
+}
+
+export function filterLibrary(groups: ComponentGroup[], data: Library, filters: CatalogFilters, gpuSm: string | null, nvidiaPresent?: boolean | null,
+  searchIndex?: ReadonlyMap<LibraryVersion, SearchRecord>): ComponentGroup[] {
   const terms = filters.query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const index = terms.length ? searchIndex ?? catalogSearchIndex(groups, data.definitions) : undefined;
   return groups.flatMap(group => {
-    const def = data.definitions[group.component];
     if (filters.category !== "all" && filters.category !== libraryCategory(group.component, data)) return [];
     const versions = group.versions.filter(row => {
       if (filters.local !== "all" && filters.local !== localState(row)) return false;
       if (filters.application !== "all" && filters.application !== applicationState(row, gpuSm, nvidiaPresent)) return false;
-      if (!terms.length && filters.source === "all") return true;
-      const sources = versionSources(row);
-      if (filters.source !== "all" && !sources.includes(filters.source)) return false;
-      if (!terms.length) return true;
-      const xeMfgTerms = group.component === "xemfg-intel" || pairedXeMfgEngine(row) ? "XeMFG XeFG XeSS FG XeSS-FG AMD Radeon Intel" : "";
-      const text = [group.component, def?.name, def?.name.replace(/\s+/g,''), xeMfgTerms, ...(def?.files || []), row.id, row.pack?.name, versionLabel(row), ...sources,
-        ...row.releases.flatMap(r => [r.name, r.tag, r.version, r.catalogModelId]),
-        ...row.packages.flatMap(p => [p.version, ...(p.files || []).map(f => f.rel)]),
-        ...(row.pack?.files || []).map(f => f.path)].filter(Boolean).join(" ").toLocaleLowerCase();
-      return terms.every(term => text.includes(term));
+      if (filters.source !== "all" && !versionSources(row).includes(filters.source)) return false;
+      if (!index) return true;
+      const text = index.get(row);
+      // Keep short version searches such as "4" from matching every x64 entry.
+      return !!text && terms.every(term => text.identity.includes(term) ||
+        (!/^\d+(?:\.\d+)*$/.test(term) && text.description.includes(term)));
     });
     if (!versions.length) return [];
     return [versions.length === group.versions.length ? group : {...group, versions}];

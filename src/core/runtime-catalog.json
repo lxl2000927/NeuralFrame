@@ -1639,7 +1639,7 @@
     },
     {
       "id": "sm86",
-      "name": "Dlssg_for_sm86 0.4.2",
+      "name": "Dlssg_for_sm86 0.4.2 · RTXManager",
       "component": "sm86",
       "version": "0.4.2",
       "bundled": false,
@@ -1726,7 +1726,7 @@
     },
     {
       "id": "sm86-delta",
-      "name": "Dlssg_for_sm86 R3 · 三角洲 / 迈尔斯",
+      "name": "Dlssg_for_sm86 R3 · 三角洲 / 迈尔斯 · RTXManager",
       "component": "sm86-delta",
       "version": "0.4.2+rtxfg.3",
       "bundled": false,
@@ -1858,23 +1858,24 @@
       "component": "optiscaler",
       "version": "MFG 1.7.2",
       "bundled": false,
-      "repository": "pandaligx/RTX-FG-Manager",
-      "archive": "mfg-unlocker-1.7.2-complete-522358ba8834.zip",
-      "url": "https://github.com/pandaligx/RTX-FG-Manager/releases/download/payloads/mfg-unlocker-1.7.2-complete-522358ba8834.zip",
-      "size": 12974973,
-      "sha256": "522358ba88344a0b65ce6e060ef822ad40f489776e5d86252ef3acbc566164c0",
+      "repository": "dashdogy/OptiScaler",
+      "url": "https://github.com/dashdogy/OptiScaler/releases/tag/mfgunlocker-v1.7.2",
+      "size": 28392276,
       "files": [
         {
-          "path": "enhanced/xemfg-host/OptiScaler.dll",
-          "archivePath": "mfg-unlocker-1.7.2-universal/OptiScaler.dll",
-          "size": 28620960,
-          "sha256": "dd64e1b13642ab118a9edded86e1c7b4e72e8712d5644933eb13359a0e3bc196"
+          "path": "enhanced/xemfg-host/LICENSE.txt",
+          "size": 35149,
+          "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
         },
         {
-          "path": "enhanced/xemfg-host/MFG-Unlocker-NOTICES.txt",
-          "archivePath": "mfg-unlocker-1.7.2-universal/MFG-Unlocker-NOTICES.txt",
-          "size": 37522,
-          "sha256": "dc33dc3739916129d79335d3a7434c783b4638e4e1a91254c4ad436b9db1326d"
+          "path": "enhanced/xemfg-host/OptiScaler.dll",
+          "size": 28356096,
+          "sha256": "473f7a3aef9632f797e7ab39492d5ad827822e80331103b53e12addee58a7bc1"
+        },
+        {
+          "path": "enhanced/xemfg-host/SOURCE.txt",
+          "size": 1031,
+          "sha256": "a4f6d9cc5e69256808d4a1828dde66420d6150d6b4ee1721abef1462581ceda5"
         }
       ],
       "upstreams": [
@@ -1882,14 +1883,14 @@
           "name": "dashdogy/OptiScaler",
           "url": "https://github.com/dashdogy/OptiScaler",
           "kind": "project"
-        },
-        {
-          "name": "pandaligx/RTX-FG-Manager",
-          "url": "https://github.com/pandaligx/RTX-FG-Manager",
-          "kind": "project"
         }
       ],
-      "contentId": "1489d61a1ede8b9934ba1cc1010348f774a50a68b1388a822d944343982b6891"
+      "contentId": "cde27014c3de2d3ac904c71bff6f79adf51009ee9fabd68d2450e596211b0b75",
+      "direct": {
+        "enhanced/xemfg-host/LICENSE.txt": "https://github.com/dashdogy/OptiScaler/releases/download/mfgunlocker-v1.7.2/LICENSE",
+        "enhanced/xemfg-host/OptiScaler.dll": "https://github.com/dashdogy/OptiScaler/releases/download/mfgunlocker-v1.7.2/OptiScaler.dll",
+        "enhanced/xemfg-host/SOURCE.txt": "https://github.com/dashdogy/OptiScaler/releases/download/mfgunlocker-v1.7.2/SOURCE.txt"
+      }
     },
     {
       "id": "rr-modern",
@@ -1897,11 +1898,9 @@
       "component": "dlss-rr",
       "version": "310.9.16",
       "bundled": false,
-      "repository": "pandaligx/RTX-FG-Manager",
-      "archive": "runtime-rr-310.9.16-7185dfba0135.zip",
-      "url": "https://github.com/pandaligx/RTX-FG-Manager/releases/download/payloads/runtime-rr-310.9.16-7185dfba0135.zip",
-      "size": 21672111,
-      "sha256": "7185dfba013590d508d5cef81fcdc8075a2309b18e8c20ddb11f3df1f48a750a",
+      "repository": "NVIDIA/DLSS",
+      "url": "https://github.com/NVIDIA/DLSS/releases/tag/v310.9.16",
+      "size": 48370284,
       "files": [
         {
           "path": "enhanced/rr-310.9.16/nvngx_dlssd.dll",
@@ -1923,7 +1922,11 @@
           "kind": "project"
         }
       ],
-      "contentId": "8783eac8108d89347d43df9009728b1600e293c7e6ce33a5fbe88dad88c96d83"
+      "contentId": "8783eac8108d89347d43df9009728b1600e293c7e6ce33a5fbe88dad88c96d83",
+      "direct": {
+        "enhanced/rr-310.9.16/nvngx_dlssd.dll": "https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel/nvngx_dlssd.dll",
+        "enhanced/rr-310.9.16/NVIDIA-LICENSE.txt": "https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt"
+      }
     },
     {
       "id": "sm86-native-sr",
@@ -1931,11 +1934,9 @@
       "component": "dlss-sr",
       "version": "310.9.16",
       "bundled": false,
-      "repository": "pandaligx/RTX-FG-Manager",
-      "archive": "runtime-sr-310.9.16-a092daef889e.zip",
-      "url": "https://github.com/pandaligx/RTX-FG-Manager/releases/download/payloads/runtime-sr-310.9.16-a092daef889e.zip",
-      "size": 31152410,
-      "sha256": "a092daef889eea63aa9b76f58db69b68bb2ecbf47acdc76831a7f152d7f95644",
+      "repository": "NVIDIA/DLSS",
+      "url": "https://github.com/NVIDIA/DLSS/releases/tag/v310.9.16",
+      "size": 58983532,
       "files": [
         {
           "path": "enhanced/sm86-native-sr/nvngx_dlss.dll",
@@ -1957,7 +1958,11 @@
           "kind": "project"
         }
       ],
-      "contentId": "a14be39fbc653e2d96956a61ff61705b7076033ad77b827275d72a6ecf087df6"
+      "contentId": "a14be39fbc653e2d96956a61ff61705b7076033ad77b827275d72a6ecf087df6",
+      "direct": {
+        "enhanced/sm86-native-sr/nvngx_dlss.dll": "https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel/nvngx_dlss.dll",
+        "enhanced/sm86-native-sr/NVIDIA-LICENSE.txt": "https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt"
+      }
     },
     {
       "id": "sm86-native-fg",
@@ -1965,11 +1970,9 @@
       "component": "dlss-fg",
       "version": "310.9.16",
       "bundled": false,
-      "repository": "pandaligx/RTX-FG-Manager",
-      "archive": "runtime-fg-310.9.16-c5a205a6e9e7.zip",
-      "url": "https://github.com/pandaligx/RTX-FG-Manager/releases/download/payloads/runtime-fg-310.9.16-c5a205a6e9e7.zip",
-      "size": 3731953,
-      "sha256": "c5a205a6e9e7fd75732a894c8e3ec5ba9cbc10a6a23f2849f0c315aa51c27567",
+      "repository": "NVIDIA/DLSS",
+      "url": "https://github.com/NVIDIA/DLSS/releases/tag/v310.9.16",
+      "size": 7533164,
       "files": [
         {
           "path": "enhanced/sm86-native-fg/nvngx_dlssg.dll",
@@ -1991,7 +1994,11 @@
           "kind": "project"
         }
       ],
-      "contentId": "a960bb0123c3f08a96f6773eb9a69fe226ca876350e4e961cc78448f094d05ff"
+      "contentId": "a960bb0123c3f08a96f6773eb9a69fe226ca876350e4e961cc78448f094d05ff",
+      "direct": {
+        "enhanced/sm86-native-fg/nvngx_dlssg.dll": "https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689/lib/Windows_x86_64/rel/nvngx_dlssg.dll",
+        "enhanced/sm86-native-fg/NVIDIA-LICENSE.txt": "https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689/LICENSE.txt"
+      }
     },
     {
       "id": "sm86-native-streamline",
@@ -1999,11 +2006,11 @@
       "component": "streamline",
       "version": "2.14.16",
       "bundled": false,
-      "repository": "pandaligx/RTX-FG-Manager",
-      "archive": "streamline-plugins-2.14.16-94a6e2611b39.zip",
-      "url": "https://github.com/pandaligx/RTX-FG-Manager/releases/download/payloads/streamline-plugins-2.14.16-94a6e2611b39.zip",
-      "size": 2670478,
-      "sha256": "94a6e2611b39cc1247640288bb8c40f82249df302210e2269d159bb255eae9c6",
+      "repository": "RankFTW/rhi-repo",
+      "archive": "streamline_2.14.16.0-v2.zip",
+      "url": "https://github.com/RankFTW/rhi-repo/releases/download/streamline-2.14.16.0-v2/streamline_2.14.16.0-v2.zip",
+      "size": 4116590,
+      "sha256": "72bd6b55920eef6ac624d1b253e3b1a06927e84a6e34f1c85ebec0aafd3ffa07",
       "files": [
         {
           "path": "enhanced/sm86-native-streamline/sl.common.dll",
@@ -2085,7 +2092,10 @@
           "kind": "project"
         }
       ],
-      "contentId": "1a580f91692539047016aee08f530aa22dfc18289829eb6068a7e4ca40fdd85a"
+      "contentId": "1a580f91692539047016aee08f530aa22dfc18289829eb6068a7e4ca40fdd85a",
+      "direct": {
+        "enhanced/sm86-native-streamline/RTXFG-Streamline-LICENSE.txt": "https://raw.githubusercontent.com/NVIDIA-RTX/Streamline/625db07d4bca5abc67d781c42af7e7fb0761f1b6/license.txt"
+      }
     },
     {
       "id": "sm86-043-stock",
@@ -2176,11 +2186,6 @@
         {
           "name": "sdli1995/dlssg_for_sm86",
           "url": "https://github.com/sdli1995/dlssg_for_sm86",
-          "kind": "project"
-        },
-        {
-          "name": "pandaligx/RTX-FG-Manager",
-          "url": "https://github.com/pandaligx/RTX-FG-Manager",
           "kind": "project"
         }
       ],
@@ -2287,7 +2292,7 @@
     },
     {
       "id": "sm86-delta-043",
-      "name": "Dlssg_for_sm86 0.4.3 R1 · 三角洲 / 迈尔斯",
+      "name": "Dlssg_for_sm86 0.4.3 R1 · 三角洲 / 迈尔斯 · RTXManager",
       "component": "sm86-delta",
       "version": "0.4.3+rtxfg.1",
       "bundled": false,
@@ -2378,6 +2383,281 @@
         }
       ],
       "contentId": "6078ee3ff04042387a17609bd2ad1e30cb3d0fa4321c1ed37eafe39200ae4601"
+    },
+    {
+      "id": "sm86-043-bugfix2-stock",
+      "name": "Dlssg_for_sm86 0.4.3-bugfix2 · 原版",
+      "component": "sm86",
+      "version": "0.4.3-bugfix2",
+      "bundled": false,
+      "repository": "sdli1995/dlssg_for_sm86",
+      "files": [
+        {
+          "path": "enhanced/sm86-043-bugfix2-stock/dlssg_sm86/backend/sm86_backend.dll",
+          "size": 2794784,
+          "sha256": "2e73ff16db16cf75bd9aecfdbe918520c112db4595572602bab0be311e472fdb",
+          "archivePath": "dlssg_sm86/backend/sm86_backend.dll"
+        },
+        {
+          "path": "enhanced/sm86-043-bugfix2-stock/dlssg_sm86/kernels/fg_kernels.dll",
+          "size": 19995936,
+          "sha256": "1b98a185873edefbfac0fbc2874b1da85289b84c963d340f87c7cc5e7eaff7b3",
+          "archivePath": "dlssg_sm86/kernels/fg_kernels.dll"
+        },
+        {
+          "path": "enhanced/sm86-043-bugfix2-stock/dlssg_sm86/runtime/nvngx_dlssg.dll",
+          "size": 7506544,
+          "sha256": "cadee1aa6db3907babdc3285da2aebc4553d92b89c38ba3eae8abd8bba1bea72",
+          "archivePath": "dlssg_sm86/runtime/nvngx_dlssg.dll"
+        },
+        {
+          "path": "enhanced/sm86-043-bugfix2-stock/dlssg_sm86/sr/nvngx_dlss.dll",
+          "size": 74187376,
+          "sha256": "858ccff96360c3098db9264cd6f13d04a027e09b6ce7ad5bbc297570e824b4f2",
+          "archivePath": "dlssg_sm86/sr/nvngx_dlss.dll"
+        },
+        {
+          "path": "enhanced/sm86-043-bugfix2-stock/dlssg_sm86/sr/sr_kernels.dll",
+          "size": 24449824,
+          "sha256": "da77fb2ee39137145545511b68a179c85942b32615ddc615dcc4807a9c48801c",
+          "archivePath": "dlssg_sm86/sr/sr_kernels.dll"
+        },
+        {
+          "path": "enhanced/sm86-043-bugfix2-stock/dlssg_sm86/xefg/xefg_kernels.dll",
+          "size": 24363296,
+          "sha256": "00bf4d9a07ba9e855c9af2cdf76037c55ed14ab42a19e7f78917413ca846e73f",
+          "archivePath": "dlssg_sm86/xefg/xefg_kernels.dll"
+        },
+        {
+          "path": "enhanced/sm86-043-bugfix2-stock/dlssg_sm86.ini",
+          "size": 2497,
+          "sha256": "db5b195d65e3ebd76401ee17789729b6e038818e68d198e32e083aca1d112830",
+          "archivePath": "dlssg_sm86.ini"
+        },
+        {
+          "path": "enhanced/sm86-043-bugfix2-stock/version.dll",
+          "size": 881952,
+          "sha256": "898190fe1521027cd6b3a2a881a2558a993be7dbf9c94ec90c6128e36f634a56",
+          "archivePath": "version.dll"
+        },
+        {
+          "path": "enhanced/sm86-043-bugfix2-stock/dlssg_sm86/LICENSE.md",
+          "size": 1065,
+          "sha256": "7537220f50c6430d953eda8bff01f0817014e604cb3607f3b62c786d070d8570",
+          "archivePath": "LICENSE.md"
+        },
+        {
+          "path": "enhanced/sm86-043-bugfix2-stock/dlssg_sm86/THIRD_PARTY_NOTICES.txt",
+          "size": 11299,
+          "sha256": "4963071aad4988b4b2323a35eb36ae0fbb23faba3d50be03cf0d85313f5206b9",
+          "archivePath": "THIRD_PARTY_NOTICES.txt"
+        },
+        {
+          "path": "enhanced/sm86-043-bugfix2-stock/dlssg_sm86/rr/nvngx_dlssd.dll",
+          "size": 79669360,
+          "sha256": "8be37e0da7a04852a84e45315f7d231ca59a3c3c71f6b4ea9680e883966b3cbf",
+          "archivePath": "dlssg_sm86/rr/nvngx_dlssd.dll"
+        },
+        {
+          "path": "enhanced/sm86-043-bugfix2-stock/dlssg_sm86/rr/rr_kernels.dll",
+          "size": 7882528,
+          "sha256": "66450c1e516c8341323adb95eb4b872b8165ee6bec0edc0c7919368c94d4cc7a",
+          "archivePath": "dlssg_sm86/rr/rr_kernels.dll"
+        }
+      ],
+      "archive": "dlssg-release-0.4.3-bugfix2-x64.zip",
+      "size": 145644848,
+      "sha256": "032735c063d372d52961ca4583d449fa2f800be74d5d6373da3ee9b574bc0860",
+      "url": "https://github.com/sdli1995/dlssg_for_sm86/releases/download/0.4.3-bugfix2/dlssg-release-0.4.3-bugfix2-x64.zip",
+      "upstreams": [
+        {
+          "name": "sdli1995/dlssg_for_sm86",
+          "url": "https://github.com/sdli1995/dlssg_for_sm86",
+          "kind": "project"
+        }
+      ],
+      "contentId": "eb5ec7663ddc79a72347d43cf76e363efe57551ffe73023dbc4c6fc29be8f097"
+    },
+    {
+      "id": "sm86-043-bugfix2",
+      "name": "Dlssg_for_sm86 0.4.3-bugfix2 · RTXManager",
+      "component": "sm86",
+      "version": "0.4.3-bugfix2",
+      "bundled": false,
+      "repository": "pandaligx/RTX-FG-Manager",
+      "files": [
+        {
+          "path": "enhanced/sm86-043-bugfix2/dlssg_sm86/backend/sm86_backend.dll",
+          "size": 2827464,
+          "sha256": "f19b47b23937108d894392ece7a9df72a38434387c620757f05c9a8d833c1443",
+          "archivePath": "dlssg-0.4.3-bugfix2-component-backend-sm86_backend-f19b47b23937/dlssg_sm86/backend/sm86_backend.dll"
+        },
+        {
+          "path": "enhanced/sm86-043-bugfix2/dlssg_sm86/kernels/fg_kernels.dll",
+          "size": 20179728,
+          "sha256": "50c7c7b3a0921789f86601547d3dcdfa1eb611f28725082db1785797ee29c205",
+          "archivePath": "dlssg-0.4.3-bugfix2-component-kernels-fg_kernels-50c7c7b3a092/dlssg_sm86/kernels/fg_kernels.dll"
+        },
+        {
+          "path": "enhanced/sm86-043-bugfix2/dlssg_sm86/runtime/nvngx_dlssg.dll",
+          "size": 7506544,
+          "sha256": "cadee1aa6db3907babdc3285da2aebc4553d92b89c38ba3eae8abd8bba1bea72",
+          "archivePath": "dlssg-0.4.3-bugfix2-component-runtime-nvngx_dlssg-cadee1aa6db3/dlssg_sm86/runtime/nvngx_dlssg.dll"
+        },
+        {
+          "path": "enhanced/sm86-043-bugfix2/dlssg_sm86/sr/nvngx_dlss.dll",
+          "size": 74187376,
+          "sha256": "858ccff96360c3098db9264cd6f13d04a027e09b6ce7ad5bbc297570e824b4f2",
+          "archivePath": "dlssg-0.4.3-bugfix2-component-sr-nvngx_dlss-858ccff96360/dlssg_sm86/sr/nvngx_dlss.dll"
+        },
+        {
+          "path": "enhanced/sm86-043-bugfix2/dlssg_sm86/sr/sr_kernels.dll",
+          "size": 24672744,
+          "sha256": "fb03e75583729b96960ec414843f5d16dbac677c1c280fdf44d2c8fc191757d0",
+          "archivePath": "dlssg-0.4.3-bugfix2-component-sr-sr_kernels-fb03e7558372/dlssg_sm86/sr/sr_kernels.dll"
+        },
+        {
+          "path": "enhanced/sm86-043-bugfix2/dlssg_sm86/xefg/xefg_kernels.dll",
+          "size": 24585464,
+          "sha256": "00daa6b4e7b1373cd096960dbfa1ef3285f8221db2297c8485673b7a20bb4724",
+          "archivePath": "dlssg-0.4.3-bugfix2-component-xefg-xefg_kernels-00daa6b4e7b1/dlssg_sm86/xefg/xefg_kernels.dll"
+        },
+        {
+          "path": "enhanced/sm86-043-bugfix2/dlssg_sm86.ini",
+          "size": 2497,
+          "sha256": "db5b195d65e3ebd76401ee17789729b6e038818e68d198e32e083aca1d112830",
+          "archivePath": "dlssg-0.4.3-bugfix2-entry-version-e747a3c90816/dlssg_sm86.ini"
+        },
+        {
+          "path": "enhanced/sm86-043-bugfix2/version.dll",
+          "size": 897824,
+          "sha256": "c9d4fa4f87b4cdd5cc823b6f6e28aeceba8d16d24259c8425fcf375b3891ca23",
+          "archivePath": "dlssg-0.4.3-bugfix2-entry-version-e747a3c90816/version.dll"
+        },
+        {
+          "path": "enhanced/sm86-043-bugfix2/dlssg_sm86/LICENSE.md",
+          "size": 1065,
+          "sha256": "7537220f50c6430d953eda8bff01f0817014e604cb3607f3b62c786d070d8570",
+          "archivePath": "dlssg-0.4.3-bugfix2-notices-66773cdb6c4a/dlssg_sm86/LICENSE.md"
+        },
+        {
+          "path": "enhanced/sm86-043-bugfix2/dlssg_sm86/THIRD_PARTY_NOTICES.txt",
+          "size": 11299,
+          "sha256": "4963071aad4988b4b2323a35eb36ae0fbb23faba3d50be03cf0d85313f5206b9",
+          "archivePath": "dlssg-0.4.3-bugfix2-notices-66773cdb6c4a/dlssg_sm86/THIRD_PARTY_NOTICES.txt"
+        },
+        {
+          "path": "enhanced/sm86-043-bugfix2/dlssg_sm86/rr/nvngx_dlssd.dll",
+          "size": 79669360,
+          "sha256": "8be37e0da7a04852a84e45315f7d231ca59a3c3c71f6b4ea9680e883966b3cbf",
+          "archivePath": "dlssg-0.4.3-bugfix2-component-rr-nvngx_dlssd-8be37e0da7a0/dlssg_sm86/rr/nvngx_dlssd.dll"
+        },
+        {
+          "path": "enhanced/sm86-043-bugfix2/dlssg_sm86/rr/rr_kernels.dll",
+          "size": 7959832,
+          "sha256": "96d670c34ae0ab4dae13b5aa25dc78e3aa292556c863ef50519f306d44783a2c",
+          "archivePath": "dlssg-0.4.3-bugfix2-component-rr-rr_kernels-96d670c34ae0/dlssg_sm86/rr/rr_kernels.dll"
+        }
+      ],
+      "archive": "dlssg-0.4.3-bugfix2-complete-55151c3745e3.zip",
+      "size": 146156558,
+      "sha256": "55151c3745e3fecabb173dd3d2cf98c4c4671f5a07d3efbfc8ba83f08def1957",
+      "url": "https://github.com/pandaligx/RTX-FG-Manager/releases/download/payloads/dlssg-0.4.3-bugfix2-complete-55151c3745e3.zip",
+      "upstreams": [
+        {
+          "name": "sdli1995/dlssg_for_sm86",
+          "url": "https://github.com/sdli1995/dlssg_for_sm86",
+          "kind": "project"
+        },
+        {
+          "name": "pandaligx/RTX-FG-Manager",
+          "url": "https://github.com/pandaligx/RTX-FG-Manager",
+          "kind": "project"
+        }
+      ],
+      "contentId": "c5f3407bc06f2399637862946b64d936730e553bb4a0648dd09f0048a6ef8b8d"
+    },
+    {
+      "id": "sm86-042-stock",
+      "name": "Dlssg_for_sm86 0.4.2 · 原版",
+      "component": "sm86",
+      "version": "0.4.2",
+      "bundled": false,
+      "repository": "sdli1995/dlssg_for_sm86",
+      "files": [
+        {
+          "path": "enhanced/sm86-042-stock/dlssg_sm86/backend/sm86_backend.dll",
+          "size": 2328200,
+          "sha256": "93a1b4ac1ae0dd0853c45b59b16c3698035cc8e3a749e34c232eb579e602b8e2",
+          "archivePath": "dlssg_sm86/backend/sm86_backend.dll"
+        },
+        {
+          "path": "enhanced/sm86-042-stock/dlssg_sm86/kernels/fg_kernels.dll",
+          "size": 11875464,
+          "sha256": "9882a01f30dd65f36ea1fc6223827e6f86679b99eb09e108eacc51556eea4e18",
+          "archivePath": "dlssg_sm86/kernels/fg_kernels.dll"
+        },
+        {
+          "path": "enhanced/sm86-042-stock/dlssg_sm86/runtime/nvngx_dlssg.dll",
+          "size": 7506544,
+          "sha256": "cadee1aa6db3907babdc3285da2aebc4553d92b89c38ba3eae8abd8bba1bea72",
+          "archivePath": "dlssg_sm86/runtime/nvngx_dlssg.dll"
+        },
+        {
+          "path": "enhanced/sm86-042-stock/dlssg_sm86/sr/nvngx_dlss.dll",
+          "size": 74187376,
+          "sha256": "858ccff96360c3098db9264cd6f13d04a027e09b6ce7ad5bbc297570e824b4f2",
+          "archivePath": "dlssg_sm86/sr/nvngx_dlss.dll"
+        },
+        {
+          "path": "enhanced/sm86-042-stock/dlssg_sm86/sr/sr_kernels.dll",
+          "size": 106570376,
+          "sha256": "ea06f9e605b06f9e2644139100d38f86b976c8884c7ad05c76652f16021bb6ee",
+          "archivePath": "dlssg_sm86/sr/sr_kernels.dll"
+        },
+        {
+          "path": "enhanced/sm86-042-stock/dlssg_sm86/xefg/xefg_kernels.dll",
+          "size": 17287816,
+          "sha256": "1d9719d347e423b59400f5912fea87e6c801932810b79e74921b1a30ba7b5318",
+          "archivePath": "dlssg_sm86/xefg/xefg_kernels.dll"
+        },
+        {
+          "path": "enhanced/sm86-042-stock/dlssg_sm86.ini",
+          "size": 10480,
+          "sha256": "f87c375e80f8992d5988f4fd3434b39e7bd09f1650fffc3e64be90c43812c191",
+          "archivePath": "dlssg_sm86.ini"
+        },
+        {
+          "path": "enhanced/sm86-042-stock/version.dll",
+          "size": 815240,
+          "sha256": "8363e97250f1f4345cbf3e75344a5508262c9bbafea5ad7a7f0e2ed97742369a",
+          "archivePath": "version.dll"
+        },
+        {
+          "path": "enhanced/sm86-042-stock/dlssg_sm86/LICENSE.md",
+          "size": 1065,
+          "sha256": "7537220f50c6430d953eda8bff01f0817014e604cb3607f3b62c786d070d8570",
+          "archivePath": "LICENSE.md"
+        },
+        {
+          "path": "enhanced/sm86-042-stock/dlssg_sm86/THIRD_PARTY_NOTICES.txt",
+          "size": 10517,
+          "sha256": "6729e527a07ae224904e824bfdcdda52b6e1e80a0c5d23246d69b3804f241184",
+          "archivePath": "THIRD_PARTY_NOTICES.txt"
+        }
+      ],
+      "archive": "dlssg-release-0.4.2-x64.zip",
+      "size": 89769758,
+      "sha256": "492bbd0c8429af27cf74dabcd51f733c56993d0e2ccf176c503c19ef090b2133",
+      "url": "https://github.com/sdli1995/dlssg_for_sm86/releases/download/0.4.2/dlssg-release-0.4.2-x64.zip",
+      "upstreams": [
+        {
+          "name": "sdli1995/dlssg_for_sm86",
+          "url": "https://github.com/sdli1995/dlssg_for_sm86",
+          "kind": "project"
+        }
+      ],
+      "contentId": "7c98e1e1f5c07bdd2ffe40fcd79122cba84cc684ca779d7ce9725f37b3f57f6d"
     }
   ]
 }

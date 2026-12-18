@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from "react";
 import { notifyGlassDrag, switchChangeEvent } from "./drag";
+import { motionFrames } from "../motionFrames";
 import { onWindowVisibility, windowHidden } from "../windowVisibility";
 
 export function GlassButton({ variant = "clear", loading, disabled, icon, className = "", children, ...props }:
@@ -38,16 +39,19 @@ export function Checkbox({ checked, disabled = false, onChange, "aria-label": la
   </span>;
 }
 
-export function Switch({ checked, disabled = false, onChange, "aria-label": label }: {
-  checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void; "aria-label"?: string;
+export function Switch({ checked, disabled = false, onChange, "aria-label": label, "aria-describedby": description }: {
+  checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void; "aria-label"?: string; "aria-describedby"?: string;
 }) {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const thumb = useRef<HTMLSpanElement>(null);
   const press = useRef<{ id: number; x: number; travel: number; start: number; dragging: boolean;
-    trail: { x: number; time: number }[] } | null>(null);
+    fraction: number; frame: number; trail: { x: number; time: number }[] } | null>(null);
   const swallowClick = useRef(false);
   const stopWatchingPress = useRef<(() => void) | undefined>(undefined);
-  useLayoutEffect(() => () => stopWatchingPress.current?.(), []);
+  useLayoutEffect(() => () => {
+    stopWatchingPress.current?.();
+    if (press.current?.frame) motionFrames.cancel(press.current.frame);
+  }, []);
   const previous = useRef(checked);
   useLayoutEffect(() => {
     if (previous.current === checked) return;
@@ -57,6 +61,7 @@ export function Switch({ checked, disabled = false, onChange, "aria-label": labe
   function reset(button: HTMLButtonElement) {
     stopWatchingPress.current?.();
     stopWatchingPress.current = undefined;
+    if (press.current?.frame) motionFrames.cancel(press.current.frame);
     if (press.current && thumb.current) notifyGlassDrag(thumb.current, false);
     press.current = null;
     delete button.dataset.dragging;
@@ -73,18 +78,19 @@ export function Switch({ checked, disabled = false, onChange, "aria-label": labe
     if (disabled && buttonRef.current) cancel(buttonRef.current);
   }, [disabled]);
   return <button ref={buttonRef} type="button" className="liquid-switch" role="switch" aria-label={label} aria-checked={checked}
+    aria-describedby={description}
     data-value={checked} disabled={disabled}
     onPointerDown={e => {
       if (!e.isPrimary || e.button !== 0 || press.current) return;
       const button = e.currentTarget;
       const knob = thumb.current!;
-      const gutter = parseFloat(getComputedStyle(knob).left);
+      const gutter = parseFloat(getComputedStyle(knob).left) || 0;
       const track = button.getBoundingClientRect(), face = knob.getBoundingClientRect();
       const travel = Math.max(1, track.width - face.width - 2 * (button.clientLeft + gutter));
       const offset = face.left - track.left - button.clientLeft - gutter;
       swallowClick.current = false;
       press.current = { id: e.pointerId, x: e.clientX, travel, start: Math.max(0, Math.min(1, offset / travel)),
-        dragging: false, trail: [{ x: e.clientX, time: e.timeStamp }] };
+        dragging: false, fraction: NaN, frame: 0, trail: [{ x: e.clientX, time: e.timeStamp }] };
       const page = button.closest<HTMLElement>(".page-slot");
       const interrupt = () => cancel(button);
       const checkVisible = () => { if (windowHidden() || page?.hidden) interrupt(); };
@@ -106,15 +112,27 @@ export function Switch({ checked, disabled = false, onChange, "aria-label": labe
     onPointerMove={e => {
       const start = press.current;
       if (!start || start.id !== e.pointerId) return;
+      if (!(e.buttons & 1)) { cancel(e.currentTarget); return; }
       start.trail.push({ x: e.clientX, time: e.timeStamp });
-      while (start.trail.length > 2 && e.timeStamp - start.trail[0].time > 80) start.trail.shift();
+      while (start.trail.length > 2 && (e.timeStamp - start.trail[0].time > 80 || start.trail.length > 32)) start.trail.shift();
       const dx = e.clientX - start.x;
-      if (!start.dragging && Math.abs(dx) < 3) return;
-      start.dragging = true;
+      const button = e.currentTarget;
+      if (!start.dragging) {
+        if (Math.abs(dx) < 3) return;
+        start.dragging = true;
+        button.dataset.dragging = "";
+      }
+      // Keep every sample for flick velocity, but only render the latest position per frame.
       const fraction = Math.min(1, Math.max(0, start.start + dx / start.travel));
-      e.currentTarget.dataset.dragging = "";
-      e.currentTarget.style.setProperty("--drag-fraction", String(fraction));
-      notifyGlassDrag(thumb.current!, true);
+      if (start.fraction === fraction) return;
+      start.fraction = fraction;
+      if (start.frame) return;
+      start.frame = motionFrames.input(() => {
+        start.frame = 0;
+        if (press.current !== start || !thumb.current?.isConnected) return;
+        button.style.setProperty("--drag-fraction", String(start.fraction));
+        notifyGlassDrag(thumb.current, true);
+      });
     }}
     onPointerUp={e => {
       const start = press.current;
@@ -123,7 +141,7 @@ export function Switch({ checked, disabled = false, onChange, "aria-label": labe
       reset(e.currentTarget);
       if (start.dragging) {
         swallowClick.current = true;
-        if (e.clientY < box.top - 8 || e.clientY > box.bottom + 8) return;
+        if (e.clientX < 0 || e.clientX >= window.innerWidth || e.clientY < box.top - 8 || e.clientY > box.bottom + 8) return;
         const first = start.trail[0], elapsed = e.timeStamp - first.time;
         const speed = elapsed > 0 && elapsed <= 160 ? (e.clientX - first.x) / elapsed : 0;
         const next = Math.abs(speed) >= .11 ? speed > 0 : start.start + (e.clientX - start.x) / start.travel > .5;

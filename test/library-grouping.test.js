@@ -10,6 +10,7 @@ const vm = require('node:vm');
 // Exercise the real IPC handlers and JSON persistence, with no Electron
 // window or scanner. A new context represents a fresh app launch.
 const mainPath = path.join(__dirname, '../main.js');
+const requireFromMain = require('node:module').createRequire(mainPath);
 function launch(profile) {
   const handlers = new Map();
   vm.runInNewContext(fs.readFileSync(mainPath, 'utf8'), {
@@ -23,12 +24,7 @@ function launch(profile) {
         ipcMain: { handle: (channel, handler) => handlers.set(channel, handler) }
       };
       if (name === './package.json') return { version: 'test' };
-      if (name === './src/core/preview-fs') return require('../src/core/preview-fs');
-      if (name === './src/core/path-key') return require('../src/core/path-key');
-      if (name === './src/core/user-profile') return require('../src/core/user-profile');
-      if (name === './src/hardware-ipc') return require('../src/hardware-ipc');
-      if (name.startsWith('./src/')) return {};
-      return require(name);
+      return requireFromMain(name);
     }
   }, { filename: mainPath });
   return (channel, ...args) => handlers.get(channel)(null, ...args);

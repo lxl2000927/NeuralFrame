@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Checkbox, Select } from "../components";
 import { RangeSlider } from "../liquid-glass/controls";
 import { t } from "../i18n";
+import { workingResolution } from "./TechnicalFacts";
 import type { EngineInfo, MfgAdvanced, ResourcePreset, ResourceTier } from "../types";
 
 function StrengthControl({label, value, min, max, change}: {
@@ -34,7 +35,7 @@ export function StandaloneTuning({value,engine,resourcePreset,autoResourceTier,o
   const fields:[keyof MfgAdvanced,string,number,number,number][] = [
     ["structure","结构强度",0,2,1],["tone","色调强度",0,2,1],["character","人物强度",-1,2,-1],
   ];
-  const autoHint = autoResourceTier === "full" ? t("100% 满血") : t("75% 省显存");
+  const autoHint = workingResolution(autoResourceTier);
   const resourceOptions: [string, string][] = [
     ["auto", t("自动（按本机显存 · 当前 {0}）", [autoHint])],
     ["saving", t("省显存模式（75% 工作分辨率）")],

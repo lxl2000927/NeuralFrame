@@ -50,6 +50,13 @@ function dotInk(hex: string) {
 }
 
 type Appearance = Pick<OverlayPrefs, "theme" | "custom">;
+type AppearanceDraft = {
+  theme?: string;
+  customName?: string;
+  customAccent?: string;
+  customRemoved?: boolean;
+};
+type SaveScope = "appearance" | "hotkey" | "enabled" | "repair";
 
 function sameAppearance(a: Appearance, b: Appearance) {
   return (
@@ -57,6 +64,32 @@ function sameAppearance(a: Appearance, b: Appearance) {
     a.custom?.name === b.custom?.name &&
     a.custom?.accent === b.custom?.accent
   );
+}
+
+// Only edited fields override fresh settings from another window or a
+// partial save. Never turn a saved theme into an unrequested replacement.
+function resolveAppearance(prefs: OverlayPrefs | null, draft: AppearanceDraft): Appearance | null {
+  if (!prefs) return null;
+  if (draft.customRemoved) return {theme:draft.theme ?? "blue", custom:null};
+  const theme = draft.theme ?? prefs.theme;
+  const hasCustom = prefs.custom || theme === "custom" ||
+    draft.customName !== undefined || draft.customAccent !== undefined;
+  return {
+    theme,
+    custom:hasCustom ? {
+      name:draft.customName ?? prefs.custom?.name ?? t("我的主题"),
+      accent:draft.customAccent ?? prefs.custom?.accent ?? "#38bdf8",
+    } : null,
+  };
+}
+
+function pruneAppearanceDraft(draft: AppearanceDraft, saved: OverlayPrefs): AppearanceDraft {
+  const next = {...draft};
+  if (next.theme === saved.theme) delete next.theme;
+  if (next.customRemoved && !saved.custom) delete next.customRemoved;
+  if (next.customName === saved.custom?.name) delete next.customName;
+  if (next.customAccent === saved.custom?.accent) delete next.customAccent;
+  return next;
 }
 
 function Preview({
@@ -79,6 +112,7 @@ function Preview({
           custom,
           hotkey: keyLabel(hotkey),
           language,
+          motion: document.documentElement.dataset.motion,
           safeGraphics:
             document.documentElement.dataset.safeGraphics === "true",
         },
@@ -91,7 +125,7 @@ function Preview({
     const observer = new MutationObserver(configure);
     observer.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["data-safe-graphics"],
+      attributeFilter: ["data-safe-graphics", "data-motion"],
     });
     return () => observer.disconnect();
   }, [configure]);
@@ -131,21 +165,21 @@ export function Overlay({
   const locked = useRef(false),
     prefsRevision = useRef(0),
     libraryRevision = useRef(0);
-  const [appearance, setAppearance] = useState<Appearance | null>(null);
+  const [appearanceDraft, setAppearanceDraft] = useState<AppearanceDraft>({});
   const [windowVisible, setWindowVisible] = useState(!windowHidden());
   const [dialogError, setDialogError] = useState("");
   const [previewOpen, setPreviewOpen] = useState(false);
   const [hotkey, setHotkey] = useState<OverlayPrefs["hotkey"] | null>(null);
   const [keyError, setKeyError] = useState("");
-  const currentAppearance = appearance || prefs;
+  const currentAppearance = resolveAppearance(prefs, appearanceDraft);
   const appearanceDirty = !!(
     prefs &&
-    appearance &&
-    !sameAppearance(appearance, prefs)
+    currentAppearance &&
+    !sameAppearance(currentAppearance, prefs)
   );
   const returnRevision = useWindowReturn(
     active,
-    busy || !!hotkey || previewOpen || appearanceDirty,
+    busy || !!hotkey || previewOpen,
   );
   const capture = useRef<HTMLButtonElement>(null);
   const refreshBridge = useRef<() => void>(() => {});
@@ -161,8 +195,8 @@ export function Overlay({
         throw Error(settings.error);
       }
       setPrefs(settings.value);
-      setAppearance((current) =>
-        current && sameAppearance(current, settings.value) ? null : current,
+      setAppearanceDraft((current) =>
+        pruneAppearanceDraft(current, settings.value),
       );
     } catch (e) {
       if (revision === prefsRevision.current) setPrefsError(errorText(e));
@@ -181,7 +215,7 @@ export function Overlay({
     }
   }, []);
   useEffect(() => {
-    if (!active) return;
+    if (!active || windowHidden()) return;
     void readPrefs();
     void readLibrary();
     return () => {
@@ -214,16 +248,20 @@ export function Overlay({
         if (!disposed && request === revision) timer = setTimeout(poll, 5000);
       }
     };
-    const visibility = () => {
-      const shown = !windowHidden();
-      setWindowVisible(shown);
+    const refresh = () => {
       clearTimeout(timer);
       ++revision;
-      if (shown) void poll();
+      if (!windowHidden()) void poll();
     };
-    refreshBridge.current = visibility;
-    const unsubscribeVisibility = onWindowVisibility(visibility);
-    visibility();
+    refreshBridge.current = refresh;
+    const unsubscribeVisibility = onWindowVisibility(() => {
+      setWindowVisible(!windowHidden());
+      // Cancel immediately on hide. useWindowReturn coalesces visibility and
+      // focus notifications and restarts polling once on return.
+      if (windowHidden()) refresh();
+    });
+    setWindowVisible(!windowHidden());
+    refresh();
     return () => {
       disposed = true;
       refreshBridge.current = () => {};
@@ -239,7 +277,7 @@ export function Overlay({
     if (!active) setPreviewOpen(false);
   }, [active]);
 
-  const save = async (patch: Partial<OverlayPrefs>) => {
+  const save = async (patch: Partial<OverlayPrefs>, scope: SaveScope) => {
     if (locked.current) return false;
     locked.current = true;
     setBusy(true);
@@ -249,12 +287,16 @@ export function Overlay({
       if (!result.ok) throw Error(result.error);
       ++prefsRevision.current;
       setPrefs(result.value);
-      setAppearance((current) =>
-        current && sameAppearance(current, result.value) ? null : current,
-      );
+      const applied = scope === "appearance" || scope === "repair";
+      setAppearanceDraft(current => applied ? {} : pruneAppearanceDraft(current, result.value));
       setPrefsError("");
       setCanRepairPrefs(false);
-      message(t("叠加层设置已保存。"), "ok");
+      const saved = scope === "appearance" ? t("F8 面板外观已应用并保存。")
+        : scope === "repair" ? t("已恢复 F8 面板默认设置。")
+        : scope === "hotkey" ? t("面板快捷键已保存。") : t("后续安装选项已保存。");
+      const remaining = !applied && resolveAppearance(result.value, appearanceDraft);
+      const kept = remaining && !sameAppearance(remaining, result.value);
+      message(kept ? saved + " " + t("外观草稿已保留。") : saved, "ok");
       return true;
     } catch (e) {
       const text = errorText(e);
@@ -303,38 +345,46 @@ export function Overlay({
   const builtin = library?.overlays.find((entry) => entry.builtin);
   const customEntries =
     library?.overlays.filter((entry) => !entry.builtin) || [];
-  const stageAppearance = (next: Appearance) => {
-    setAppearance(prefs && sameAppearance(next, prefs) ? null : next);
+  const updateDraft = (updater: (current: AppearanceDraft) => AppearanceDraft) => {
+    setAppearanceDraft((current) => {
+      const next = updater(current);
+      return prefs ? pruneAppearanceDraft(next, prefs) : next;
+    });
   };
   const selectTheme = (theme: string) => {
     if (!prefs || busy) return;
     setDialogError("");
     // A hidden, invalid custom draft must not prevent applying a built-in theme.
-    // Keep the saved custom theme intact when abandoning its invalid edits.
-    const custom =
-      theme !== "custom" &&
-      currentAppearance?.custom &&
-      !currentAppearance.custom.name.trim()
-        ? prefs.custom
-        : currentAppearance?.custom;
-    stageAppearance({
-      theme,
-      custom:
-        custom ||
-        (theme === "custom"
-          ? { name: t("我的主题"), accent: "#38bdf8" }
-          : null),
+    // Keep untouched fields synced with saved preferences while preserving valid edits.
+    updateDraft((current) => {
+      const next: AppearanceDraft = { ...current, theme };
+      if (theme === "custom") {
+        delete next.customRemoved;
+      } else if (next.customName !== undefined && !next.customName.trim()) {
+        // An invalid name also invalidates the paired accent change.
+        delete next.customName;
+        delete next.customAccent;
+      }
+      return next;
     });
   };
   const editCustom = (patch: Partial<NonNullable<OverlayPrefs["custom"]>>) => {
-    if (currentAppearance?.custom)
-      stageAppearance({
-        theme: "custom",
-        custom: { ...currentAppearance.custom, ...patch },
-      });
+    if (!prefs || busy) return;
+    updateDraft((current) => {
+      const next: AppearanceDraft = { ...current, theme: "custom" };
+      delete next.customRemoved;
+      if ("name" in patch) next.customName = patch.name;
+      if ("accent" in patch) next.customAccent = patch.accent;
+      return next;
+    });
+  };
+  const removeCustomTheme = () => {
+    if (!prefs || busy) return;
+    updateDraft(() => ({ theme: "blue", customRemoved: true }));
   };
   const applyAppearance = async () => {
-    if (appearance && (await save(appearance))) setAppearance(null);
+    if (!currentAppearance || !appearanceDirty) return;
+    await save(currentAppearance, "appearance");
   };
   const connection = !bridge
     ? t("状态未知")
@@ -451,7 +501,7 @@ export function Overlay({
             <p className="error" role="alert">
               {t(prefsError)}{" "}
               <button onClick={() => void readPrefs()}>{t("重试")}</button>
-              {canRepairPrefs && <button disabled={busy} onClick={() => void save({})}>{t("恢复默认设置")}</button>}
+              {canRepairPrefs && <button disabled={busy} onClick={() => void save({}, "repair")}>{t("恢复默认设置")}</button>}
             </p>
           )}
         </div>
@@ -527,11 +577,9 @@ export function Overlay({
                     <button
                       className="icon-button danger"
                       aria-label={t("删除自定义主题")}
-                      title={t("删除自定义主题")}
+                      data-tooltip={t("删除自定义主题")}
                       disabled={busy}
-                      onClick={() =>
-                        stageAppearance({ theme: "blue", custom: null })
-                      }
+                      onClick={removeCustomTheme}
                     >
                       <Trash2 size={14} />
                     </button>
@@ -547,7 +595,7 @@ export function Overlay({
                   <button
                     disabled={busy || !appearanceDirty}
                     onClick={() => {
-                      setAppearance(null);
+                      setAppearanceDraft({});
                       setDialogError("");
                     }}
                   >
@@ -596,7 +644,7 @@ export function Overlay({
                 <Switch
                   checked={prefs.enabled}
                   disabled={busy}
-                  onChange={(checked) => void save({ enabled: checked })}
+                  onChange={(checked) => void save({ enabled: checked }, "enabled")}
                 />
                 {t("随支持的安装路线添加内置面板")}
               </label>
@@ -733,7 +781,7 @@ export function Overlay({
                       <button
                         className="icon-button danger"
                         aria-label={t("从组件库移除 {0}", [entry.name])}
-                        title={t("从组件库移除")}
+                        data-tooltip={t("从组件库移除")}
                         disabled={busy}
                         onClick={() =>
                           void action(
@@ -961,7 +1009,7 @@ export function Overlay({
                 className="primary"
                 disabled={busy || Boolean(keyError)}
                 onClick={() =>
-                  void save({ hotkey }).then((ok) => {
+                  void save({ hotkey }, "hotkey").then((ok) => {
                     if (ok) setHotkey(null);
                   })
                 }

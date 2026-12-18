@@ -55,7 +55,8 @@ test('install/restore IPC records all backends, not failures/cancels, and valida
       if (scanFails) throw new Error('Executable scan is unavailable');
       return { chosen: target, exeCandidates: [target], hasNativeDlss: true };
     } },
-    './src/core/compatibility': { assertSafeTarget() {}, hasAntiCheat: () => protectedTarget },
+    './src/core/compatibility': { assertSafeTarget() {}, hasAntiCheat: () => protectedTarget,
+      antiCheatDetails:()=>({antiCheatWarning:protectedTarget,antiCheatComponents:[]}) },
     './src/core/install-guards': { assertGameClosed: async () => {}, antiCheatPresent: () => false, gpuInfo: async () => [{}], gpuSupported: () => true, gpuModelSupported: () => true, driverSupported: () => true },
     './src/shared/install-routes': { ...require('../src/shared/install-routes'), nativeDlssPresent: () => true, routesFor: () => ['native', 'feeder', 'optiscaler'], recommendedRoute: () => 'native' },
     './src/core/runtime-components.js': { missingVCRuntime: () => [], ensureLumenite: async () => null },
@@ -101,6 +102,8 @@ test('install/restore IPC records all backends, not failures/cancels, and valida
   assert.equal(installedConfigs.length, callsBeforeWarning, 'cancel never reaches the installer');
   assert.equal(handlers.get('history')().rows.length, 4);
   assert.equal(riskDialogs.length, 3);
+  assert.match(riskDialogs.at(-1).detail,/OptiScaler fixture/);
+  assert.ok(riskDialogs.every(dialog=>dialog.defaultId===0 && dialog.cancelId===0));
   antiCheatResponse = 1; cancel = false;
   for (const route of ['native', 'feeder', 'optiscaler']) {
     const result = await handlers.get('install')(event, game, target.path, route, 'dxgi');

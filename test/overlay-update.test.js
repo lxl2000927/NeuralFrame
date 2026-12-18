@@ -8,6 +8,7 @@ const path = require('path');
 
 const { createOverlayLibrary, installationId } = require('../src/overlays');
 const gameOverlay = require('../src/game-overlay');
+const { beginManifest, saveActiveManifest: saveManifest } = require('../src/core/apply');
 
 // realpathSync only answers for a directory that exists, and the library
 // resolves install targets the same way.
@@ -43,7 +44,7 @@ function upgradeFixture(t) {
   const oldLibrary = libraryFor(2), library = libraryFor(3);
   const old = oldLibrary.install('builtin', exe);
   const target = { path:exe, bitness:64, api:'dxgi', apiLabel:'DirectX 12' };
-  const manifest = { route:'native', added:[path.basename(old.file)] };
+  const manifest = { ...beginManifest(gameDir, exe, target.api), route:'native', added:[path.basename(old.file)] };
   const plan = gameOverlay.prepare({library,target,route:'native'});
   return {root,gameDir,exe,oldLibrary,library,old,target,manifest,plan};
 }
@@ -99,13 +100,13 @@ test('Proton deploys its profile locator with the built-in add-on and rolls it b
   old.install('builtin', exe);
   assert.equal(fs.readFileSync(pointer, 'utf8'), profile);
   const target = {path:exe,bitness:64,api:'dxgi',apiLabel:'DirectX 12'};
-  const manifest = {route:'native', added:[path.basename(first.file)]};
+  const manifest = {...beginManifest(gameDir, exe, target.api), route:'native', added:[path.basename(first.file)]};
   const plan = gameOverlay.prepare({library:next, target, route:'native'});
   const change = {library:next, target, gameDir, manifest, plan};
   await assert.rejects(gameOverlay.attach({...change,saveManifest:async()=>{throw Error('abort upgrade');}}), /abort upgrade/);
   assert.ok(fs.existsSync(first.file) && fs.existsSync(pointer));
   assert.ok(!fs.existsSync(plan.file) && !fs.existsSync(plan.file+'.profile'));
-  const updated = await gameOverlay.attach({...change,saveManifest:async()=>{}});
+  const updated = await gameOverlay.attach({...change,saveManifest});
   assert.ok(!fs.existsSync(pointer));
   assert.equal(fs.readFileSync(updated.file+'.profile','utf8'), profile);
   fs.unlinkSync(updated.file);
@@ -124,7 +125,8 @@ test('planning is read-only; replacing an overlay retires only that game’s pre
   const other = f.oldLibrary.install('builtin', otherExe);
   assert.ok(fs.existsSync(f.old.file));
   assert.equal(f.plan.previous.length, 1);
-  const result = await gameOverlay.attach({...f,saveManifest: async () => {}});
+  const result = await gameOverlay.attach({...f,saveManifest});
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.gameDir, '_DLSS5_Backup', 'manifest.json'))), f.manifest);
   assert.equal(fs.existsSync(f.old.file), false);
   assert.deepEqual(f.manifest.added,[path.basename(result.file)]);
   assert.ok(fs.existsSync(other.file));
@@ -153,13 +155,14 @@ test('the change preview simulates the complete overlay upgrade without changing
   const f = upgradeFixture(t), preview = require('../src/core/preview-fs');
   await preview.simulate(async () => {
     const plan = gameOverlay.prepare({library:f.library,target:f.target,route:'native'});
-    const updated = await gameOverlay.attach({...f,plan,manifest:structuredClone(f.manifest),saveManifest:async()=>{}});
+    const updated = await gameOverlay.attach({...f,plan,manifest:structuredClone(f.manifest),saveManifest});
     assert.deepEqual(f.library.list().installations.map(r=>r.id), [updated.id]);
     assert.ok(preview.fs.existsSync(plan.file));
     assert.equal(preview.fs.existsSync(f.old.file), false);
   });
   assert.ok(fs.existsSync(f.old.file));
   assert.equal(fs.existsSync(f.plan.file), false);
+  assert.equal(fs.existsSync(path.join(f.gameDir, '_DLSS5_Backup', 'manifest.json')), false);
   assert.deepEqual(f.library.list().installations.map(r=>r.id), [f.old.id]);
 });
 
@@ -177,8 +180,8 @@ test('a backend switch removing F8 after preflight still tracks the newly instal
   const plan = gameOverlay.prepare({ library: f.oldLibrary, target: f.target, route: 'native' });
   assert.equal(plan.alreadyPresent, true);
   fs.unlinkSync(plan.file);
-  const manifest = { route: 'native', added: [] };
-  await gameOverlay.attach({ ...f, library: f.oldLibrary, manifest, plan, saveManifest: async () => {} });
+  const manifest = { ...beginManifest(f.gameDir, f.exe, f.target.api), route: 'native' };
+  await gameOverlay.attach({ ...f, library: f.oldLibrary, manifest, plan, saveManifest });
   assert.ok(fs.existsSync(plan.file));
   assert.deepEqual(manifest.added, [path.relative(f.gameDir, plan.file)]);
   assert.deepEqual(f.oldLibrary.list().installations.map(r => r.id), [f.old.id]);
@@ -205,12 +208,11 @@ test('a protected Xbox executable uses the architecture found by the game scanne
   const library = createOverlayLibrary(path.join(root, 'library'), build);
   const target = { path: exe, bitness: 64, api: 'dxgi', apiLabel: 'DirectX 12' };
   const plan = gameOverlay.prepare({ library, target, route: 'native' });
-  const manifest = { added: [] };
+  const manifest = { ...beginManifest(gameDir, exe, target.api), route: 'native' };
 
   assert.throws(() => library.install('builtin', exe), /Invalid Windows PE binary/);
   const installed = await gameOverlay.attach({
-    library, target, gameDir, manifest, plan,
-    saveManifest: async () => {}
+    library, target, gameDir, manifest, plan, saveManifest
   });
 
   assert.equal(fs.existsSync(installed.file), true);

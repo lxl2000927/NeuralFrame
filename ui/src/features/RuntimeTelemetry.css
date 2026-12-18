@@ -1,0 +1,77 @@
+.runtime-overlay-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.runtime-overlay-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.runtime-overlay-head h2 {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+
+.runtime-overlay-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.runtime-overlay-note {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.runtime-overlay-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.runtime-overlay-group-label {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.runtime-overlay-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.runtime-overlay-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--surface) 82%, transparent);
+}
+
+.runtime-overlay-chip[data-kind="loaded"] {
+  color: var(--warning-text, #d97706);
+  border-color: color-mix(in srgb, var(--warning-text, #d97706) 40%, var(--border));
+  background: color-mix(in srgb, var(--warning-text, #d97706) 10%, transparent);
+}
+
+.runtime-overlay-chip[data-kind="background"] {
+  color: var(--muted);
+}
+
+:root[data-safe-graphics="true"] .runtime-overlay-chip {
+  background: var(--surface);
+}

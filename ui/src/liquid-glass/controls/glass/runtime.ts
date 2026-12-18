@@ -8,7 +8,10 @@
 // Plain WebGL2, no dependencies. It was written on three.js (WebGPURenderer on its WebGL
 // backend, the shader as a TSL node graph), and this draws the same pixels: FRAGMENT is the GLSL
 // three made of that graph, statement for statement, with its variables given names.
+import { motionFrames } from "../../../motionFrames.ts";
 import { HANDED_ON, LIGHT, stepSpring, type Spring } from '../../engine'
+import { glassBudget, lightResponse } from '../../../motionTiming'
+import { lazyRenderer, linkLensProgram, rendererReady } from '../../lensProgram'
 import type { LensState } from './physics'
 import { glassTokens, hexToRgb, type GlassThemeName, type GlassTokens } from './tokens'
 
@@ -375,7 +378,7 @@ function setVec3(u: Vec3, hex: string) {
   u[2] = b
 }
 
-function createRuntime() {
+async function createRuntime() {
   const glCanvas = document.createElement('canvas')
   const context = glCanvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false, powerPreference: 'low-power' })
   if (!context) return null
@@ -389,27 +392,9 @@ function createRuntime() {
   let alive = false
 
   /** The program, the quad and the state every draw shares. Again after a lost context comes back. */
-  function setUp() {
-    const compile = (type: number, src: string) => {
-      const sh = gl.createShader(type)!
-      gl.shaderSource(sh, src)
-      gl.compileShader(sh)
-      return sh
-    }
-    const vs = compile(gl.VERTEX_SHADER, VERTEX)
-    const fs = compile(gl.FRAGMENT_SHADER, FRAGMENT)
-    const program = gl.createProgram()!
-    gl.attachShader(program, vs)
-    gl.attachShader(program, fs)
-    gl.bindAttribLocation(program, 0, 'aPos')
-    gl.bindAttribLocation(program, 1, 'aUv')
-    gl.linkProgram(program)
-    // A shader's own status is asked for only when linking fails (as in engine.ts).
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      if (gl.isContextLost()) return false
-      for (const sh of [vs, fs]) if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) console.warn('[liquid-glass] control shader failed to compile', gl.getShaderInfoLog(sh))
-      throw new Error('The glass shader did not link')
-    }
+  async function setUp() {
+    const program = await linkLensProgram(gl, VERTEX, FRAGMENT, ['aPos', 'aUv'])
+    if (!program) return false
     gl.useProgram(program)
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer())
     gl.bufferData(gl.ARRAY_BUFFER, QUAD, gl.STATIC_DRAW)
@@ -435,7 +420,8 @@ function createRuntime() {
     gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE)
     return true
   }
-  alive = setUp()
+  alive = await setUp()
+  if (!alive) return null
 
   /** Uploads a layer into its texture (made on first use), the backdrop with its mipmaps for the blur. */
   function upload(tex: WebGLTexture | null, unit: number, layer: HTMLCanvasElement, mipmapped: boolean) {
@@ -460,7 +446,7 @@ function createRuntime() {
   // at rest it stops completely, and whatever can change a control wakes it.
   let raf = 0
   const wake = () => {
-    if (!raf && views.size && !document.hidden && !document.documentElement.hasAttribute('data-window-hidden')) raf = requestAnimationFrame(tick)
+    if (!raf && views.size && !document.hidden && !document.documentElement.hasAttribute('data-window-hidden')) raf = motionFrames.paint(tick)
   }
 
   // A lost context takes the program and every texture with it. When it comes back they are
@@ -477,8 +463,13 @@ function createRuntime() {
     }
     glW = glCanvas.width
     glH = glCanvas.height
-    alive = setUp()
-    wake()
+    void setUp().then(ready => {
+      alive = ready && !gl.isContextLost()
+      if (alive) {
+        document.dispatchEvent(new Event(rendererReady))
+        wake()
+      }
+    }, () => { alive = false })
   })
 
   const io = new IntersectionObserver((entries) => {
@@ -495,7 +486,7 @@ function createRuntime() {
   // The desktop adapter invalidates active views on theme change.
 
   function resizeLayers(v: View, spec: GlassViewSpec) {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2)
+    const dpr = glassBudget.pixelRatio(window.devicePixelRatio, document.documentElement.dataset.motion === 'full', spec.width * spec.height)
     const devW = Math.max(2, Math.round(spec.width * dpr))
     const devH = Math.max(2, Math.round(spec.height * dpr))
     if (devW === v.devW && devH === v.devH && dpr === v.dpr) return false
@@ -799,11 +790,12 @@ function createRuntime() {
   let last = 0
   function tick(now: number) {
     raf = 0
+    if (last) glassBudget.sample(now)
     const dt = last ? Math.min((now - last) / 1000, 1 / 30) : 1 / 60
     last = now
     const mixTarget = pointer.active ? 1 : 0
     const mixBefore = pointer.mix
-    pointer.mix = reducedMotion.matches ? mixTarget : pointer.mix + (mixTarget - pointer.mix) * Math.min(1, dt * 6)
+    pointer.mix = reducedMotion.matches ? mixTarget : pointer.mix + (mixTarget - pointer.mix) * lightResponse(dt)
     if (Math.abs(pointer.mix - mixTarget) < 0.002) pointer.mix = mixTarget
     const relight = pointer.moved || pointer.mix !== mixBefore
     pointer.moved = false
@@ -884,7 +876,7 @@ function createRuntime() {
             input?.abort()
             input = null
             io.disconnect()
-            cancelAnimationFrame(raf)
+            motionFrames.cancel(raf)
             raf = last = 0
             pointer.active = pointer.moved = false
             pointer.mix = 0
@@ -897,13 +889,4 @@ function createRuntime() {
   }
 }
 
-let runtime: ReturnType<typeof createRuntime> | undefined
-
-/** Lazily creates the shared renderer (client only). */
-export function getGlassRuntime() {
-  if (document.hidden || document.documentElement.dataset.safeGraphics !== 'false' || document.documentElement.hasAttribute('data-window-hidden')) return null
-  if (runtime === undefined) {
-    try { runtime = createRuntime() } catch { runtime = null }
-  }
-  return runtime
-}
+export const getGlassRuntime = lazyRenderer(createRuntime).get

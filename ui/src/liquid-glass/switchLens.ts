@@ -1,5 +1,6 @@
 import { drawTrack, scaleOptics } from "./controls/glass/draw";
-import { PRESS, pressedLens, saturate, sliderOptics, stepSpring } from "./controls/glass/physics";
+import { SPRINGS, stepSpring } from "./engine";
+import { pressedLens, saturate, sliderOptics } from "./controls/glass/physics";
 import { getGlassRuntime, type GlassViewHandle, type GlassViewSpec } from "./controls/glass/runtime";
 
 const margin = { x: 60, top: 50, bottom: 130 };
@@ -17,13 +18,16 @@ export function mountSwitchLens(thumb: HTMLElement, removed: () => void,
   const knob = { w: parseFloat(face.width) / unit, h: parseFloat(face.height) / unit };
   const pad = parseFloat(face.left) / unit, travel = track.w - knob.w - 2 * pad;
   const expanded = { w: knob.w * lensScale, h: knob.h * lensScale };
-  const optics = { ...scaleOptics(sliderOptics, expanded.h / 120), refraction: 26, cornerRadius: 999 };
+  const optics = { ...scaleOptics(sliderOptics, expanded.h / 120), refraction: 24, dispersion: .08, cornerRadius: 999 };
   const runtime = getGlassRuntime();
   if (!runtime) return;
   const canvas = document.createElement("canvas");
   canvas.className = "switch-lens";
   canvas.setAttribute("aria-hidden", "true");
-  const state = { x: Number(typeof initial === "boolean" ? initial : button.ariaChecked === "true"), v: 0 };
+  // The CSS thumb may already be halfway across the track on a cold first drag.
+  const fraction = button.style.getPropertyValue("--drag-fraction");
+  const start = fraction ? Number(fraction) : Number(typeof initial === "boolean" ? initial : button.ariaChecked === "true");
+  const state = { x: start, v: 0 };
   const press = { x: 0, v: 0 };
   let held = false, dragTo: number | null = null, lastX = NaN, bgKey = "";
   let view: GlassViewHandle | null = null;
@@ -39,10 +43,14 @@ export function mountSwitchLens(thumb: HTMLElement, removed: () => void,
     height: (track.h + margin.top + margin.bottom) * unit,
     unit, cursorLight: true, hasFg: false, lost: dispose,
     step(dt) {
+      if (!button.isConnected || !canvas.isConnected || button.closest("[hidden], [inert]")) {
+        dispose();
+        return false;
+      }
       const target = dragTo ?? Number(button.ariaChecked === "true");
       const crossing = dragTo === null && Math.abs(state.x - target) > .08;
-      const moving = stepSpring(state, target, dragTo === null ? 15 : 40, dragTo === null ? .7 : 1, dt);
-      const swelling = stepSpring(press, held || crossing ? 1 : 0, PRESS.omega, PRESS.zeta, dt);
+      const moving = stepSpring(state, target, dragTo === null ? SPRINGS.slide : SPRINGS.drag, dt);
+      const swelling = stepSpring(press, held || crossing ? 1 : 0, SPRINGS.press, dt);
       if (!held && dragTo === null && !moving && !swelling) dispose();
       return moving || swelling;
     },

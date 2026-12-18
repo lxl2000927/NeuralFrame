@@ -72,8 +72,12 @@ module.exports = async function checkMenuMotion(page) {
   // A portal whose anchor has moved must leave immediately, even with motion on.
   for (const event of ['resize', 'blur']) {
     await select.click();
-    await page.evaluate(type => window.dispatchEvent(new Event(type)), event);
-    assert.equal(await page.locator('.select-popup').count(), 0);
+    const removed = await select.evaluate((button, type) => {
+      const popup = document.querySelector('.select-popup');
+      window.dispatchEvent(new Event(type));
+      return !!popup && !popup.isConnected && button.getAttribute('aria-expanded') === 'false';
+    }, event);
+    assert.equal(removed, true, event + ' must remove the portal before returning to Chromium');
   }
   await select.click();
   const moved = await select.evaluate(button => {

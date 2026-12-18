@@ -18,22 +18,29 @@ function assertModelVersion(version) {
 const key = value => path.resolve(value).toLowerCase();
 const digest = file => crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
 const statusHashes = new Map();
+const STATUS_SETTLE_MS = 2000;
 function matchesReceipt(file, sha256) {
   try {
     const stat = fs.lstatSync(file);
     if (!stat.isFile() || !/^[a-f0-9]{64}$/.test(sha256)) return false;
     if (previewActive()) return digest(file) === sha256;
-    // A version switch can preserve the old file size and Windows timestamps.
-    // A new deployment receipt must verify its own bytes before reusing a status result.
+    // Rapid same-size edits and repairs can share a Windows timestamp. Only
+    // cache a verified match after the file is older than a coarse write tick.
+    // The receipt hash also prevents reuse across version switches.
+    const settled = Date.now() - Math.max(stat.mtimeMs,stat.ctimeMs) >= STATUS_SETTLE_MS;
     const stamp = [sha256,stat.dev,stat.ino,stat.size,stat.mtimeMs,stat.ctimeMs].join(':');
-    let cached = statusHashes.get(file);
-    if (!cached || cached.stamp !== stamp) {
-      cached = {stamp,sha256:digest(file)};
+    if (settled && statusHashes.get(file) === stamp) return true;
+    statusHashes.delete(file);
+    if (digest(file) !== sha256) return false;
+    if (settled) {
       if (statusHashes.size >= 256) statusHashes.delete(statusHashes.keys().next().value);
-      statusHashes.set(file,cached);
+      statusHashes.set(file,stamp);
     }
-    return cached.sha256 === sha256;
-  } catch { return false; }
+    return true;
+  } catch {
+    if (!previewActive()) statusHashes.delete(file);
+    return false;
+  }
 }
 function readConfig(file) {
   if (fs.statSync(file).size > 2 * 1024 * 1024) throw fail('Encore 配置超过读取上限。');
@@ -171,12 +178,15 @@ async function install(options, log = () => {}) {
   if (ownProxy && !PROXIES.includes(ownProxy)) throw fail('Encore 加载器记录无效。');
   const reservations = [];
   const proxy = ownProxy || PROXIES.find(name => {
-    const reason = require('./reserved-proxies').reservation(full(name));
+    const reason = require('./reserved-proxies').unavailable(full(name));
     if (reason) reservations.push(reason);
-    return !reason && !fs.existsSync(full(name));
+    return !reason;
   });
   if (!proxy) throw fail(['Encore 可用加载文件均被占用，请保留现有插件。', ...reservations].join(' '));
-  for (const reason of reservations) previewActive()?.notices.add(reason);
+  if (reservations.length && previewActive()) {
+    for (const reason of reservations) previewActive().notices.add(reason);
+    previewActive().notices.add(`保留现有入口，Encore 将使用 ${proxy}。`);
+  }
   // Refuse a second unknown Encore/FG engine instead of loading two hooks.
   for (const folder of [bin,path.join(bin,'plugins'),path.join(bin,'scripts')]) {
     if (!fs.existsSync(folder)) continue;

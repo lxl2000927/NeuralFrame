@@ -1,7 +1,7 @@
 'use strict';
 
 const path = require('node:path');
-const crypto = require('node:crypto');
+const {digest} = require('./runtime-components');
 const { fs, active: previewActive } = require('./preview-fs');
 const { safePath } = require('./file-journal');
 const pe = require('./pe');
@@ -13,6 +13,8 @@ const pairedHost = hostPack.files.find(item=>item.path.endsWith('/OptiScaler.dll
 // Only the paired dashdogy builds implement XeFG output on Vulkan.
 const hosts = new Map([
   [pairedHost.size,{sha256:pairedHost.sha256,vulkan:true}],
+  // Existing signed redistributions of the same release remain paired.
+  [28620960,{sha256:'dd64e1b13642ab118a9edded86e1c7b4e72e8712d5644933eb13359a0e3bc196',vulkan:true,legacy:true}],
   [27644928, {sha256:'5a09bcd8733d6192a444d539727b6a06f65e5b5b8f0fe1b87c04f04c9791e8a6', vulkan:false}],
   [28182016, {sha256:'8ea15eecb3066fcb67485a57c951883b6fe4e8809df889a2a5e6d6b759974d0f', vulkan:false}], // nightly-20261118
   [27722752, {sha256:'3545cb32e4d09854a5f06f9df47a0d29adb6b7bede7b2a0ed0ab64ba837c1721', vulkan:true}],
@@ -47,7 +49,7 @@ function fingerprint(file, stat, cached) {
   const stamp = [stat.dev, stat.ino, stat.size, stat.ctimeMs, stat.mtimeMs].join(':');
   const proof = cached && proofs.get(file);
   if (proof && proof.stamp === stamp) return proof.sha;
-  const sha = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  const sha = digest(file);
   if (cached) {
     if (proofs.size >= 128) proofs.delete(proofs.keys().next().value);
     proofs.set(file, {stamp, sha});
@@ -68,7 +70,11 @@ function configText(file, keys = hostKeys) {
   // Both paired OptiScaler lineages read this file with CSimpleIniA.
   // Accept the same UTF-8 BOM that it strips; UTF-16 leaves embedded NULs.
   const text = new TextDecoder('utf-8', {fatal:true}).decode(bytes);
-  if (text.includes('\0') || !/^\s*\[[^\]]+\]/m.test(text)) return null;
+  return parseConfig(text,keys);
+}
+
+function parseConfig(text,keys) {
+  if (/[\0]|\r(?!\n)/.test(text) || !/^\s*\[[^\]]+\]/m.test(text)) return null;
   // The field editor acts on the first section/key. A later duplicate can
   // leave the real host using a different value after an apparent success.
   const seen = new Set();
@@ -139,7 +145,7 @@ function hostFile(exePath, cached = true) {
       if (found) return null;
       // Upstream's installer recommends winmm for Vulkan. Other proxy names
       // require a matching EXE import to identify a Vulkan loading path.
-      found = {name, sha256:host.sha256, paired:host.sha256===pairedHost.sha256,
+      found = {name, sha256:host.sha256, paired:!!host.legacy || host.sha256===pairedHost.sha256,
         support:host.vulkan && (name === 'winmm.dll' || imports.has(name)) ? 'dx12-vulkan' : 'dx12'};
     }
     if (!found) return null;
@@ -228,15 +234,16 @@ async function deploy({gameDir,exePath,api,apiLabel,bitness,target,graphics = {}
   if (graphics.upgradeHost) {
     const current=hostFile(exePath,false);
     if (!current) throw fail('OptiScaler 宿主已变化，请重新预览。');
-    if (current.sha256!==pairedHost.sha256) {
+    if (!current.paired) {
       const dest=local(current.name);
       assertHostUnclaimed(gameDir,exePath,dest);
       await copy(checkedSource(hostPack,pairedHost),dest,pairedHost.sha256,true);
       if (!matches(dest,pairedHost,false)) throw fail('配套宿主指纹不匹配。');
       hostUpgrade={rel:path.relative(gameDir,dest),original:current.sha256};
-      const noticeItem=hostPack.files.find(f=>f.path.endsWith('.txt'));
-      const destNotice=local('OptiScaler/plugins/MFG-Unlocker-Host-NOTICES.txt');
-      if (!matches(destNotice,noticeItem,false)) await copy(checkedSource(hostPack,noticeItem),destNotice,noticeItem.sha256);
+      for (const noticeItem of hostPack.files.filter(f=>f.path.endsWith('.txt'))) {
+        const destNotice=local('OptiScaler/plugins/MFG-Unlocker-Host-'+path.basename(noticeItem.path));
+        if (!matches(destNotice,noticeItem,false)) await copy(checkedSource(hostPack,noticeItem),destNotice,noticeItem.sha256);
+      }
     }
   }
   return {providerDir:path.relative(gameDir, local('OptiScaler/plugins')), providerVersion:selected?.version || engine.version,
@@ -266,4 +273,4 @@ function inspect(gameDir,manifest,userDataDir) {
   return state;
 }
 
-module.exports = {hostFile, detectHost, assertHostUnclaimed, deploy, inspect, matches, defaultPath, configText, hostFilterKeys, acceptsProcess, acceptsFrameGenInput};
+module.exports = {hostFile, detectHost, assertHostUnclaimed, deploy, inspect, matches, defaultPath, configText, parseConfig, hostFilterKeys, acceptsProcess, acceptsFrameGenInput};

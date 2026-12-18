@@ -244,8 +244,8 @@ test('sm86 selects scoped stock NGX files and plug-ins independently and restore
   const opts={...f.options,route:'sm86'};
   const kinds=['sr','rr','fg','streamline'];
   assert.deepEqual(new Set((await scanGame(f.gameDir,f.exePath)).chosen.sm86NativeKinds),new Set(kinds));
-  assert.deepEqual(requiredPacks({route:'sm86',config:{}}),['sm86']);
-  assert.deepEqual(requiredPacks({route:'sm86',config:{graphics:{nativeRuntimes:kinds}}}),['sm86','sm86-native-sr','rr-modern','sm86-native-fg','sm86-native-streamline']);
+  assert.deepEqual(requiredPacks({route:'sm86',config:{}}),['sm86-043-bugfix2-stock']);
+  assert.deepEqual(requiredPacks({route:'sm86',config:{graphics:{nativeRuntimes:kinds}}}),['sm86-043-bugfix2-stock','sm86-native-sr','rr-modern','sm86-native-fg','sm86-native-streamline']);
   const install=selection=>backend.install({...opts,graphics:{nativeRuntimes:selection}});
   const {result}=await simulate(()=>install(kinds));
   assert.equal(Object.keys(result.graphicsRoute.nativeFiles).length,8);

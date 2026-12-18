@@ -115,6 +115,8 @@ test('an optional 1.7.2 host upgrade previews the original path, preserves its b
   assert.equal(sha(dest),old);
   await backends.install(opts);
   assert.equal(sha(dest),sha(paired));
+  for (const file of ['SOURCE.txt','LICENSE.txt'])
+    assert.equal(sha(f.local('OptiScaler/plugins/MFG-Unlocker-Host-'+file)),sha(path.join(payloadDir,'enhanced/xemfg-host',file)));
   assert.ok(graphics.inspect(f.gameDir,backends.readManifest(f.gameDir)).upgradeHost);
   await backends.install(opts);
   fs.appendFileSync(dest,'player modification');
@@ -128,6 +130,8 @@ test('an optional 1.7.2 host upgrade previews the original path, preserves its b
   fs.unlinkSync(receipt);
   assert.ok(await backends.restore(f.gameDir));
   assert.equal(sha(dest),old);
+  for (const file of ['SOURCE.txt','LICENSE.txt'])
+    assert.equal(fs.existsSync(f.local('OptiScaler/plugins/MFG-Unlocker-Host-'+file)),false);
 });
 
 test('standalone conflicts, protected targets and missing inputs stop the ASI route before changing the host',async t => {

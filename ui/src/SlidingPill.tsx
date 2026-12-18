@@ -1,22 +1,26 @@
 import { useLayoutEffect, useRef } from "react";
 import { onWindowVisibility, windowHidden } from "./windowVisibility";
-import { bindPillDrag, pillControls, type DragAxis, type PillRect } from "./pillDrag";
-import { notifyGlassDrag } from "./liquid-glass/drag";
+import { bindPillDrag, pillControls, trackBorder, type DragAxis, type PillRect, type ReleaseVelocity } from "./pillDrag";
+import { slideDuration } from "./motionTiming";
 
 export function SlidingPill({ activeSelector, activeKey, kind = "tab", revealInline = false, dragAxis }: {
   activeSelector: string;
   activeKey: string;
-  kind?: "nav" | "tab";
+  kind?: "nav" | "tab" | "segment";
   revealInline?: boolean;
   dragAxis?: DragAxis;
 }) {
   const pillRef = useRef<HTMLSpanElement>(null);
+  const positionedKey = useRef(activeKey);
   const syncSelection = useRef<() => void>(undefined);
 
   useLayoutEffect(() => {
     const pill = pillRef.current!;
     const track = pill.parentElement!;
     let last: PillRect | undefined;
+    // This is a live declaration. Read it after binding the gesture styles.
+    const trackStyle = getComputedStyle(track);
+    let border: ReturnType<typeof trackBorder>;
 
     function applyClip(box: PillRect | undefined, targetEl?: HTMLElement | null) {
       if (!box?.width || !box.height || track.hasAttribute("data-dragging")) {
@@ -37,17 +41,18 @@ export function SlidingPill({ activeSelector, activeKey, kind = "tab", revealInl
       else pill.style.removeProperty("clip-path");
     }
 
-    function place(box: PillRect | undefined, animate: boolean, reveal: boolean, targetEl?: HTMLElement | null) {
+    function place(box: PillRect | undefined, animate: boolean, reveal: boolean, targetEl?: HTMLElement | null,
+      release?: ReleaseVelocity, trackRect?: DOMRect) {
       if (!box?.width || !box.height) {
         last = undefined;
         delete track.dataset.pillReady;
         return;
       }
-      const bounds = track.getBoundingClientRect();
-      const left = box.x - bounds.left - track.clientLeft;
+      const bounds = trackRect ?? track.getBoundingClientRect();
+      const left = box.x - bounds.left - border.left;
       const next = {
-        x: left + track.scrollLeft, y: box.y - bounds.top - track.clientTop + track.scrollTop,
-        width: box.width, height: box.height,
+        x: left + track.scrollLeft, y: box.y - bounds.top - border.top + track.scrollTop,
+        width: box.width, height: box.height, stretchX:box.stretchX, stretchY:box.stretchY,
       };
       if (revealInline && reveal && track.scrollWidth > track.clientWidth) {
         // Scroll only the strip. A verification link may have focused a control in the panel.
@@ -55,17 +60,36 @@ export function SlidingPill({ activeSelector, activeKey, kind = "tab", revealInl
         if (delta) track.scrollLeft += delta;
       }
       const samePos = last && Math.abs(last.x - next.x) < 0.5 && Math.abs(last.y - next.y) < 0.5 &&
-          Math.abs(last.width - next.width) < 0.5 && Math.abs(last.height - next.height) < 0.5;
+          Math.abs(last.width - next.width) < 0.5 && Math.abs(last.height - next.height) < 0.5 &&
+          last.stretchX === next.stretchX && last.stretchY === next.stretchY;
       // Only clip immediately on instant/scroll/resize updates; animated slides sync clip-path on transitionend.
       if (!animate || !last || samePos) applyClip(box, targetEl);
       else pill.style.removeProperty("clip-path");
       // ResizeObserver also delivers an initial notification. An unchanged destination
       // must not turn off a selection transition already in flight.
       if (samePos) return;
+      if (last && animate) {
+        const from = pill.getBoundingClientRect();
+        const dx = box.x - from.x, dy = box.y - from.y;
+        const distance = Math.hypot(dx, dy);
+        // CSS retargets the in-flight transform. Only carry velocity towards the
+        // actual hit target, never fling a selection past the user's release.
+        const speed = release ? (dx * release.x + dy * release.y) / Math.max(1, distance) : 0;
+        const duration = Math.max(dragAxis === "vertical" && !release ? 240 : 0, slideDuration(distance, !!release));
+        pill.style.setProperty("--slide-duration", duration + "ms");
+        if (release) {
+          const launch = Math.max(.28, Math.min(.86, .48 + speed * .2));
+          const rebound = !revealInline && distance < 140 ? 1.15 : 1;
+          pill.style.setProperty("--ease-slide", `cubic-bezier(.18,${launch},.3,${rebound})`);
+        } else pill.style.removeProperty("--ease-slide");
+      }
       pill.toggleAttribute("data-instant", !last || !animate);
       if (last?.width !== next.width) pill.style.width = `${next.width}px`;
       if (last?.height !== next.height) pill.style.height = `${next.height}px`;
-      pill.style.transform = `translate3d(${next.x}px, ${next.y}px, 0)`;
+      const scale = next.stretchX || next.stretchY
+        ? ` scale(${1 + (next.stretchX || 0)}, ${1 + (next.stretchY || 0)})`
+        : " scale(var(--hold-x, 1), var(--hold-y, 1))";
+      pill.style.transform = `translate3d(${next.x}px, ${next.y}px, 0)${scale}`;
       if (!last) track.dataset.pillReady = "true";
       last = next;
     }
@@ -79,26 +103,26 @@ export function SlidingPill({ activeSelector, activeKey, kind = "tab", revealInl
         place(active?.getBoundingClientRect(), animate, reveal, active);
       }
     }
-    const drag = dragAxis && bindPillDrag(track, dragAxis, box => {
-      place(box, false, false);
-      notifyGlassDrag(pill, true);
-    }, target => {
-      notifyGlassDrag(pill, false);
+    const drag = dragAxis && bindPillDrag(track, pill, dragAxis, (box, bounds) => place(box, false, false, null, undefined, bounds), (target, velocity) => {
       if (!visible()) return;
       const dest = target ?? selected();
-      place(dest?.getBoundingClientRect(), true, !!target, dest);
+      place(dest?.getBoundingClientRect(), true, !!target, dest, velocity);
       if (target) {
         target.focus({ preventScroll: true });
         if (!target.matches(activeSelector)) target.click();
       }
     });
     syncSelection.current = () => { if (visible()) position(true, true); };
-    const resize = new ResizeObserver(() => position(false, true));
+    const resize = new ResizeObserver(() => {
+      border = trackBorder(trackStyle);
+      position(false, true);
+    });
     const resume = () => {
       resize.disconnect();
       drag?.cancel();
       last = undefined;
       if (!visible()) { delete track.dataset.pillReady; return; }
+      border = trackBorder(trackStyle);
       position(false, true);
       resize.observe(track);
       track.querySelectorAll(pillControls).forEach(control => resize.observe(control));
@@ -137,7 +161,10 @@ export function SlidingPill({ activeSelector, activeKey, kind = "tab", revealInl
   useLayoutEffect(() => {
     const track = pillRef.current?.parentElement;
     if (track) track.dataset.value = activeKey;
-    syncSelection.current?.();
+    if (positionedKey.current !== activeKey) {
+      positionedKey.current = activeKey;
+      syncSelection.current?.();
+    }
   }, [activeKey, activeSelector, revealInline]);
-  return <span ref={pillRef} className="sliding-pill" aria-hidden="true" data-kind={kind} />;
+  return <span ref={pillRef} className={kind === "segment" ? "segment-thumb" : "sliding-pill"} aria-hidden="true" data-kind={kind} />;
 }

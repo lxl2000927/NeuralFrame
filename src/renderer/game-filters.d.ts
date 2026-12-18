@@ -1,5 +1,7 @@
 import type { Game } from "../../ui/src/types";
 export function matchesQuery(game: Game, query: string, launcherLabel?: string): boolean;
+export function exeNamesFor(game: Game): string[];
+export function matchedExecutable(game: Game, query: string): string | undefined;
 
 export function matches(
   game: Game,

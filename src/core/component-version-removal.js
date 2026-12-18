@@ -1,6 +1,5 @@
 'use strict';
 const fs = require('node:fs');
-const path = require('node:path');
 const {digest, safe, fail, runtimeCaches, installedPackageReferences} = require('./component-library');
 const {DEFINITIONS} = require('./component-definitions');
 
@@ -93,7 +92,7 @@ async function versionInventory(library, runtime, {gameDirs = [], optiVersions =
     const ids = [v.id,...v.packageIds];
     if (unreadable || ids.some(id => refs.uncertain.has(id))) v.reason = unverified;
     else if (ids.some(id => refs.referenced.has(id)) || identityFiles.get(v.id).some(f => hashes.has(f.sha256)) ||
-        usedBuilds.has(v.pack?.id) || (v.component === 'optiscaler' && (usedOpti.has(v.version) || usedOpti.has(v.optiVersion))) ||
+        usedBuilds.has(v.pack?.id) || (v.component === 'optiscaler' && usedOpti.has(v.optiVersion || v.version)) ||
         usedLegacy.has(v.component)) v.reason = inUse;
   }
   return versions;

@@ -80,11 +80,12 @@ export function ActionMenu({ children, label = "更多操作", triggerRef }: {
 }
 
 type Scope = NonNullable<Parameters<typeof applyPatch>[2]>;
-export function GraphicsActions({ draft, status, configured, changed, busy, canRestore, undo, apply, restore, rescan, setupAction, setupBlocked, setupBlockedReason, applyIssue, menuPreset }: {
+export function GraphicsActions({ draft, status, configured, changed, busy, canRestore, undo, apply, restore, rescan, setupAction, parametersOnly, setupBlocked, setupBlockedReason, applyIssue, menuPreset }: {
   draft?: Draft | null; status?: Status; configured?: boolean; changed: boolean; busy: boolean; canRestore: boolean;
   undo: () => void; apply: (scope: Scope) => void; restore: () => void;
   rescan: () => void;
   setupAction?: () => void;
+  parametersOnly?: boolean;
   setupBlocked: boolean;
   setupBlockedReason?: string;
   menuPreset: ReactNode;
@@ -115,7 +116,7 @@ export function GraphicsActions({ draft, status, configured, changed, busy, canR
       <button className="primary" title={blockedReason}
         disabled={primaryBlocked}
         onClick={() => setupAction ? setupAction() : apply(enableBoth ? "enableBoth" : "changed")}>
-        {t(setupAction ? (changed ? "预览并应用安装方式" : "预览推荐方案") : enableBoth ? "一键启用神经渲染与补帧" : "预览并应用")}
+        {t(parametersOnly ? "预览并应用参数" : setupAction ? (changed ? "预览并应用安装方式" : "预览推荐方案") : enableBoth ? "一键启用神经渲染与补帧" : "预览并应用")}
       </button>
     )}
     <ActionMenu>

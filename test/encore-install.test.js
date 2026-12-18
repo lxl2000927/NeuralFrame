@@ -17,6 +17,27 @@ function fixture(t, renderer='D3D12CreateDevice') {
     payloadDir:payload.root,gpuName:'NVIDIA GeForce RTX 4070 Laptop GPU',encoreSettings:{...config.DEFAULTS,mfgMode:'x3'}};
   return {root,gameDir,exePath,options,reviews:new ComponentReview(path.join(root,'profile'))};
 }
+test('Encore revalidates resolved DLSS-G prerequisites and refuses a denied directory before installation',async t=>{
+  const f=fixture(t);
+  let build=19041;
+  const checks=require('../src/core/game-preflight').createGamePreflight({platform:'win32',
+    probe:async()=>({build,hags:{preference:'disabled',effective:'unknown'}})}).review;
+  const review=new ComponentReview(path.join(f.root,'profile'),undefined,undefined,{checks});
+  const work=async()=>({ok:true,manifest:await backends.install(f.options)});
+  const request={kind:'enhanced',config:{route:'encore',encore:f.options.encoreSettings}};
+  const run=token=>review.run(f.gameDir,request,work,token);
+  const {preview}=await run();
+  assert.ok(preview.checks.some(c=>c.id==='dlssg-hags-preference-disabled' && c.level==='warn'));
+  assert.ok(!preview.checks.some(c=>c.level==='block'));
+  build=19040;
+  const result=await run(preview.token);
+  assert.equal(result.outcome,'notStarted');
+  assert.ok(result.checks.some(c=>c.id==='dlssg-windows-build' && c.level==='block'));
+  assert.deepEqual(fs.readdirSync(f.gameDir),[path.basename(f.exePath)]);
+  build=19041;
+  await require('./fixtures/denied-target').assertDeniedTarget(t,f.gameDir,f.gameDir,run);
+});
+
 test('Cyberpunk reserves virtual mod proxy names before Encore previews or writes them',async t=>{
   const f=fixture(t);
   const exe=path.join(f.gameDir,'Cyberpunk2077.exe');
@@ -332,6 +353,42 @@ test('Encore preserves the installed version until explicitly selected, previews
   assert.equal(hash(fs.readFileSync(proxy)),entries[1].sha256);assert.equal(fs.readFileSync(json,'utf8'),updated);
   await backends.restore(f.gameDir);assert.equal(fs.existsSync(proxy),false);assert.equal(fs.existsSync(json),false);assert.ok(fs.existsSync(native));
 });
+test('Encore notices edits and repairs inside one timestamp tick and reuses only stable verified hashes', async t=>{
+  const f=fixture(t);
+  await backends.install(f.options);
+  const scan=await scanGame(f.gameDir),receipt=backends.readManifest(f.gameDir);
+  const file=path.join(f.gameDir,'sl.common.dll'), original=fs.readFileSync(file);
+  const altered=Buffer.from(original);
+  altered[0]^=1;
+  const stat=fs.lstatSync, read=fs.readFileSync;
+  const tick=Date.now();
+  let stamp=tick, reads=0;
+  t.mock.method(Date,'now',()=>tick);
+  t.mock.method(fs,'lstatSync',(name,...args)=>{
+    const s=stat(name,...args);
+    if(name===file) Object.assign(s,{mtimeMs:stamp,ctimeMs:stamp});
+    return s;
+  });
+  t.mock.method(fs,'readFileSync',(name,...args)=>{
+    if(name===file) reads++;
+    return read(name,...args);
+  });
+  const check=()=>encore.inspect(f.gameDir,scan,receipt).filesPresent;
+  assert.equal(check(),true);
+  fs.writeFileSync(file,altered);
+  assert.equal(check(),false,'same-tick modification');
+  fs.writeFileSync(file,original);
+  assert.equal(check(),true,'same-tick repair');
+  fs.writeFileSync(file,altered);
+  stamp=tick-10000;
+  assert.equal(check(),false);
+  fs.writeFileSync(file,original);
+  assert.equal(check(),true,'a prior mismatch must not hide a repair');
+  const verifiedReads=reads;
+  assert.equal(check(),true);
+  assert.equal(reads,verifiedReads,'unchanged settled files share the verified status');
+});
+
 test('Encore does not silently replace a missing or unrecognized installed engine and reports drift',async t=>{
   const f=fixture(t);await backends.install(f.options);
   const scan=await scanGame(f.gameDir),receipt=backends.readManifest(f.gameDir);

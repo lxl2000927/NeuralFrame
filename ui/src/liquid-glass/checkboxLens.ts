@@ -1,5 +1,6 @@
 import { roundRect, scaleOptics } from "./controls/glass/draw";
-import { lerp, pressedLens, saturate, sliderOptics, stepSpring } from "./controls/glass/physics";
+import { SPRINGS, stepSpring } from "./engine";
+import { lerp, pressedLens, saturate, sliderOptics } from "./controls/glass/physics";
 import { getGlassRuntime, type GlassViewHandle, type GlassViewSpec } from "./controls/glass/runtime";
 
 const boxDesign = 76;
@@ -107,8 +108,8 @@ export function mountCheckboxLens(
         return false;
       }
       const target = Number(input.checked);
-      const filling = stepSpring(fill, target, 26, 0.85, dt);
-      const swelling = stepSpring(press, held ? 1 : 0, 20, 0.65, dt);
+      const filling = stepSpring(fill, target, SPRINGS.press, dt);
+      const swelling = stepSpring(press, held ? 1 : 0, SPRINGS.press, dt);
       const nearRest = !held && Math.abs(fill.x - target) < 0.004 && Math.abs(fill.v) < 0.04
         && Math.abs(press.x) < 0.008 && Math.abs(press.v) < 0.04;
       if (nearRest || (!held && !filling && !swelling)) {

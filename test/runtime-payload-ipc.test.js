@@ -14,8 +14,11 @@ test('lightweight IPC prepares cache before real native preview, then installs a
  const event={sender:{send(){},isDestroyed:()=>false}},operation=token=>handlers.get('install')(event,game,exe,'native','d3d12',token);
  // A partially populated cache is normal: an SR-only download has no addon.
  await cache.prepare(['sr-baseline']);
- assert.doesNotThrow(()=>vm.runInContext('addonLibrary(); replacementAddon(); companionAddons();',context));
+ assert.doesNotThrow(()=>vm.runInContext('addonLibrary(); companionAddons(payload()?.source.addon);',context));
  const consumerName=require('../src/core/renodx-release').CONSUMER.file;
+ const ini=path.join(game,'ReShade.ini');
+ const initialIni='[ADDON]\r\nDisabledAddons=first,first-tools,second.addon64,disabled.addon64\r\n';
+ fs.writeFileSync(ini,initialIni);
  const fixtures=['first.addon64','second.addon64',consumerName].map((name,i)=>writePe(path.join(root,'custom',name),{text:'QA optional plugin '+i}));
  const disabled=writePe(path.join(root,'custom','disabled.addon64'));
  assert.equal(handlers.get('addon-save')(event,{path:disabled}),true);
@@ -43,7 +46,9 @@ test('lightweight IPC prepares cache before real native preview, then installs a
  const renewed=await operation();assert.ok(renewed.preview);
  const done=await operation(renewed.preview.token);assert.equal(done.ok,true,JSON.stringify(done));assert.ok(fs.existsSync(path.join(game,'nvngx_dlssnr.dll')));
  for(const file of fixtures)assert.deepEqual(fs.readFileSync(path.join(game,path.basename(file))),fs.readFileSync(file));
+ assert.match(fs.readFileSync(ini,'utf8'),/^DisabledAddons=first-tools,disabled\.addon64$/m);
  assert.equal(fs.existsSync(path.join(game,path.basename(disabled))),false);
  const restore=await handlers.get('restore')(event,game);assert.ok(restore.preview,JSON.stringify(restore));assert.equal((await handlers.get('restore')(event,game,restore.preview.token)).ok,true);assert.deepEqual(fs.readFileSync(original),before);
+ assert.equal(fs.readFileSync(ini,'utf8'),initialIni);
  for(const file of fixtures){assert.equal(fs.existsSync(path.join(game,path.basename(file))),false);assert.equal(fs.existsSync(file),true);}
 });

@@ -1,3 +1,4 @@
+import { ProgressBar } from "../ProgressBar";
 import { useEffect, useRef, useState } from "react";
 import { getBridge } from "../bridge";
 import { Checkbox, Loading, Modal } from "../components";
@@ -53,12 +54,18 @@ export function StorageReset({onClose, onReset, onGamesChanged}: {
   const blocked = games.some(game => !!game.error);
   const ready = games.filter(game => !game.error).length;
   const hasResults = phase === "result";
+  const impact = !includeGames || (token && !games.length)
+    ? t("清理可再下载的缓存并重置设置。游戏文件和回滚备份保留。")
+    : !token ? t("检查游戏与备份后再确认还原范围。")
+    : blocked ? t("可还原 {0} 款，另有 {1} 款受阻。全部还原成功后才清理缓存和重置设置。", [ready, games.length-ready])
+    : t("将还原 {0} 款游戏，清理缓存并重置设置。组件回滚备份保留。", [ready]);
   return <Modal title="清理缓存并恢复初始状态" closeDisabled={phase === "applying"} onClose={() => { if (!applying.current) onClose(); }}
     footer={<>
+      {!hasResults && <small role="status" id="reset-impact">{impact}</small>}
       <button type="button" disabled={phase === "applying"} onClick={onClose}>{t(hasResults ? "关闭" : "取消")}</button>
       {includeGames && !working && !result?.ok && (!token || blocked || hasResults) &&
         <button type="button" onClick={() => void checkGames()}>{t("重新检查")}</button>}
-      {!hasResults && <button type="button" className="danger" disabled={working || (includeGames && (!token || (blocked && !ready)))}
+      {!hasResults && <button type="button" className="danger" aria-describedby="reset-impact" disabled={working || (includeGames && (!token || (blocked && !ready)))}
         onClick={() => void apply()}>{t(includeGames && games.length ? "还原并清理" : "清理并重置")}</button>}
     </>}>
     {!hasResults && <>
@@ -73,12 +80,11 @@ export function StorageReset({onClose, onReset, onGamesChanged}: {
       {phase === "checking" && <Loading text={t("正在检查游戏部署和备份…")} />}
       {phase === "applying" && <div className="reset-progress" role="status">
         {progress ? <>
-          <progress value={progress.index} max={Math.max(1, progress.total)} aria-label={t("还原进度")} />
+          <ProgressBar value={progress.index} max={Math.max(1, progress.total)} aria-label={t("还原进度")} />
           <span>{t("正在还原 {0}/{1} · {2}", [progress.index, progress.total, progress.dir])}</span>
         </> : <Loading text={t("正在处理…")} />}
       </div>}
       {token && !games.length && <p>{t("未发现已部署的游戏。")}</p>}
-      {blocked && <p>{t("可还原的游戏会先处理。所有游戏还原成功后才会清理缓存和重置设置。")}</p>}
     </>}
     {games.length > 0 && <ul className="reset-game-list">{games.map(game =>
       <li key={game.dir}>

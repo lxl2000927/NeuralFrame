@@ -3,17 +3,46 @@ const fs=require('node:fs');
 const {repositories,optionalRepository,modelRepo,modelPath,modelProvider,endpoint,compactRelease,validateIndex,MAX_BYTES}=require('../src/core/component-index');
 const {PROVIDERS}=require('../src/core/component-sources');
 
-async function github(url) {
-  const api=new URL(url).origin==='https://api.github.com';
-  const headers={Accept:api?'application/vnd.github+json':'text/plain','User-Agent':'NeuralFrame-Index'};
-  if (api && process.env.GITHUB_TOKEN) headers.Authorization='Bearer '+process.env.GITHUB_TOKEN;
-  for (let attempt=0;;attempt++) {
-    const response=await fetch(url,{headers,redirect:'error',signal:AbortSignal.timeout(30000)});
-    if (response.ok || (!api && response.status===404)) return response;
-    await response.body?.cancel();
-    if (attempt===2 || response.status<500) throw Error('Component metadata HTTP '+response.status);
-    await new Promise(resolve=>setTimeout(resolve,1500*(attempt+1)));
-  }
+// Leave time for validation and publication inside the 12-minute job. A long
+// Retry-After aborts this run rather than retrying before the upstream allows.
+function githubReader({fetcher=fetch,now=Date.now,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms))}={}) {
+  const deadline=now()+10*60*1000;
+  return async url=>{
+    const api=new URL(url).origin==='https://api.github.com';
+    const headers={Accept:api?'application/vnd.github+json':'text/plain','User-Agent':'NeuralFrame-Index'};
+    if (api && process.env.GITHUB_TOKEN) headers.Authorization='Bearer '+process.env.GITHUB_TOKEN;
+    for (let attempt=1;;attempt++) {
+      const remaining=deadline-now();
+      if (remaining<=0) throw Error('Component index request budget exhausted');
+      let delay=1500*attempt;
+      try {
+        const response=await fetcher(url,{headers,redirect:'error',signal:AbortSignal.timeout(Math.min(30000,remaining))});
+        if (!api && response.status===404) return response;
+        if (response.ok) {
+          // The deadline covers reading the body too. Never retry malformed JSON.
+          if (!api && Number(response.headers.get('content-length'))>16384) {
+            await response.body?.cancel();
+            throw Error('Invalid model pointer response');
+          }
+          const text=await response.text();
+          if (!api && Buffer.byteLength(text)>16384) throw Error('Invalid model pointer response');
+          return {ok:true,headers:response.headers,text:async()=>text,json:async()=>JSON.parse(text)};
+        }
+        await response.body?.cancel();
+        const error=Error('Component metadata HTTP '+response.status);
+        if (response.status!==429 && response.status<500) throw error;
+        const retry=response.headers.get('retry-after');
+        const wait=retry && /^\d+$/.test(retry) ? Number(retry)*1000 : Date.parse(retry)-now();
+        if (wait>delay) delay=wait;
+        throw Object.assign(error,{retryable:true});
+      } catch (error) {
+        const transient=error.retryable || error.name==='TimeoutError' || error instanceof TypeError ||
+          ['ETIMEDOUT','ECONNRESET','EAI_AGAIN'].includes(error.code);
+        if (!transient || attempt>=3 || delay>30000 || now()+delay>=deadline) throw error;
+        await sleep(delay);
+      }
+    }
+  };
 }
 
 async function releaseRows(repo,keys,read) {
@@ -36,7 +65,7 @@ async function releaseRows(repo,keys,read) {
   return rows;
 }
 
-async function buildIndex(read=github) {
+async function buildIndex(read=githubReader()) {
   const repos={},pointers=Object.create(null);
   const index={schema:2,repos,pointers};
   for (const [repo,keys] of repositories) {
@@ -84,7 +113,7 @@ function legacyIndex(index) {
   }
   return {...index,schema:1,repos};
 }
-module.exports={buildIndex,legacyIndex};
+module.exports={buildIndex,legacyIndex,githubReader};
 if (require.main===module) {
   buildIndex().then(index=>{
     fs.writeFileSync(process.argv[2]||'versions-v2.json',JSON.stringify(index));

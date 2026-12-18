@@ -27,7 +27,8 @@ const {PROVIDERS} = require('../src/core/component-definitions');
 function releaseRows(directory) {
   return archives.map(([component,provider,tag,name,sha])=>{
     const url = 'https://github.com/'+PROVIDERS[provider].repo+'/releases/download/'+tag+'/'+name;
-    const asset = {id:7,name,browser_download_url:url,size:directory ? fs.statSync(path.join(directory,name)).size : 100,digest:'sha256:'+sha};
+    const known=[...variants,optiBuild].find(p=>p.sha256===sha);
+    const asset = {id:7,name,browser_download_url:url,size:directory ? fs.statSync(path.join(directory,name)).size : known?.size ?? 100,digest:'sha256:'+sha};
     const [row] = candidates([{tag_name:tag,assets:[asset]}],provider);
     assert.equal(row?.component,component);
     return row;
@@ -49,7 +50,8 @@ test('update discovery grants these six release assets a route only by verified 
   assert.equal(new Set(variants.map(p=>p.files.find(f=>f.path.endsWith('/version.dll')).sha256)).size,3);
   assert.throws(()=>requiredPacks({route:'sm86',config:{graphics:{buildId:'sm86-delta-043'}}}),/路线/);
   assert.deepEqual(requiredPacks({route:'xemfg',config:{graphics:{mfgPackageId:'selected'}}}),['mfg-license','xemfg-intel']);
-  assert.deepEqual(requiredPacks({route:'sm86'}),['sm86']);
+  assert.deepEqual(requiredPacks({route:'sm86'}),['sm86-043-bugfix2-stock']);
+  assert.deepEqual(requiredPacks({route:'sm86',config:{graphics:{buildId:'sm86'}}}),['sm86']);
 });
 
 test('a future build that republishes a pinned archive must establish the claimed version separately',()=>{
@@ -113,8 +115,11 @@ test('real component downloads, cache reuse, explicit game previews, upgrades an
   assert.equal(offersBuild(),false);
   assert.equal(offersBuild(undefined,'0.10.0'),true);
   const rows=releaseRows(directory), downloads=[];
+  const oldCache=path.join(userDataDir,'components','OptiScaler-'+optiBuild.version);
+  fs.mkdirSync(oldCache,{recursive:true});
+  fs.copyFileSync(path.join(directory,'private-streamline.zip'),path.join(oldCache,'private-streamline.zip'));
   const fetcher=async (url,{headers})=>{
-    const name = url===optiBuild.layout.streamline.url ? 'private-streamline.zip' : path.basename(new URL(url).pathname);
+    const name = path.basename(new URL(url).pathname);
     const file=path.join(directory,name), size=fs.statSync(file).size;
     const range=/^bytes=(\d+)-(\d+)$/.exec(headers?.Range || '');
     downloads.push(name);
@@ -131,7 +136,7 @@ test('real component downloads, cache reuse, explicit game previews, upgrades an
     assert.ok(result.compatibility.gameSelectable,row.name);
     ids[row.provider]=result.package.id;
   }
-  assert.ok(downloads.includes('private-streamline.zip'));
+  assert.ok(downloads.every(name=>rows.some(row=>row.name===name)),'reused the existing private runtime offline');
   assert.equal(offersBuild(),true);
   assert.ok(updates.status().candidates.every(row=>row.cachedPackageId && row.compatibility.gameSelectable));
   const calls=downloads.length;

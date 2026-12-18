@@ -50,6 +50,9 @@ async function verifyLargeType() {
     const strip=page.locator('.tabs-capsule');
     const runtimeTab=page.getByRole('tab',{name:'Runtime diagnostics',exact:true});
     const outputLink=page.locator('.deployment-verification').getByRole('button',{name:/^Output/});
+    // Full 18px English UI fits a 960px window. Exercise auto-reveal below that limit.
+    await expect.poll(()=>strip.evaluate(el=>el.scrollWidth-el.clientWidth)).toBe(0);
+    await page.setViewportSize({width:600,height:700});
     const selectedTabInStrip=()=>runtimeTab.evaluate(el=>{
       const strip=el.parentElement, box=el.getBoundingClientRect(), viewport=strip.getBoundingClientRect();
       return strip.scrollWidth>strip.clientWidth && strip.scrollLeft>0 &&
@@ -64,11 +67,13 @@ async function verifyLargeType() {
       await expect(page.locator('[data-verification-target="output"]')).toBeFocused();
       await expect.poll(selectedTabInStrip).toBe(true);
     }
-    if(output)await page.screenshot({path:path.join(output,'game-verification-output-960.png'),animations:'disabled'});
     await page.setViewportSize({width:1440,height:850});
     await expect.poll(()=>strip.evaluate(el=>el.scrollWidth-el.clientWidth)).toBe(0);
-    await page.setViewportSize({width:960,height:640});
+    await page.setViewportSize({width:600,height:700});
     await expect.poll(selectedTabInStrip).toBe(true);
+    await page.setViewportSize({width:960,height:640});
+    await expect.poll(()=>strip.evaluate(el=>el.scrollWidth-el.clientWidth)).toBe(0);
+    if(output)await page.screenshot({path:path.join(output,'game-verification-output-960.png'),animations:'disabled'});
     await runtimeTab.press('Home');
     await expect(page.getByRole('tab',{name:'Graphics & frame generation',exact:true})).toBeFocused();
     await page.getByRole('radiogroup',{name:'Frame multiplier',exact:true}).getByRole('radio',{name:/^3×/}).click();
@@ -130,6 +135,42 @@ async function verifySafeGraphics() {
     await page.locator('.home-segments button').last().click();
     await expect(page.locator('.liquid-canvas')).toHaveCount(0);
     assert.equal(await page.evaluate(() => window.qaGLRequests), 0, "Compatibility mode never requests a GL context");
+  } finally { await close(); }
+}
+
+async function verifyWideWindow() {
+  const {app,close}=await launchFixture();
+  try {
+    const page=await app.firstWindow();
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].showInactive());
+    const nav=page.getByRole('navigation');
+    async function aligned(selector) {
+      const item=page.locator(selector).first();
+      await expect(item).toBeVisible();
+      const edges=await item.evaluate(el=>{
+        const container=el.closest('.game-detail') || el.closest('.app-content');
+        const outer=container.getBoundingClientRect(),box=el.getBoundingClientRect();
+        const gutter=parseFloat(getComputedStyle(document.querySelector('.app-content')).getPropertyValue('--page-gutter')) || 24;
+        return [box.left-outer.left,outer.right-box.right,gutter,el.scrollWidth-el.clientWidth].map(Math.round);
+      });
+      const [left,right,inset,overflow]=edges;
+      assert.ok(Math.abs(left-inset)<=1 && Math.abs(right-inset)<=1 && overflow<=1,
+        selector+' must align with both header edges without horizontal scrolling: '+edges);
+    }
+    // The user's 2560px monitor at 150% scale, then an unscaled desktop.
+    for (const [name,items] of [
+      ['首页',['.home-tools','.home-panels']],['组件',['.component-catalog']],
+      ['附加组件',['.addon-list']],['叠加层',['.overlay-workbench']],['历史',['.history-page > .section-toolbar']],
+      ['设置',['.settings-tabs','.settings-panel:not([hidden]) .settings-table']],
+      ['游戏',['.game-overview','.game-tab-content']],
+    ]) {
+      await nav.getByRole('button',{name,exact:true}).click();
+      for (const width of [1707,2560]) {
+        await page.setViewportSize({width,height:1020});
+        for (const selector of items) await aligned(selector);
+      }
+    }
   } finally { await close(); }
 }
 
@@ -216,8 +257,11 @@ async function verifyHomeCards() {
     await expect(page.locator('.home-results')).toBeVisible();
     await expect(search).toBeFocused();
     await search.press('Enter');
-    await expect(page.getByRole('heading',{name:'Card 125',exact:true})).toBeVisible();
+    const localized=page.getByRole('heading',{name:'别名测试',exact:true});
+    await expect(localized).toBeVisible();
+    await expect(localized).toHaveAttribute('title','Card 125');
     await search.fill('Card 125');
+    await expect(page.locator('.game-row strong')).toHaveText('别名测试');
     await home.click();
     await page.getByRole('button',{name:'查看全部游戏（126）'}).click();
     await expect(page.locator('.game-list .list-count')).toHaveText('显示 126 / 126');
@@ -301,12 +345,21 @@ async function verifyHomeCards() {
 
 async function verifyGameFooter(page) {
   const count = page.locator('.game-list .list-count');
+  const listFooter = page.locator('.game-list .list-footer');
   const footer = page.locator('.game-detail .apply-bar');
   const search = page.getByRole('searchbox', {name:'搜索游戏'});
   const aligned = async () => {
-    const [left, right] = await Promise.all([count.boundingBox(), footer.boundingBox()]);
+    const [left, right] = await Promise.all([listFooter.boundingBox(), footer.boundingBox()]);
     assert.ok(Math.abs(left.y - right.y) < 1 && Math.abs(left.height - right.height) < 1,
-      'The count and editor footer share both edges');
+      'The list and editor footers share both edges');
+    assert.ok(await listFooter.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      return [...el.querySelectorAll('.list-count, .game-list-actions button')].every(child => {
+        const rect = child.getBoundingClientRect();
+        return !rect.width || (rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1 &&
+          rect.left >= box.left - 1 && rect.right <= box.right + 1);
+      });
+    }), 'The count and game actions fit within their footer');
     assert.ok(await footer.evaluate(el => el.scrollWidth <= el.clientWidth + 1), 'All footer actions fit');
   };
   await expect(count).toHaveText('显示 126 / 126');
@@ -441,6 +494,7 @@ async function verifyLinuxDownloadCancellation() {
  if(process.argv.includes('--large-type-only')) return;
  await verifyLinuxDownloadCancellation();
  await verifySafeGraphics();
+ await verifyWideWindow();
  await verifyHomeCards();
  const { app, close } = await launchFixture({ env: { NEURALFRAME_QA_SOFTWARE_UPDATE:'1', NEURALFRAME_QA_PAUSE_SCANS: '1', NEURALFRAME_QA_BATCH_MANUAL: '1' } });try{
  const p=await app.firstWindow();p.setDefaultTimeout(15000);const errors=[];p.on('pageerror',error=>errors.push(error.message));
@@ -480,6 +534,9 @@ async function verifyLinuxDownloadCancellation() {
  await nav.getByRole('button',{name:'设置',exact:true}).click();await expect(selected).toHaveAccessibleName('窗口与启动');
  await p.getByRole('button',{name:'发现新版本 0.1.4'}).click();
  const release=p.getByRole('dialog',{name:'软件更新'});await expect(release).toContainText('v0.1.3');await expect(release).toContainText('QA release notes');
+ await release.getByRole('button',{name:'下载更新'}).click();
+ await release.getByRole('button',{name:'取消下载'}).click();
+ await expect(release.getByRole('alert')).toContainText('已取消下载');
  await release.getByRole('button',{name:'下载更新'}).click();
  await expect(release.getByRole('progressbar')).toHaveAttribute('value','1048576');
  await release.getByRole('button',{name:'稍后再说'}).click();await expect(release).toHaveCount(0);
@@ -588,6 +645,7 @@ async function verifyLinuxDownloadCancellation() {
    {...exported,name:'Legacy x3',route:'streamline',settings:{draft:{mfgMode:'x3',hardwareProfile:'rtx40_desktop',
      neuralMode:'oct2026_faster',neuralModelId:'310.9.16-oct2026'}}});
  await importButton.click();await expect(importError).toHaveCount(0);
+ await p.getByRole('button',{name:'仅导入预设',exact:true}).click();
  await dialog.locator('.preset-row').filter({hasText:'Legacy x3'}).getByRole('button',{name:'应用',exact:true}).click();
  await expect(p.getByRole('combobox',{name:'神经渲染模型',exact:true})).toHaveAttribute('data-value','310.8.SF-v2');
  await expect(p.getByRole('radiogroup',{name:'神经渲染',exact:true}).getByRole('radio',{name:/^启用/})).toBeChecked();
@@ -658,6 +716,12 @@ async function verifyLinuxDownloadCancellation() {
  await p.locator('.apply-bar').getByRole('button',{name:'更多操作'}).click();await p.getByRole('button',{name:'重新检测文件'}).click();
  await expect(multiplier).toHaveAttribute('data-value','3');
  await presetButton.click();await saved.getByRole('button',{name:'应用',exact:true}).click();
+ // The new on-disk SR choice differs from the complete preset. The review
+ // must leave both the game and the editor untouched until it is accepted.
+ const presetReview=p.getByRole('dialog',{name:'载入草稿前核对'});
+ await expect(presetReview).toContainText('恢复默认选择');
+ await expect(p.locator('[aria-label="XeMFG 固定倍率"][data-value]')).toHaveAttribute('data-value','3');
+ await presetReview.getByRole('button',{name:'载入草稿',exact:true}).click();
  await expect(multiplier).toHaveAttribute('data-value','5');
  await preview.click();await p.getByRole('heading',{name:'应用前变更预览'}).waitFor();
  assert.deepEqual((await p.evaluate(()=>window.qa.audit().requests.at(-1).patch)).graphics,{multiplier:5});
@@ -686,7 +750,9 @@ async function verifyLinuxDownloadCancellation() {
  await p.getByRole('button',{name:'2 个文件位置'}).click();
  const x64=p.getByRole('row').filter({hasText:'Plugins/NVIDIA/nvngx_dlss.dll'});
  const x86=p.getByRole('row').filter({hasText:'Win32/nvngx_dlss.dll'});
- await expect(x64.getByRole('cell').nth(2)).toHaveText('3.7.10.0（文件不同，SHA-256 aaaaaaaaaaaa）');
+ await expect(x64.getByRole('cell').nth(2).locator('.file-target-value')).toHaveText('3.7.10.0（文件不同，SHA-256 aaaaaaaaaaaa）');
+ await expect(x64.locator('.file-version-link')).toBeEnabled();
+ await expect(x86.locator('.file-version-link')).toHaveCount(0);
  await expect(x86.getByRole('cell').nth(2)).toHaveText('所选文件位数不匹配');
  await expect(p.getByRole('row').filter({hasText:'libxess_fg.dll'}).getByRole('cell').nth(2)).toHaveText('3.0.0.0（安装记录）');
  const streamline=p.getByRole('row').filter({hasText:'sl.interposer.dll'});await streamline.getByText('路径与来源').click();

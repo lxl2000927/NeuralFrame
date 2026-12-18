@@ -25,7 +25,7 @@
 .ol-dropdown-menu { position:fixed; z-index:10000; padding:4px; border:1px solid #768167; border-radius:6px; background:#292c29; box-shadow:0 8px 20px #0007; overflow:auto; box-sizing:border-box; scrollbar-width:thin }
 .ol-dropdown-menu[hidden] { display:none }
 @media (prefers-reduced-motion: no-preference) {
-  :root:not([data-safe-graphics="true"]) .ol-dropdown-menu:not([hidden]) { animation: ol-dropdown-enter 120ms cubic-bezier(.16,1,.3,1); }
+  :root:not([data-safe-graphics="true"], [data-motion="reduced"]) .ol-dropdown-menu:not([hidden]) { animation: ol-dropdown-enter 120ms cubic-bezier(.16,1,.3,1); }
   @keyframes ol-dropdown-enter { from { opacity:0; transform:translateY(-3px); } to { opacity:1; transform:translateY(0); } }
 }
 .ol-dropdown-option { display:block; width:100%; border:0; border-radius:3px; text-align:left; padding:8px; background:transparent; color:#d7dbde; font:11px 'Segoe UI',sans-serif; cursor:pointer; white-space:normal; transition:background-color 120ms cubic-bezier(.16,1,.3,1), color 120ms cubic-bezier(.16,1,.3,1) }
@@ -52,7 +52,7 @@
 [data-overlay-theme] .ol-additional { scrollbar-color:var(--ol-accent) #151b21 }
 [data-overlay-theme] .ol-number:focus,[data-overlay-theme] .ol-dropdown-trigger:focus-visible { outline-color:var(--ol-accent) }
 .ol-preview-backend { border:1px solid #657344; border-radius:6px; padding:8px 12px; color:#d7dbde; background:#292c29; cursor:pointer; margin-bottom:12px }
-:root[data-safe-graphics="true"] .ol-dropdown-option { transition:none }
-@media (prefers-reduced-motion: reduce) {
+:root:is([data-safe-graphics="true"], [data-motion="reduced"]) .ol-dropdown-option { transition:none }
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
   .ol-dropdown-option { transition:none }
 }

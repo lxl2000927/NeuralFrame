@@ -18,6 +18,34 @@ test('runtime status rechecks missing files and redirected parents on the next l
   assert.equal(runtime.list()[0].downloaded, false);
 });
 
+test('a catalog upgrade keeps unchanged packs visible and revalidates the stored copy before offline reuse',async t=>{
+  const f=fixture(t),profile=path.join(f.root,'profile');
+  const first={...f.p,bundled:false,size:4,sha256:sha('good'),url:'https://github.com/owner/repo/releases/download/1/a.zip'};
+  const manifest={...f.manifest,packs:[first]};
+  const prior=new RuntimePayload(profile,{manifest,bundledRoot:f.src});
+  await prior.prepare([first.id]);
+  const added={...f.p,id:'added',contentId:sha('added')};
+  let attempts=0;
+  const upgraded=new RuntimePayload(profile,{manifest:{...manifest,packs:[first,added]},fetcher:async()=>{attempts++;throw Error('offline');}});
+  assert.notEqual(prior.payloadDir,upgraded.payloadDir);
+  const status=()=>upgraded.list().find(p=>p.id===first.id);
+  assert.equal(status().downloaded,false);
+  assert.equal(status().stored,true);
+  assert.equal(status().cacheRoot,upgraded.directory(first));
+  await assert.rejects(upgraded.require([first.id]),err=>err.dependencies?.includes('runtime:test')&&err.downloads.length===0);
+  const file=path.join(upgraded.directory(first),first.files[0].path);
+  fs.writeFileSync(file,Buffer.alloc(f.bytes.length,42));
+  await assert.rejects(upgraded.require([first.id]),err=>err.downloads?.length===1);
+  assert(!fs.existsSync(path.join(upgraded.payloadDir,first.files[0].path)));
+  fs.writeFileSync(file,'incomplete');
+  assert.equal(status().stored,false);
+  fs.writeFileSync(file,f.bytes);
+  await upgraded.prepare([first.id]);
+  assert.equal(attempts,0);
+  await upgraded.require([first.id]);
+  assert.equal(status().downloaded,true);
+  assert.equal(status().cacheRoot,upgraded.payloadDir);
+});
 test('deleting one downloaded version removes its stored and published copies while preserving shared runtime files', async t => {
   const f = fixture(t);
   const specs = ['older','newer'].map(id => {

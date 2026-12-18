@@ -20,8 +20,8 @@ repo = json.loads((source / 'package.json').read_text(encoding='utf-8'))['distri
 current_catalog = json.loads((source / 'src/core/runtime-catalog.json').read_text(encoding='utf-8'))
 engine_ids = {'mfg-universal', 'mfg-optiscaler-170', 'encore', 'anr', 'anr-addon', 'sm86', 'sm86-delta', 'xemfg-intel', 'xemfg-opti-host', 'rr-modern',
               'sm86-native-sr', 'sm86-native-fg', 'sm86-native-streamline'}
-upstream_engines = [p for p in current_catalog['packs'] if p['id'] in engine_ids]
-if {p['id'] for p in upstream_engines} != engine_ids:
+upstream_engines = [p for p in current_catalog['packs'] if p.get('repository') or p['id'] in engine_ids]
+if not engine_ids.issubset({p['id'] for p in upstream_engines}):
     raise ValueError('Missing verified original engine release records')
 groups = {}
 
@@ -108,4 +108,10 @@ raw=json.dumps(catalog,ensure_ascii=False,indent=2)+'\n'
 (source/'src/core/runtime-catalog.json').write_text(raw,encoding='utf-8')
 (out/'runtime-catalog.json').write_text(raw,encoding='utf-8')
 (out/'SHA256SUMS.txt').write_text(''.join(sha(p.read_bytes())+'  '+p.name+'\n' for p in sorted(out.iterdir()) if p.is_file() and p.name!='SHA256SUMS.txt'),encoding='utf-8')
-print(json.dumps(dict(packs=len(packs),downloadable=sum(not p['bundled'] for p in packs),downloadBytes=sum(p.get('size',0) for p in packs),bundledBytes=sum(f['size'] for p in packs if p['bundled'] for f in p['files'])),ensure_ascii=False))
+def transfer_size(pack):
+    # Direct-only packs already include all files in size. A hybrid pack adds
+    # independently fetched files (e.g. the licence) to the archive's bytes.
+    extra = pack.get('direct', {}) if pack.get('sha256') else {}
+    return pack.get('size', 0) + sum(f['size'] for f in pack['files'] if f['path'] in extra)
+
+print(json.dumps(dict(packs=len(packs),downloadable=sum(not p['bundled'] for p in packs),downloadBytes=sum(map(transfer_size, packs)),bundledBytes=sum(f['size'] for p in packs if p['bundled'] for f in p['files'])),ensure_ascii=False))

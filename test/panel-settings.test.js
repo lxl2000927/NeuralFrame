@@ -18,6 +18,14 @@ function load(root, overrides = {}) {
   return (name, ...args) => handlers.get(name)({sender:{send() {}}}, ...args);
 }
 
+function blockSettingsWrite(t, root) {
+  const rename = fs.renameSync;
+  return t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === path.join(root, 'library.json')) throw Error('index unavailable');
+    return rename(from, to);
+  });
+}
+
 test('home library scans configure the persistent symbol cache before a detail page is opened', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nf-home-scan-cache-'));
   t.after(() => fs.rmSync(root, {recursive:true, force:true}));
@@ -123,10 +131,10 @@ test('settings saves are atomic, errors are reported and resetting cannot resurr
   const call = load(root);
   call('set-lang', 'en');
   const saved = fs.readFileSync(stateFile, 'utf8');
-  fs.mkdirSync(stateFile + '.tmp');
+  const blocked = blockSettingsWrite(t, root);
   assert.throws(() => call('set-lang', 'zh'), /save settings/);
   assert.equal(fs.readFileSync(stateFile, 'utf8'), saved);
-  fs.rmdirSync(stateFile + '.tmp');
+  blocked.mock.restore();
   call('set-theme', 'light');
   assert.equal(JSON.parse(fs.readFileSync(stateFile)).lang, 'en', 'failed preference is not retained in memory');
   call('reset'); call('set-lang', 'zh');
@@ -348,6 +356,28 @@ test('old language settings resolve consistently in the desktop and native folde
   }
 });
 
+test('browsing add-ons identifies the shipped consumer without reading unrelated Feeder binaries', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nf-addon-list-'));
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const payloadDir = path.join(root, 'payload');
+  writePe(path.join(payloadDir, 'streamline', 'nvngx_dlss.dll'));
+  writePe(path.join(payloadDir, 'feeder', 'host64', 'renodx-dlss5.addon64'));
+  const feeder = writePe(path.join(payloadDir, 'feeder', 'dlss5-feed.addon32'));
+  const custom = writePe(path.join(root, 'custom', 'renodx-dlss5.addon64'));
+  fs.writeFileSync(path.join(root, 'library.json'), JSON.stringify({addonFiles:[custom]}));
+  const call = load(root, {'./src/core/runtime-payload':{RuntimePayload:class {
+    constructor() { this.payloadDir = payloadDir; }
+  }}});
+  const read = fs.readFileSync;
+  let reads = 0;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (file === feeder) reads++;
+    return read(file, ...args);
+  });
+  assert.equal(call('addons').find(row => row.path === custom).replaces, true);
+  assert.equal(reads, 0);
+});
+
 test('add-on metadata refreshes after a same-size replacement preserves its modification time', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(),'nf-addon-refresh-'));
   t.after(() => fs.rmSync(root,{recursive:true,force:true}));
@@ -379,10 +409,10 @@ test('add-ons save metadata first, enable by full path, replace same-name builds
   assert.equal(call('addon-toggle', second, true).replaced, 'fixture.addon64');
   assert.equal(call('addons').find(row => row.path === first).active, false);
   assert.equal(call('addons').find(row => row.path === second).active, true);
-  const pending = path.join(root, 'library.json.tmp'); fs.mkdirSync(pending);
+  const blocked = blockSettingsWrite(t, root);
   assert.equal(call('addon-toggle', second, false).ok, false);
   assert.equal(call('addons').find(row => row.path === second).active, true);
-  fs.rmdirSync(pending);
+  blocked.mock.restore();
   assert.equal(call('addon-remove', second), true);
   assert.ok(fs.existsSync(first) && fs.existsSync(second));
   assert.equal(call('addons').some(row => row.path === second), false);
@@ -486,6 +516,28 @@ test('a component draft merges with the current profile and cannot confirm acros
   plan = await apply(undefined, clear);
   assert.equal((await apply(plan.preview.token, clear)).ok, true);
   assert.deepEqual(library.profile(game).selected, saved);
+});
+
+test('hardware cache keeps real observation time and coalesces simultaneous refreshes', async () => {
+  const file = path.resolve(__dirname, '../src/core/combined-manager.js'), realRequire = createRequire(file);
+  let probes = 0, time = 1000;
+  const guards = {queryNvidiaSmi:async () => { probes++; return 'RTX 4070,575.01,8192,256,7936,100,145'; }};
+  const context = vm.createContext({module:{exports:{}}, exports:{}, require:name =>
+    name === './install-guards' ? {...realRequire(name),...guards} : realRequire(name), console, Buffer,
+    Date:class extends Date {static now(){return time;}}});
+  vm.runInContext(fs.readFileSync(file,'utf8'), context, {filename:file});
+  const detect=context.module.exports.detectHardwareEnvironment;
+  const [initial, second]=await Promise.all([detect(),detect()]);
+  assert.equal(initial.checkedAt,1000);
+  assert.equal(second,initial);
+  time=2500;
+  assert.equal((await detect()).checkedAt,1000);
+  assert.equal(probes,1);
+  const [a,b,c]=await Promise.all([detect(true),detect(true),detect()]);
+  assert.equal(a.checkedAt,2500);
+  assert.equal(a,b);
+  assert.equal(a,c);
+  assert.equal(probes,2);
 });
 
 test('failed hardware detection does not invent an NVIDIA GPU, driver or monitor', async () => {

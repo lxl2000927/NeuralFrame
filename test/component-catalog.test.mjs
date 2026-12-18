@@ -1,10 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { catalogAdditionResolver, groupLibrary, latestSourceAdditions, updateReadiness, modelEligibility, filterLibrary, emptyFilters, applicationState, applicationVerdict, localState, versionSourceDetails, versionSources, versionAcquisition } from '../ui/src/features/libraryCatalog.ts';
+import { catalogAdditionResolver, catalogSearchIndex, groupLibrary, latestSourceAdditions, updateReadiness, modelEligibility, filterLibrary, emptyFilters, applicationState, applicationVerdict, localState, versionSourceDetails, sourceRoles, buildLabel, versionProjectEvidence, versionSources, versionAcquisition } from '../ui/src/features/libraryCatalog.ts';
 
 const ready = {kind:'selectable',ready:true,label:'',reason:''};
 const library = (runtimePacks, packages) => ({definitions:{},runtimePacks,packages});
 const local = (id, component='dlss-nr', present=true) => ({id,component,version:'SF-v2',present,source:id,compatibility:ready});
+
+test('an intact pack retained across a catalog update is offered as cached before the new view is prepared',()=>{
+  const row={pack:{component:'sm86',id:'sm86-042-stock',downloaded:false,stored:true},packages:[],releases:[]};
+  assert.equal(localState(row),'cached');
+  assert.equal(versionAcquisition(row).cached,true);
+  row.pack.stored=false;
+  assert.notEqual(localState(row),'cached');
+  assert.equal(versionAcquisition(row).cached,false);
+});
 
 test('a release awaiting full bundle verification keeps its own status beside a matching cached DLL set',()=>{
   const pkg={...local('stored','feeder'),compatibility:{kind:'route',assessment:'route',gameSelectable:true}};
@@ -103,6 +112,29 @@ test('discovery lookup survives a repack of a fixed-tag build but never jumps to
   assert.equal(ambiguous({...item,assetName:'rtxfg-old.zip'}),null);
 });
 
+test('the three bundled components never prompt for a separate download or a manual import',()=>{
+  for (const component of ['preloader','localization','overlay']) {
+    const pkg=local(component,component);
+    const row={id:component,packages:[pkg],releases:[],compatibility:{kind:'internal',ready:false}};
+    assert.deepEqual(versionAcquisition(row),{cached:true,candidate:undefined,disabled:true,notice:'随软件维护，无需单独下载。'});
+    assert.equal(applicationVerdict(row,null).state,'internal');
+    row.releases.push({component,id:'unexpected',downloadable:true});
+    pkg.present=false;
+    const action=versionAcquisition(row),info=applicationVerdict(row,null);
+    assert.ok(action.disabled && !action.cached && !action.candidate);
+    assert.equal(info.next,action.notice);
+    assert.match(info.next,/修复.*NeuralFrame/);
+    assert.doesNotMatch(info.next,/下载|导入/);
+  }
+});
+test('an intact local-only record shows its file evidence and requests reimport only when damaged',()=>{
+  const pkg=local('imported','dlss-sr');
+  const row={id:pkg.id,packages:[pkg],releases:[],compatibility:ready};
+  assert.match(versionAcquisition(row).notice,/指纹/);
+  assert.doesNotMatch(versionAcquisition(row).notice,/重新导入/);
+  pkg.present=false;
+  assert.match(versionAcquisition(row).notice,/重新导入/);
+});
 test('acquisition can verify an offline cached release even when another same-file release is not downloadable',()=>{
   const cached=local('cached');
   const row={id:'same-file',packages:[cached],releases:[
@@ -120,6 +152,40 @@ test('acquisition can verify an offline cached release even when another same-fi
   assert.match(applicationVerdict(row,'89').next,/SHA-256/,'the next step must not tell the user to click a blocked download');
   row.pack={downloaded:false};
   assert.equal(versionAcquisition(row).disabled,false,'a pinned route pack is independent of a failed optional update source');
+});
+
+test('collapsed lists feature the adapted upstream release without hiding any old builds',()=>{
+  const old={component:'sm86',id:'sm86'}, upstream={...old,id:'sm86-043-bugfix2-stock'};
+  const host={component:'optiscaler',id:'xemfg-opti-host'};
+  const next={component:'optiscaler',provider:'shyvortex-presr',id:'future',downloadable:true};
+  const supported={...next,id:'known',compatibility:{gameSelectable:true}};
+  const groups=groupLibrary(library([old,host,upstream],[]),[next,supported]);
+  assert.deepEqual(groups[0].versions.map(v=>v.pack.id),[upstream.id,old.id]);
+  assert.deepEqual(groups[1].versions.map(v=>v.id),['release:known','runtime:xemfg-opti-host','release:future']);
+  assert.equal(groupLibrary(library([host],[]),[{...supported,stale:true}])[0].versions[0].pack,host);
+});
+
+test('same version number keeps the original project, custom publisher and source evidence distinct',()=>{
+  const upstream='ShyVortex/OptiScaler-NR-PreSR-MFG',custom='pandaligx/RTX-FG-Manager';
+  const make=repo=>({id:repo,packages:[],releases:[{repo,component:'optiscaler',version:'0.10.10',downloadable:true,
+    releaseUrl:'https://github.com/'+repo+'/releases/tag/'+(repo===custom?'payloads':'v0.10.10')}]});
+  const stock=make(upstream), translated=make(custom);
+  assert.equal(buildLabel(stock),'作者发布');
+  assert.equal(buildLabel(translated),'中文构建');
+  assert.deepEqual(versionSources(stock),[upstream]);
+  assert.deepEqual(sourceRoles(translated).map(d=>d.role),['上游项目','定制与分发']);
+  assert.equal(sourceRoles(translated)[1].source.url,translated.releases[0].releaseUrl);
+  assert(!versionProjectEvidence(stock).sources.some(s=>s.url.includes(custom)));
+  assert(versionProjectEvidence(translated).sources.some(s=>s.url.includes(custom)));
+  assert.equal(versionProjectEvidence(make('someone/other')).checkedAt,null);
+  for (const version of ['0.10.0','0.9.97']) {
+    const legacy=make(upstream);
+    legacy.releases[0].version=version;
+    assert.deepEqual(versionProjectEvidence(legacy).sources.map(s=>s.url),['https://github.com/'+upstream+'/releases/tag/v'+version]);
+  }
+  const group={component:'optiscaler',versions:[stock,translated]};
+  assert.deepEqual(filterLibrary([group],library([],[]),{...emptyFilters,query:'中文构建'},'89')[0].versions,[translated]);
+  assert.deepEqual(filterLibrary([group],library([],[]),{...emptyFilters,source:custom},'89')[0].versions,[translated]);
 });
 
 test('component provenance uses recorded upstreams, never the manager archive host or ingestion label',()=>{
@@ -304,4 +370,17 @@ test('release row identity survives acquisition so an open detail drawer can upd
   const before=groupLibrary(library([],[]),[release])[0].versions[0];
   const after=groupLibrary(library([],[local('downloaded')]),[{...release,cachedPackageId:'downloaded'}])[0].versions[0];
   assert.equal(before.id,after.id);
+});
+
+test('catalog search includes localized roles and only the matching build highlights',()=>{
+  const data=library(['B18','B20','B99'].map(version=>({component:'anr-addon',id:'test-'+version,version,compatibility:ready})),[]);
+  data.definitions['anr-addon']={name:'ANR FG 附加包',files:[]};
+  const groups=groupLibrary(data,[]);
+  const index=catalogSearchIndex(groups,data.definitions,text=>text==='附加包'?'Add-on':'');
+  const matches=query=>filterLibrary(groups,data,{...emptyFilters,query},null,null,index).flatMap(g=>g.versions.map(v=>v.pack.version)).sort();
+  assert.deepEqual(matches('复用已有 OptiScaler'),['B18','B20','B99']);
+  assert.deepEqual(matches('add-on scRGB HDR'),['B20']);
+  assert.deepEqual(matches('FP16 B18'),[]);
+  assert.deepEqual(matches('深度缓冲'),['B18']);
+  assert.deepEqual(matches('4'),[]);
 });

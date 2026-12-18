@@ -4,6 +4,40 @@
 // changes the library or scans; counts and options come from the full library.
 (function (root) {
   const normalized = (value) => String(value || '').normalize('NFKC').trim().toLowerCase();
+  // Search words use Unicode folding. Filesystem identities do not, and
+  // case differences are significant for a Linux library.
+  const normalizedDir = value => {
+    const dir = String(value);
+    return (dir.startsWith('/') && !dir.startsWith('//') ? dir : dir.replace(/\\/g, '/').toLowerCase()).replace(/\/+$/, '');
+  };
+  const exeBaseName = (value) => {
+    if (typeof value !== 'string') return '';
+    const trimmed = value.trim();
+    if (!trimmed) return '';
+    const base = trimmed.split(/[\\/]/).pop() || '';
+    return /\.exe$/i.test(base) ? base : '';
+  };
+  const exeNamesFor = (game) => {
+    const scan = game && game.cached;
+    if (!scan) return [];
+    if (game.dir && scan.dir && normalizedDir(game.dir) !== normalizedDir(scan.dir)) return [];
+    const out = [];
+    const seen = new Set();
+    const add = (raw) => {
+      const base = exeBaseName(raw);
+      if (!base) return;
+      const key = normalized(base);
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(base);
+      }
+    };
+    add(scan.exe);
+    if (Array.isArray(scan.exes)) {
+      for (const item of scan.exes) add(item);
+    }
+    return out;
+  };
   const hasDlss = (game) => Boolean(game.cached && (game.cached.hasDlss ?? game.cached.dlss));
   const canInstall = (game) => Boolean(game.cached && (game.cached.installable ?? game.cached.ok));
   const apiKey = (game) => {
@@ -39,11 +73,19 @@
     return isNewerVersion(newDlss, scan.dlss);
   };
 
+  function matchedExecutable(game, query) {
+    const needle = normalized(query);
+    if (!needle) return;
+    return exeNamesFor(game).find(name => normalized(name).includes(needle));
+  }
   function matchesQuery(game, query, launcherLabel) {
     const needle = normalized(query);
+    if (!needle) return true;
     const display = launcherLabel === undefined ? game.name : [game.name, game.launcher, launcherLabel].join(' ');
-    return !needle || [display, ...(game.searchAliases || [])]
-      .some(value => normalized(value).includes(needle));
+    const aliases = game.searchAliases?.length ? game.searchAliases : game.launcher !== 'Steam' && game.cached?.searchAliases;
+    return normalized(display).includes(needle) ||
+      (Array.isArray(aliases) && aliases.some(value => normalized(value).includes(needle))) ||
+      !!matchedExecutable(game, needle);
   }
   function matches(game, filters = {}, newDlss = null) {
     const query = normalized(filters.query);
@@ -74,7 +116,7 @@
       .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
   }
 
-  const api = { matches, matchesQuery, versions, hasDlss, canInstall, isInstalled, hasDlssUpdate, isNewerVersion, apiKey };
+  const api = { matches, matchesQuery, exeNamesFor, matchedExecutable, versions, hasDlss, canInstall, isInstalled, hasDlssUpdate, isNewerVersion, apiKey };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.gameFilters = api;
 })(typeof window !== 'undefined' ? window : globalThis);

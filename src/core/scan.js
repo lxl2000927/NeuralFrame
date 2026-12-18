@@ -67,26 +67,27 @@ function isDlss1xVersion(version) {
 
 async function walk(root, onFile, maxDepth = 8, options = {}) {
   const queue = [{ dir: root, depth: 0 }];
-  while (queue.length) {
-    const { dir, depth } = queue.shift();
+  for (let head = 0; head < queue.length; head++) {
+    const { dir, depth } = queue[head];
+    queue[head] = null;
     let entries;
     try {
       entries = await fs.promises.readdir(dir, { withFileTypes: true });
     } catch {
       continue;
     }
+    if (options.selectEntries) entries = options.selectEntries(dir, entries, depth);
     for (const entry of entries) {
-      const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         const lower = entry.name.toLowerCase();
         // Unreal's Content tree is assets-only and enormous, but modern Xbox
         // installs put the entire accessible game under <Game>\Content.
         const skipContent = lower === 'content' && !options.includeContent;
         if (depth < maxDepth && !skipContent && !SKIP_DIRS.has(lower)) {
-          queue.push({ dir: full, depth: depth + 1 });
+          queue.push({ dir: path.join(dir, entry.name), depth: depth + 1 });
         }
       } else if (entry.isFile()) {
-        await onFile(full, entry.name, depth);
+        await onFile(path.join(dir, entry.name), entry.name, depth);
       }
     }
   }
@@ -255,21 +256,24 @@ function xmlAttributes(text) {
 // GDK executables may remain encrypted even in a modifiable flat-file install,
 // so PE inspection can fail. MicrosoftGame.config is the package's authority
 // for the executable path and architecture and remains readable.
-function xboxExecutables(gameDir) {
+function xboxExecutables(gameDir, lookup = findCaseInsensitive) {
   const configs = [
-    findCaseInsensitive(gameDir, 'MicrosoftGame.config'),
-    findCaseInsensitive(path.join(gameDir, 'Content'), 'MicrosoftGame.config')
+    lookup(gameDir, 'MicrosoftGame.config'),
+    lookup(path.join(gameDir, 'Content'), 'MicrosoftGame.config')
   ].filter(Boolean);
   const found = [];
   for (const config of configs) {
     let text;
-    try { text = fs.readFileSync(config, 'utf8'); } catch { continue; }
+    try {
+      safePath(gameDir, path.relative(gameDir,config));
+      text = fs.readFileSync(config, 'utf8');
+    } catch { continue; }
     for (const match of text.matchAll(/<Executable\b([^>]*)\/?\s*>/gi)) {
       const attrs = xmlAttributes(match[1]);
-      if (!attrs.name || /^gamelaunchhelper\.exe$/i.test(path.basename(attrs.name))) continue;
+      if (!/\.exe$/i.test(attrs.name) || /^gamelaunchhelper\.exe$/i.test(path.win32.basename(attrs.name))) continue;
       const full = path.resolve(path.dirname(config), attrs.name.replace(/[\\/]/g, path.sep));
       const rel = path.relative(gameDir, full);
-      if (rel.startsWith('..') || path.isAbsolute(rel)) continue;
+      try { safePath(gameDir, rel); } catch { continue; }
       const architecture = String(attrs.architecture || '').toLowerCase();
       found.push({
         config,
@@ -497,15 +501,20 @@ function scoreRendererModuleCandidate(name, api, fromImports, size = 0, exeNames
 function rendererEvidence(gameDir, budget = 60) {
   const queue = [[gameDir, 0]];
   let best = null;
-  while (queue.length && budget > 0) {
-    const [dir, depth] = queue.shift();
+  for (let head = 0; head < queue.length && budget > 0; head++) {
+    const [dir, depth] = queue[head];
+    queue[head] = null;
     let entries = [];
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { continue; }
     for (const entry of entries) {
-      const full = path.join(dir, entry.name);
       // Prey keeps its renderer four folders down: Binaries/Danielle/x64/Release.
-      if (entry.isDirectory()) { if (depth < 4 && !SKIP_DIRS.has(entry.name.toLowerCase())) queue.push([full, depth + 1]); continue; }
-      if (!mayBeRenderer(entry.name) || budget-- <= 0) continue;
+      if (entry.isDirectory()) {
+        if (depth < 4 && !SKIP_DIRS.has(entry.name.toLowerCase())) queue.push([path.join(dir, entry.name), depth + 1]);
+        continue;
+      }
+      if (!entry.isFile() || !mayBeRenderer(entry.name)) continue;
+      if (budget-- <= 0) return best;
+      const full = path.join(dir, entry.name);
       try {
         const bitness = pe.getBitness(full, { dllOnly:true });
         if (!bitness) continue;
@@ -531,18 +540,25 @@ function rendererModule(gameDir, budget = 60) {
 // The same evidence, but only from a library in an executable's own folder and
 // built for the same architecture. A DLL elsewhere in the tree says nothing
 // about which executable it belongs to, and Source 2 is never offered (#199).
-function rendererBeside(exes, budget = 60) {
+function rendererBeside(exes, directoryNames, budget = 60) {
   const byDir = new Map();
   for (const exe of exes) {
     const dir = path.dirname(exe.path);
-    byDir.set(dir, [...(byDir.get(dir) || []), exe]);
+    if (!byDir.has(dir)) byDir.set(dir, []);
+    byDir.get(dir).push(exe);
   }
   const matches = new Map();
   for (const [dir, here] of byDir) {
     if (budget <= 0) break;
-    let names = [];
-    try { names = fs.readdirSync(dir); } catch { continue; }
+    const names = directoryNames.get(dir)?.dlls;
+    if (!names) continue;
     const exeNames = here.map((e) => e.name || path.basename(e.path));
+    const best = new Map();
+    for (const item of here) {
+      const other = best.get(item.bitness);
+      if (!other || (playableRoleScore(item) - playableRoleScore(other) || item.size - other.size) > 0)
+        best.set(item.bitness,item);
+    }
     for (const name of names) {
       if (!mayBeRenderer(name) || NOT_OFFERED.test(name) || budget-- <= 0) continue;
       const file = path.join(dir, name);
@@ -556,8 +572,7 @@ function rendererBeside(exes, budget = 60) {
         api = name.toLowerCase() === 'unityplayer.dll' ? unityPlayerApi(file,imports) : impApi || apiFromMarkers(file);
       } catch { continue; }
       if (!api) continue;
-      const exe = here.filter((item) => item.bitness === bitness)
-        .sort((a, b) => (playableRoleScore(b) - playableRoleScore(a)) || (b.size - a.size))[0];
+      const exe = best.get(bitness);
       if (exe) {
         let size = 0;
         try { size = fs.statSync(file).size; } catch {}
@@ -625,17 +640,47 @@ function playableRoleScore(exe) {
   return score;
 }
 
+// Only keep names consulted by the renderer, Xbox and ReShade probes. Assets in
+// the same directory as an executable can outnumber library files by thousands.
+const indexedName = /(?:\.dll$|^(?:MicrosoftGame\.config|bin|x64|win64|e2driver|drivers?|renderers)$)/i;
+function scanDirectory(entries, selected) {
+  const names = new Map(), dlls = [], asi = [];
+  let setup = false, archive = false, exe = false, content;
+  for (const entry of entries) {
+    const name = entry.name;
+    if (entry.isDirectory()) {
+      selected?.push(entry);
+      if (/^content$/i.test(name)) content = name;
+      else if (indexedName.test(name)) names.set(name.toLowerCase(), name);
+      continue;
+    }
+    if (!/\.(?:dll|asi|exe|addon(?:32|64)?|bin|rar|iso|zip|config|part\d+)$/i.test(name) || !entry.isFile()) continue;
+    if (/\.(?:exe|dll|addon(?:32|64)?)$/i.test(name)) selected?.push(entry);
+    if (indexedName.test(name)) {
+      const key = name.toLowerCase();
+      names.set(key, name);
+      if (key.endsWith('.dll')) dlls.push(name);
+    } else if (/\.asi$/i.test(name)) asi.push(name);
+    else if (/\.exe$/i.test(name)) {
+      exe = true;
+      if (/^setup\.exe$/i.test(name)) setup = true;
+    } else if (!archive && /\.(bin|rar|iso|zip|part\d+)$/i.test(name)) archive = true;
+  }
+  return {names, dlls, asi, exe, content, packed:setup && archive};
+}
+
 async function scanGame(gameDir, preferredExe) {
-  // Keep the original spelling on case-sensitive volumes. Many imports (and
-  // sometimes several executables) share one directory during this scan.
   const directoryNames = new Map();
   function lookup(dir, name) {
+    // A PE can import a library with an unconventional extension. Preserve that
+    // fallback without indexing every texture, sound or language file.
+    if (!indexedName.test(name)) return findCaseInsensitive(dir, name);
     if (!directoryNames.has(dir)) {
-      let names = [];
-      try { names = fs.readdirSync(dir); } catch { /* missing or unreadable */ }
-      directoryNames.set(dir, new Map(names.map(entry => [entry.toLowerCase(), entry])));
+      let entries = [];
+      try { entries = fs.readdirSync(dir,{withFileTypes:true}); } catch { /* missing or unreadable */ }
+      directoryNames.set(dir, scanDirectory(entries));
     }
-    const actual = directoryNames.get(dir).get(name.toLowerCase());
+    const actual = directoryNames.get(dir).names.get(name.toLowerCase());
     return actual ? path.join(dir, actual) : null;
   }
   const exeCandidates = [];
@@ -646,8 +691,27 @@ async function scanGame(gameDir, preferredExe) {
   let streamlineFiles = [];
   let upscalerFiles = [];
   const addonPaths = [];
-  const xboxDeclared = xboxExecutables(gameDir);
-  const xboxLayout = xboxDeclared.length > 0 || /(?:^|[\\/])xboxgames(?:[\\/]|$)/i.test(path.resolve(gameDir));
+  let xboxDeclared = [];
+  const walkOptions = {
+    includeContent: /(?:^|[\\/])xboxgames(?:[\\/]|$)/i.test(path.resolve(gameDir)),
+    selectEntries(dir, entries, depth) {
+      const selected = [];
+      const summary = scanDirectory(entries,selected);
+      if (!depth || summary.exe) directoryNames.set(dir,summary);
+      if (!depth) {
+        xboxDeclared = xboxExecutables(gameDir, (folder, name) => {
+          if (folder === gameDir) return lookup(folder, name);
+          if (!summary.content) return null;
+          const content = path.join(gameDir,summary.content);
+          // On Windows probe just the known path. Enumerating the entire
+          // Unreal Content tree for an Xbox config defeats the skip above.
+          return process.platform === 'win32' ? path.join(content,name) : lookup(content,name);
+        });
+        if (xboxDeclared.length) walkOptions.includeContent = true;
+      }
+      return selected;
+    }
+  };
 
   await walk(gameDir, async (full, name, depth) => {
     const lower = name.toLowerCase();
@@ -744,7 +808,7 @@ async function scanGame(gameDir, preferredExe) {
     } else if (lower.endsWith('.addon64') || lower.endsWith('.addon32') || lower.endsWith('.addon')) {
       addonPaths.push(full);
     }
-  }, MAX_SCAN_DEPTH, { includeContent: xboxLayout });
+  }, MAX_SCAN_DEPTH, walkOptions);
 
   // A relocated OptiScaler runtime is still private. Its copy of Streamline
   // must not become a game's native FG input or a destination for DLL updates.
@@ -775,14 +839,15 @@ async function scanGame(gameDir, preferredExe) {
   // DXGI is the safe fallback for a GDK PC title when no readable module gives
   // a stronger answer: the same ReShade hook serves DirectX 11 and DirectX 12.
   for (const declared of xboxDeclared) {
-    if (!fs.existsSync(declared.path) || declared.arm64 || isReporter(declared.path)) continue;
-    if (exeCandidates.some((candidate) => path.resolve(candidate.path).toLowerCase() === path.resolve(declared.path).toLowerCase())) {
-      const candidate = exeCandidates.find((item) => path.resolve(item.path).toLowerCase() === path.resolve(declared.path).toLowerCase());
+    if (declared.arm64 || isReporter(declared.path)) continue;
+    const candidate = exeCandidates.find(item => path.relative(item.path, declared.path) === '');
+    if (candidate) {
       candidate.declared = true;
       continue;
     }
-    let size = 0;
-    try { size = fs.statSync(declared.path).size; } catch {}
+    let stat;
+    try { stat = fs.statSync(declared.path); } catch { continue; }
+    if (!stat.isFile()) continue;
     const bitness = pe.getBitness(declared.path, { exeOnly: true });
     // Only unreadable/encrypted headers need the manifest fallback. A readable
     // DLL or ARM executable cannot load our x86/x64 runtime.
@@ -792,7 +857,7 @@ async function scanGame(gameDir, preferredExe) {
     };
     exeCandidates.push({
       ...declared,
-      size,
+      size: stat.size,
       depth: declared.rel.split(path.sep).length - 1,
       api: detected.api,
       apiLabel: detected.label,
@@ -865,7 +930,7 @@ async function scanGame(gameDir, preferredExe) {
     // In a directory already identified, it could instead belong to the known game.
     const buildDir = exe => path.dirname(exe.path) + '|' + exe.bitness;
     const classified = new Set([...exeCandidates, ...hiddenCopies].map(buildDir));
-    for (const {exe, detected} of rendererBeside(undetectedExes.filter(item => !classified.has(buildDir(item))))) {
+    for (const {exe, detected} of rendererBeside(undetectedExes.filter(item => !classified.has(buildDir(item))),directoryNames)) {
       exeCandidates.push({
         ...exe, ...rendererFields(exe.path, exe.bitness, detected, undefined, lookup), dynamic:true, emulator:null
       });
@@ -925,12 +990,10 @@ async function scanGame(gameDir, preferredExe) {
   // of leaving the user to guess.
   let emptyReason = null;
   if (!exeCandidates.length) {
-    let top = [];
-    try { top = fs.readdirSync(gameDir).map((f) => f.toLowerCase()); } catch {}
-    const looksPacked = top.some((f) => /^setup\.exe$/.test(f)) && top.some((f) => /\.(bin|rar|iso|zip|part\d+)$/.test(f));
+    const top = directoryNames.get(gameDir);
     if (xboxDeclared.length || /(?:^|[\\/])windowsapps(?:[\\/]|$)/i.test(path.resolve(gameDir))) emptyReason = 'xbox-protected';
-    else if (looksPacked) emptyReason = 'installer';
-    else if (!top.some((f) => f.endsWith('.exe'))) emptyReason = 'no-exe';
+    else if (top?.packed) emptyReason = 'installer';
+    else if (!top?.exe) emptyReason = 'no-exe';
     // "No 3D executable" was true and useless: it came out both for a folder
     // with no game in it and for X-Ray, Source and Source 2, whose executables
     // load a renderer with LoadLibrary and so import no Direct3D themselves
@@ -975,6 +1038,11 @@ async function scanGame(gameDir, preferredExe) {
       if (install.optiscaler) {
         install.optiscaler.installed = installedExe?.bitness === 64 &&
           require('./optiscaler').installed(installedExe.path, install.api, install.optiscaler);
+        if (install.optiscaler.installed) {
+          install.optiscaler.settings=require('./optiscaler-settings').read(installedExe.path,install.optiscaler.version);
+          const missing=require('./optiscaler-acceleration').missing(installedExe.path,install.optiscaler.version,install.optiscaler.settings);
+          if (missing.length) install.optiscaler.missingAcceleration=missing;
+        }
       }
     } catch {}
   }
@@ -1094,7 +1162,12 @@ async function scanGame(gameDir, preferredExe) {
     return { ...exe, ...capabilities.get(key), steamMiles:process.platform==='win32' && isSteamMiles(exe.path),
       hasOptiScalerConfig, xeMfgOptiHost, xeMfgHostCurrent:!!hostInfo?.paired, optiFgHost };
   });
-  let reshade = chosen ? inspectReShade(path.dirname(chosen.path)) : inspectReShade(gameDir);
+  const hookDir = chosen ? path.dirname(chosen.path) : gameDir;
+  const indexed = directoryNames.get(hookDir);
+  const hookName = name => indexed.names.get(name.toLowerCase()) || name;
+  let reshade = inspectReShade(hookDir, indexed && [
+    ...RESHADE_HOOKS.map(hookName), ...indexed.asi, hookName('ReShade32.dll'), hookName('ReShade64.dll')
+  ]);
   if (!reshade.installed && chosen && installedExe?.path === chosen.path && install?.vulkanLayer &&
       fs.existsSync(install.vulkanLayer.manifest || '')) {
     reshade = {
@@ -1123,38 +1196,40 @@ async function scanGame(gameDir, preferredExe) {
   };
 }
 
-// Validates the folder holding the new DLSS 5 payload (streamline\ + addon).
-function scanSource(sourceDir) {
-  const streamlineDir = fs.existsSync(path.join(sourceDir, 'streamline'))
-    ? path.join(sourceDir, 'streamline')
-    : sourceDir;
-
-  let files = [];
-  try {
-    files = fs.readdirSync(streamlineDir).filter((f) => DLSS_FILE.test(f) || STREAMLINE_FILE.test(f));
-  } catch {
-    return { ok: false, reason: 'sourceMissing' };
-  }
-
+// Browsing the add-on list needs the consumer only. Keep release verification
+// in scanSource so every actual installation still checks the payload.
+function findSourceAddon(sourceDir) {
   // The native route's consumer, chosen by name. It used to be "the first
   // .addon64 in the folder", and 2.2.5 shipped the multipass consumer,
   // renodx-dlss.addon64, at the root where it sorts ahead of
   // renodx-dlss5.addon64 - so every native install became a multipass one. The
   // multipass file is never this: it has its own route and its own path.
-  const feederDir = path.join(sourceDir, 'feeder');
-  let addon = null;
-  for (const dir of [sourceDir, streamlineDir]) {
+  for (const dir of [sourceDir, path.join(sourceDir, 'streamline')]) {
     try {
       const files = fs.readdirSync(dir).filter((f) => /\.addon64$/i.test(f) && !/^renodx-dlss\.addon64$/i.test(f));
       const found = files.find((f) => /^renodx-dlss5\.addon64$/i.test(f)) || files[0];
-      if (found) { addon = path.join(dir, found); break; }
+      if (found) return path.join(dir, found);
     } catch {}
   }
   // A 2.2.5 payload carries only the multipass file at its root. The ordinary
   // consumer is still there: the same verified file the Feeder route installs.
-  const hostConsumer = path.join(feederDir, 'host64', 'renodx-dlss5.addon64');
-  if (!addon && fs.existsSync(hostConsumer)) addon = hostConsumer;
+  const hostConsumer = path.join(sourceDir, 'feeder', 'host64', 'renodx-dlss5.addon64');
+  return fs.existsSync(hostConsumer) ? hostConsumer : null;
+}
 
+// Validates the folder holding the new DLSS 5 payload (streamline\ + addon).
+function scanSource(sourceDir) {
+  const streamlineDir = fs.existsSync(path.join(sourceDir, 'streamline'))
+    ? path.join(sourceDir, 'streamline')
+    : sourceDir;
+  let files;
+  try {
+    files = fs.readdirSync(streamlineDir).filter((f) => DLSS_FILE.test(f) || STREAMLINE_FILE.test(f));
+  } catch {
+    return { ok: false, reason: 'sourceMissing' };
+  }
+  const addon = findSourceAddon(sourceDir);
+  const feederDir = path.join(sourceDir, 'feeder');
   const payload = files.map((name) => ({
     name,
     path: path.join(streamlineDir, name),
@@ -1220,7 +1295,7 @@ function scanSource(sourceDir) {
 }
 
 module.exports = {
-  scanGame, scanSource, walk, selectPrimaryDlss, xboxExecutables, playableRoleScore, inspectReShade, installedReShadeProxy,
+  scanGame, scanSource, findSourceAddon, walk, selectPrimaryDlss, xboxExecutables, playableRoleScore, inspectReShade, installedReShadeProxy,
   isVulkanWrapper, vulkanWrapperBeside, isDlss1xVersion,
   gameApiProfile, rdr2Renderer, rdr2SettingsFiles
 };

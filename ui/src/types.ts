@@ -15,7 +15,7 @@ export type Game = {
   movedFrom?: string;
   hero?: string | null;
   tile?: string | null;
-  cached?: { api?: string | null; apiLabel?: string; ok?: boolean; installable?: boolean; dx12?: boolean; reason?: string; dlss?: string | null; hasDlss?: boolean; addon?: boolean; optiscaler?: boolean; managed?: boolean } | null;
+  cached?: { dir?: string; exe?: string | null; exes?: string[]; searchAliases?:string[]; titlePending?:boolean; api?: string | null; apiLabel?: string; ok?: boolean; installable?: boolean; dx12?: boolean; reason?: string; dlss?: string | null; hasDlss?: boolean; addon?: boolean; optiscaler?: boolean; managed?: boolean } | null;
 };
 export type ForeignInstallInfo = {
   id: string;
@@ -62,6 +62,9 @@ export type CoCheck = {
 };
 export type VramBudget = {
   resolution?: string;
+  baseGame1080pMB?: number;
+  criticalHeadroomMB?: number;
+  warningHeadroomMB?: number | null;
   estimatedTotalMB?: number;
   vramTotalMB?: number | null;
   headroomMB?: number | null;
@@ -74,7 +77,22 @@ export type VramBudget = {
 };
 export type ResourcePreset = "auto" | "saving" | "full";
 export type ResourceTier = "saving" | "full";
+export type EnvironmentState = 'enabled' | 'disabled' | 'unknown';
+export type EnvironmentSnapshot = {
+  checkedAt: number; build: number | null; ubr: number | null; wddm: string | null;
+  hags: { preference: EnvironmentState; effective: EnvironmentState; source: string };
+  adapterStatus?: 'ok' | 'unknown';
+  adapters: { name: string; kind: 'integrated' | 'discrete' | 'virtual' | 'basic' | 'unknown'; driver?: string }[];
+  hybridGraphics: boolean | null;
+  vcRuntime: { x86: 'available' | 'missing' | 'unknown'; x64: 'available' | 'missing' | 'unknown' };
+};
+export type PreflightCheck = { id:string; level:'block'|'warn'|'info'; feature:string; reason:string; action?:'scheduling'|'perApp'|'vcRuntime'; files?:string[] };
+export type DeploymentIssue = { rel:string; kind:'missing'|'changed'|'unreadable'|'notWritable'; phase:'preflight'|'beforeCommit'|'afterCommit' };
+export type DeploymentOutcome = 'notStarted'|'rolledBack'|'recoveryPending'|'changedAfterCommit';
+export type OverlayEvidence = { status:'ok'|'unreadable'|'unknown'; loaded:string[]; background:string[]; checkedAt:number };
 export type StatusDiagnostics = {
+  checks?: PreflightCheck[];
+  preflightId?: string;
   gameName?: string;
   graphicsApi?: string;
   hardwareProfile?: string;
@@ -145,6 +163,7 @@ export type Status = {
   configuredRuntimeStack?: string | null;
   configuredRuntimeStacks?: { neural?: string; mfg?: string };
   ok: boolean;
+  cancelled?: boolean;
   message?: string;
   exePath?: string;
   graphicsApi?: string;
@@ -159,13 +178,20 @@ export type Status = {
   gameName?: string;
   bitness?: number;
   diagnostics?: StatusDiagnostics;
-  hardware?: { os?:string; gpu?: { name?: string; nvidiaPresent?: boolean | null; vramTotalMB?: number | null; architecture?: { family?: string; sm?: string | null } } };
+  hardware?: { os?:string; gpu?: { name?: string; driver?:string; nvidiaPresent?: boolean | null; vramTotalMB?: number | null; architecture?: { family?: string; sm?: string | null } } };
   neural?: {
     installed?: boolean;
     runtimeVersion?: string;
     overallStatus?: string;
     overallBadge?: string;
-    dependencies?: { hasNeuralDll?: boolean; hasConsumer?: boolean; hasDlssSrDll?: boolean; hasFeeder?: boolean; feederFileVersion?: string | null };
+    dependencies?: {
+      hasNeuralDll?: boolean; hasConsumer?: boolean; hasDlssSrDll?: boolean; hasFeeder?: boolean;
+      feederFileVersion?: string | null;
+      dlssSrVersion?: string | null;
+      consumerAddons?: string[];
+      reshadeInstalled?: boolean;
+      optiInstalled?: boolean;
+    };
     gpuCompatibility?: { compatible?: boolean; status?: string; reason?: string; badge?: string };
     mode?: string;
     currentModel?: Model;
@@ -185,11 +211,12 @@ export type Status = {
     knownGame?: { title?: string; notes?: string };
     gpuSupport?: { nativeX2?: boolean; nativeX3X4?: boolean; unlockRequiredForX3X4?: boolean; modeBadges?: Record<string, { status: string; badge: string }> };
     runtimeVerification?: { effectiveMultiplier?: number | null };
-    currentConfig?: { installed?:boolean; backend?:string; version?:string; mode?: string; settings?: { qualityGuardMode?: number } };
+    currentConfig?: { installed?:boolean; backend?:string; version?:string; mode?: string; settings?: { qualityGuardMode?: number; xemfgStandalone?: number } };
   };
 };
 export type Details = {
   ok: boolean;
+  cancelled?: boolean;
   linux?: boolean;
   protonRequired?: boolean;
   launcherProtected?: boolean;
@@ -197,13 +224,17 @@ export type Details = {
   newDlss?: string | null;
   addon?: boolean;
   reshade?: { installed?: boolean; version?: string | null };
-  optiscaler?: { installed?: boolean; version?: string | null };
+  optiscaler?: { installed?: boolean; version?: string | null; settings?:import("../../src/shared/optiscaler-controls.js").OptiValues;
+    missingAcceleration?:import("../../src/shared/optiscaler-controls.js").AccelerationField[];
+    presets?: {enabled:boolean; folder?:string; unavailable?:boolean; truncated?:boolean;
+      items:{name:string; values:import("../../src/shared/optiscaler-controls.js").OptiValues}[]} };
   reason?: string;
   exePath?: string;
   api?: string;
   hasBackup?: boolean;
   files?: { name: string; version?: string; rel: string; featureMismatch?:boolean }[];
   exes?: GameExecutable[];
+  targetPreflightId?: string;
   recommendedRoute?: string;
   installedRoute?: string;
   installedExe?: string;
@@ -273,6 +304,7 @@ export type RuntimeItem = {
   evidence?: string;
 };
 export type Runtime = {
+  overlays?: OverlayEvidence;
   standalone?: {
     at: number; settings: ProxySettings; enabled: boolean; pending: boolean;
     evaluations: number; failures: number;
@@ -284,7 +316,8 @@ export type Runtime = {
   message?: string;
   checkedAt: number;
   processState: string;
-  process?: {exe: string; startedAt?: string; moduleError?: string | null} | null;
+  process?: {exe: string; pid?: number; startedAt?: string; processBirth?: string; moduleError?: string | null} | null;
+  lastApplied?: { at: string; restartRequired?: boolean; exePath?: string };
   nr: RuntimeItem;
   mfg: RuntimeItem;
   warnings?: string[];
@@ -317,7 +350,7 @@ export type FileRow = {
 export type Inventory = {
   ok: boolean;
   exePath?: string;
-  lastApplied?: { at: string; restartRequired?: boolean } | null;
+  lastApplied?: Runtime["lastApplied"] | null;
   message?: string;
   rows: FileRow[];
   lock?: { at: string } | null;
@@ -350,6 +383,7 @@ export type PreviewImpact = {
   sharedChanges: number;
 };
 export type Preview = {
+  checks?: PreflightCheck[];
   notices?: string[];
   lock?: Inventory["lock"];
   clearedSelections?: number;
@@ -370,6 +404,11 @@ export type Preview = {
   }[];
   conflicts: string[];
   antiCheat?: { components: string[] };
+  installRisk?: {
+    route: string;
+    exe: string;
+    opti?: { version: string; devices: string[]; warnings: string[]; notes: string[] };
+  };
   externalSteps?: { file: string; args: string[] }[];
 };
 export type ManagedUpdateChange = {
@@ -380,6 +419,9 @@ export type ManagedUpdateChange = {
   size?: number;
 };
 export type ManagedUpdateGame = {
+  checks?: PreflightCheck[];
+  issues?: DeploymentIssue[];
+  outcome?: DeploymentOutcome;
   dir: string;
   name: string;
   route?: string;
@@ -398,6 +440,9 @@ export type ResetGame = {dir:string; name:string; files?:number; restored?:boole
 export type ResetProgress = {dir:string; index:number; total:number};
 export type ResetResult = Result & {games?:ResetGame[]; removedPackages?:number; removedBytes?:number};
 export type Result = {
+  checks?: PreflightCheck[];
+  issues?: DeploymentIssue[];
+  outcome?: DeploymentOutcome;
   componentName?:string;
   componentVersion?:string;
   package?:{component:string;version:string};
@@ -408,6 +453,7 @@ export type Result = {
   cancelled?: boolean;
   discarded?: boolean;
   preview?: Preview;
+  recoveryBlocked?: boolean;
   dependencies?: string[];
   downloads?: { name: string; size: number }[];
   recordWarning?: string;
@@ -435,15 +481,7 @@ export type BatchScanTask = {
 export type BatchScanProgress =
   | {taskId:string;status:"running";total:number;index:number;currentGame:string|null;row?:CompatibilityReport["rows"][number];dir?:string}
   | {taskId:string;status:Exclude<BatchScanTaskStatus, "running">;task:BatchScanTask};
-export type GamePreset = {
-  schema: "neuralframe-game-preset";
-  version: 1;
-  name: string;
-  gameName: string;
-  route: string;
-  createdAt: string;
-  settings: Record<string, unknown>;
-};
+export type GamePreset = ReturnType<typeof import("../../src/core/preset-contract").createPreset>;
 export type DownloadSourceOptions = {mirror:string;priority:"mirror"|"official"};
 export type DownloadCancelOptions = {discard:true; discardToken:string} | {discard?:false};
 export type Progress = {
@@ -504,6 +542,7 @@ export type Library = {
     version: string;
     size: number;
     downloaded: boolean;
+    stored?: boolean;
     engine?: EngineInfo;
     url?: string;
     sha256?: string;
@@ -523,7 +562,21 @@ export type Library = {
 };
 export type ComponentAddition = { component: string; repo: string; tag: string; version: string; assetName?: string; assetUrl?: string };
 export type ComponentAdditions = { checkedAt: string; items: ComponentAddition[] };
+export type GithubAccess = { configured:boolean; available:boolean };
+export type GithubQuota = { limit:number; remaining:number; resetAt:number };
 export type Updates = {
+  access?: GithubAccess;
+  accessProblem?: "invalid" | "locked";
+  quota?: GithubQuota;
+  versionSource?: "public" | "mixed" | "token" | "anonymous";
+  indexGeneratedAt?: string;
+  indexProblem?: "expired" | "invalid" | "unavailable";
+  lastCompleteAt?: string;
+  apiNextCheckAt?: number;
+  repositoryChecks?: Record<string, {at:string; completeAt?:string; coverage:"full"|"partial"|"latest"}>;
+  unavailableRepos?: string[];
+  indexUnavailable?: boolean;
+  optionalSourceStaleCount?: number;
   initialCheck?: boolean;
   freshAdditions?: ComponentAddition[];
   recentAdditions?: ComponentAdditions;
@@ -642,9 +695,10 @@ export interface Lab {
   onJob(fn: (event: { dir?: string; code: string; params?: unknown; data?: unknown }) => void): () => void;
   restoreGame(dir: string, token?: string): Promise<Result>;
   restoreStatus(dir: string): Promise<{ canRestore: boolean }>;
-  libraryComponents(dir?: string): Promise<Library>;
+  libraryComponents(dir?: string, view?: "catalog" | "engines"): Promise<Library>;
   librarySelection(dir: string, includePresetRollback?: boolean): Promise<Result & {selected?: Record<string,string>; presetRollback?: {id:string; name:string; files:number}}>;
   libraryCheck(manual?:boolean): Promise<Updates & Result>;
+  libraryGithubToken(value:string|null): Promise<Result & {access?:GithubAccess;quota?:GithubQuota}>;
   libraryDownload(id: string, source?: DownloadSourceOptions | string): Promise<Result>;
   libraryCancel(options?:DownloadCancelOptions): Promise<Result>;
   onLibraryProgress(fn: (p: Progress) => void): () => void;
@@ -707,7 +761,13 @@ export interface Lab {
   overlaySource(): Promise<OverlayResult<void>>;
   overlayInstall(id: string): Promise<OverlayResult<OverlayInstallation | null>>;
   overlayUninstall(id: string): Promise<OverlayResult<void>>;
-  saveDiagnostics(dir: string, activity: string): Promise<Result>;
+  previewDiagnostics(
+    dir: string,
+    mode?: "share" | "full",
+    activity?: string,
+  ): Promise<Result & { previewText?: string; shareToken?: string }>;
+  discardDiagnosticsPreview(token: string): Promise<boolean>;
+  saveDiagnostics(dir: string, activity: string, mode?: "share" | "full", shareToken?: string): Promise<Result>;
   presetExport(preset: GamePreset): Promise<Result & {file?:string}>;
   presetImport(): Promise<Result & {preset?:GamePreset}>;
   gamesBatchScan(dirs:string[]):Promise<Result & {task?:BatchScanTask;report?:CompatibilityReport}>;
@@ -717,6 +777,8 @@ export interface Lab {
   gamesExportScan(report:CompatibilityReport,format:"json"|"csv"):Promise<Result & {file?:string}>;
   /* ---- 补齐：preload 已暴露、UI 此前未声明的接口 ---- */
   checkUpdate(refresh?: boolean): Promise<UpdateInfo>;
+  setBackgroundUpdates(enabled:boolean):Promise<UpdateInfo>;
+  onUpdateState(callback:(state:UpdateInfo)=>void):()=>void;
   downloadUpdate():Promise<UpdateInfo & Result>;
   cancelUpdateDownload():Promise<void>;
   applyUpdate():Promise<Result>;
@@ -724,7 +786,11 @@ export interface Lab {
   onUpdateProgress(callback:(progress:{phase:string;received:number;total:number})=>void):()=>void;
   copyText(text: string): Promise<boolean>;
   enhancedHardware(forceRefresh?: boolean, includeDisplay?: boolean): Promise<HardwareResult>;
-  install(dir: string, exePath: string, route: string, api: string, token?: string): Promise<Result>;
+  getEnvironment(options?:{forceRefresh?:boolean}):Promise<EnvironmentSnapshot>;
+  gamePreflight(id: string, selection?: {index:number; route:string; mfgMode:string}):Promise<PreflightCheck[]>;
+  openGraphicsSettings(target:'scheduling'|'perApp'|'vcRuntime'):Promise<Result>;
+  checkBackgroundOverlays():Promise<OverlayEvidence>;
+  install(dir: string, exePath: string, route: string, api: string, token?: string, optiSettings?:import("../../src/shared/optiscaler-controls.js").OptiChange): Promise<Result>;
   setApiOverride(dir: string, exePath: string, value: string): Promise<Result>;
   setReshadeProxy(dir: string, exePath: string, value: string): Promise<Result>;
   optiscalerBuilds(dir: string): Promise<{ builds: { version: string; label: string }[]; current: string }>;
@@ -757,6 +823,8 @@ export type UpdateInfo = {
   publishedAt?: string;
   channel?: string;
   platform?:string;canInstall?:boolean;assetName?:string;size?:number;staged?:boolean;
+  backgroundUpdates?:boolean;downloading?:boolean;backgroundTransfer?:boolean;prefetched?:boolean;
+  progress?:{received:number;total:number};downloadMessage?:string;
   rollbackAvailable?:boolean;updateMessage?:string;
 };
 
@@ -779,7 +847,7 @@ export type HardwareProfile = {
   description?: string;
 };
 export type HardwareProfileSource = "selected" | "manifest" | "default" | "detected" | "blackwell-mobile" | "low-vram" | "fallback";
-export type HardwareInfo = { cpu: string; cpuCores: number; ramGB: number; os: string; gpu: { name: string; driver: string; detected?: boolean; nvidiaPresent?: boolean | null; architecture?: {sm?: string | null}; vramTotalMB: number | null; vramUsedMB: number | null; powerDefaultW: number | null; powerMaxW: number | null }; display?: { resolution?: string; refreshRateHz?: number } | null };
+export type HardwareInfo = { checkedAt?: number; cpu: string; cpuCores: number; ramGB: number; os: string; gpu: { name: string; driver: string; detected?: boolean; nvidiaPresent?: boolean | null; architecture?: {sm?: string | null}; vramTotalMB: number | null; vramUsedMB: number | null; powerDefaultW: number | null; powerMaxW: number | null }; display?: { resolution?: string; refreshRateHz?: number } | null };
 export type HardwareResult = Result & { hardwareProfile: string; hardwareProfileSource?: HardwareProfileSource; hardwareProfiles: Record<string, HardwareProfile>; hardware: HardwareInfo };
 export type RuntimeStack = { id: string; name: string; dlssVersion: string; dlssgVersion?: string; streamlineVersion: string; feederVersion: string };
 

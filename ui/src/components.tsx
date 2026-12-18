@@ -1,8 +1,10 @@
 export { Checkbox, Switch } from "./liquid-glass/controls";
 import { t } from "./i18n";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { Gamepad2, X, LoaderCircle } from "lucide-react";
 import type { Game } from "./types";
+import { useExitTransition } from "./menuFocus";
+import { motionEnabled } from "./motion";
 import { useArtwork } from "./useArtwork";
 export { Select } from "./Select";
 export function navigateRadioGroup(event: KeyboardEvent<HTMLDivElement>) {
@@ -88,6 +90,14 @@ export function Artwork({
     </span>
   );
 }
+/** Prefer breaking before a filename, leaving the copied path unchanged. */
+export function PathText({ value }: { value: string }) {
+  const start = Math.max(value.lastIndexOf("/"), value.lastIndexOf("\\")) + 1;
+  return start && start < value.length
+    ? <>{value.slice(0, start)}<wbr />{value.slice(start)}</>
+    : value;
+}
+
 export function RecordSummary({ children, className }: { children: ReactNode; className?: string }) {
   const press = useRef<{ x: number; y: number } | null>(null);
   return (
@@ -154,7 +164,7 @@ export function Loading({
     );
   if (skeleton === "rows")
     return (
-      <div role="status" aria-label={t(text)}>
+      <div className="skeleton-rows" role="status" aria-label={t(text)}>
         {Array.from({ length: 6 }).map((_, i) => (
           <div className="skeleton-row" key={i}>
             <div className="skeleton skeleton-avatar" />
@@ -202,6 +212,7 @@ export function Modal({
   onCancel = onClose,
   className = "",
   dismissOnBackdrop = false,
+  returnFocus,
   closeDisabled = false,
 }: {
   title: string;
@@ -211,14 +222,35 @@ export function Modal({
   onCancel?: () => void;
   className?: string;
   dismissOnBackdrop?: boolean;
+  returnFocus?: RefObject<HTMLElement | null>;
   closeDisabled?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const backdropPress = useRef(false);
   const titleId = useId();
-  useEffect(() => {
+  const [closing, setClosing] = useState(false);
+  const finish = useCallback(() => {
+    setClosing(false);
+    if (!closeDisabled) onClose();
+  }, [closeDisabled, onClose]);
+  useExitTransition(ref, closing, "opacity", finish);
+  function dismiss() {
+    if (closing || closeDisabled) return;
+    if (motionEnabled()) setClosing(true);
+    else onClose();
+  }
+  useLayoutEffect(() => {
     const dialog = ref.current!;
-    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const previousFocus = returnFocus?.current ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    // Anchor to the invoking control without making a fixed-position popup
+    // inside the dialog inherit an ongoing transform.
+    if (previousFocus && previousFocus !== document.body && motionEnabled()) {
+      const box = previousFocus.getBoundingClientRect();
+      const x = box.left + box.width / 2 - innerWidth / 2;
+      const y = box.top + box.height / 2 - innerHeight / 2;
+      dialog.style.transformOrigin = `clamp(8%, calc(50% + ${x}px), 92%) clamp(8%, calc(50% + ${y}px), 92%)`;
+      dialog.style.setProperty("--modal-offset", `${Math.max(-9, Math.min(9, y * .033))}px`);
+    }
     dialog.showModal();
     openModals.push(dialog);
     notifyModals();
@@ -227,13 +259,15 @@ export function Modal({
       if (idx >= 0) openModals.splice(idx, 1);
       notifyModals();
       dialog.close();
-      if (previousFocus?.isConnected) previousFocus.focus({preventScroll: true});
+      const origin = returnFocus?.current ?? previousFocus;
+      if (origin?.isConnected && !origin.closest("[hidden], [inert]")) origin.focus({ preventScroll: true });
     };
   }, []);
   return (
     <dialog
       ref={ref}
       className={`modal ${className}`}
+      data-closing={closing || undefined} inert={closing}
       aria-labelledby={titleId}
       onPointerDown={e => {
         const box = e.currentTarget.getBoundingClientRect();
@@ -243,13 +277,14 @@ export function Modal({
       onClick={e => {
         const box = e.currentTarget.getBoundingClientRect();
         const outside = e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom;
-        if (dismissOnBackdrop && backdropPress.current && e.target === e.currentTarget && outside) onClose();
+        if (dismissOnBackdrop && backdropPress.current && e.target === e.currentTarget && outside) dismiss();
         backdropPress.current = false;
       }}
       onCancel={(e) => {
         e.preventDefault();
         e.stopPropagation();
-        onCancel();
+        if (onCancel === onClose) dismiss();
+        else if (!closing) onCancel();
       }}
     >
       <header>
@@ -259,7 +294,7 @@ export function Modal({
           className="icon-button"
           aria-label={t("关闭对话框")}
           disabled={closeDisabled}
-          onClick={onClose}
+          onClick={dismiss}
         >
           <X aria-hidden="true" />
         </button>

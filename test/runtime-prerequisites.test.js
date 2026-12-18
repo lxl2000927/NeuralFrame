@@ -4,15 +4,16 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { missingVCRuntime } = require('../src/core/runtime-components');
+const { inspectVCRuntime, missingVCRuntime } = require('../src/core/runtime-components');
 
-function dll(file, bitness) {
+function dll(file, bitness, isDll = true) {
   const bytes = Buffer.alloc(4096);
   bytes.writeUInt16LE(0x5a4d, 0);
   bytes.writeUInt32LE(0x80, 0x3c);
   bytes.writeUInt32LE(0x00004550, 0x80);
   bytes.writeUInt16LE(bitness === 64 ? 0x8664 : 0x14c, 0x84);
   bytes.writeUInt16LE(bitness === 64 ? 240 : 224, 0x94);
+  bytes.writeUInt16LE(isDll ? 0x2000 : 0, 0x96); // IMAGE_FILE_DLL
   bytes.writeUInt16LE(bitness === 64 ? 0x20b : 0x10b, 0x98);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, bytes);
@@ -29,4 +30,25 @@ test('VC runtime preflight distinguishes x86 client, x64 helper and wrong local 
   assert.deepEqual(missingVCRuntime(32, game, root), []);
   dll(path.join(game, 'msvcp140.dll'), 32);
   assert.deepEqual(missingVCRuntime(64, game, root), ['msvcp140.dll']);
+  dll(path.join(game, 'msvcp140.dll'), 64, false);
+  assert.deepEqual(missingVCRuntime(64, game, root), ['msvcp140.dll'], 'a renamed EXE is not a loadable runtime DLL');
+});
+
+test('a header read failure after a successful open keeps the runtime state unknown', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nf-vc-read-'));
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  const names = ['msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll'];
+  for (const name of names) dll(path.join(root, name), 64);
+  const readSync = fs.readSync;
+  const read = t.mock.method(fs, 'readSync', (...args) => {
+    if (args[2] === 0 && args[3] === 64 && args[4] === 0)
+      throw Object.assign(Error('locked PE header'), {code:'EACCES'});
+    return readSync(...args);
+  });
+  const report = inspectVCRuntime(64, root, '');
+  read.mock.restore();
+  assert.equal(report.status, 'unknown');
+  assert.deepEqual(report.unreadable, names);
+  assert.deepEqual(report.wrongBitness, []);
+  assert.deepEqual(report.missing, []);
 });

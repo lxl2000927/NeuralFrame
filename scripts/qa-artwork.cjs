@@ -12,6 +12,7 @@ const assert=require('node:assert/strict');
     const paint=()=>p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
     const nav=p.getByRole('navigation');
     const card=name=>p.getByRole('article',{name,exact:true});
+    await p.emulateMedia({reducedMotion:'no-preference'});
     await ready(card('Game 000').locator('img'));
     await ready(card('Game 001').locator('img'));
     await p.waitForFunction(()=>window.artworkQA.audit().active===4);
@@ -19,6 +20,22 @@ const assert=require('node:assert/strict');
     assert.ok(first.requests.every(r=>r.kind==='tile'||r.kind==='cover'));
     assert.ok(first.requests.every(r=>!['Game 000','Game 001'].includes(r.name)),'Cached and custom artwork needs no request');
     assert.equal(first.scans,0,'A fully scanned large library must not be scanned again for artwork');
+    // Verify tilt on the actual favorite card, including the static fallback.
+    if (await p.evaluate(()=>matchMedia('(hover: hover) and (prefers-reduced-transparency: no-preference) and (forced-colors: none)').matches)) {
+      const tile = card('Game 000'), face = tile.locator('.card-face');
+      const box = await tile.boundingBox();
+      for (const side of [-1,1]) {
+        await p.mouse.move(box.x + box.width * (.5 + side * .22), box.y + box.height * .3);
+        await p.waitForFunction(side => {
+          const el = document.querySelector('.home-game-card .card-face');
+          return el && Number(el.style.getPropertyValue('--tilt-x')) * side > .05;
+        }, side);
+      }
+      assert.equal(await face.evaluate(el=>el.closest('.home-panel-scroll').scrollWidth-el.closest('.home-panel-scroll').clientWidth),0);
+      await p.emulateMedia({reducedMotion:'reduce'});
+      assert.equal(await face.evaluate(el=>getComputedStyle(el).transform),'none');
+      await p.emulateMedia({reducedMotion:'no-preference'});
+    }
     await card('Game 002').click({button:'right'});
     const custom=card('Game 002').locator('.artwork img');await ready(custom);
     assert.match(decodeURIComponent(await custom.getAttribute('src')),/custom-Game 002/);
@@ -112,6 +129,28 @@ const assert=require('node:assert/strict');
     await p.setViewportSize(viewport);
     await card('Game 100').scrollIntoViewIfNeeded();
     await ready(card('Game 100').locator('img'));await idle();
+    // Exercise the first and last rows, including a return to the current selection.
+    await p.setViewportSize({width:960,height:640});
+    await nav.getByRole('button',{name:'游戏',exact:true}).click();
+    const rows=p.locator('.game-list .game-row');
+    await search.fill('');
+    await paint();
+    assert.equal(await rows.count(),160);
+    await rows.first().focus();
+    for (const [key,index] of [['End',159],['ArrowUp',158],['Home',0],['ArrowDown',1],['ArrowUp',0]]) {
+      await p.keyboard.press(key);
+      await paint();
+      const current=await rows.nth(index).evaluate(el=>{
+        const box=el.getBoundingClientRect(), root=el.closest('.game-list-scroll');
+        const search=root.querySelector('.game-search-bar').getBoundingClientRect();
+        return {selected:el.getAttribute('aria-pressed'), focus:el===document.activeElement,
+          visible:box.top>=search.bottom-1 && box.bottom<=root.getBoundingClientRect().bottom+1};
+      });
+      assert.deepEqual(current,{selected:'true',focus:true,visible:true},'Keyboard selection '+key);
+    }
+    await rows.nth(1).focus();
+    await p.keyboard.press('ArrowUp');
+    assert.ok(await rows.first().evaluate(el=>el===document.activeElement && el.matches('.selected')));
     assert.equal((await audit()).peak,4);assert.deepEqual(errors,[]);
     console.log('Large-library artwork workflow passed: 160 games, visible priority, nested preloading, broken image repair, explicit retry, online recovery, custom protection and no automatic retry loop.');
     console.log(JSON.stringify(await audit(),null,2));

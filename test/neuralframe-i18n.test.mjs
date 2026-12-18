@@ -48,6 +48,8 @@ test('software update errors translate integrity failures and preserve HTTP deta
   setLanguage('en');
   try {
     assert.equal(t('下载服务返回 HTTP 503'),'The download server returned HTTP 503.');
+    assert.equal(t('下载服务返回 HTTP 429，请在 45 秒后重试。'),'The download server returned HTTP 429. Try again in 45 seconds.');
+    assert.equal(t('运行 {0} · 待应用 {1}',['Game.exe','Alt\\Game.exe']),'Running Game.exe · Pending Alt\\Game.exe');
     assert.equal(t('发布缺少 latest-linux.yml 校验元数据'),'The release is missing checksum metadata for latest-linux.yml.');
     assert.equal(t('更新文件缺失或校验失败，请重新下载'),'The update file is missing or failed verification. Download it again.');
   } finally { setLanguage('zh'); }
@@ -81,6 +83,9 @@ test('dates follow the selected language and invalid legacy timestamps remain sa
   for (const language of ['en', 'zh']) {
     setLanguage(language);
     assert.equal(dateTime(value), new Intl.DateTimeFormat(locale(), { dateStyle: 'medium', timeStyle: 'medium' }).format(new Date(value)));
+    assert.equal(dateTime('2026-12-12'),new Intl.DateTimeFormat(locale(),{dateStyle:'medium',timeZone:'UTC'}).format(new Date('2026-12-12')));
+    assert.equal(t('3×'),'3×');
+    assert.equal(t('{0} 次',[3]),language==='en' ? '3 passes' : '3 次');
     assert.equal(dateTime('invalid'), '—');
   }
 });

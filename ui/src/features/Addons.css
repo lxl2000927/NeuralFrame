@@ -1,0 +1,23 @@
+.addon-replace-preview {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0 0;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid color-mix(in srgb, var(--warning-text, #d97706) 36%, var(--border));
+  background: color-mix(in srgb, var(--warning-text, #d97706) 10%, transparent);
+  color: var(--warning-text, #d97706);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.addon-replace-preview svg {
+  flex-shrink: 0;
+}
+
+:root[data-safe-graphics="true"] .addon-replace-preview {
+  background: var(--surface);
+}

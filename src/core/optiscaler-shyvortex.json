@@ -1,0 +1,463 @@
+{
+  "common": [
+    {
+      "path": "INSTALL-DLSSNR.md",
+      "to": "OptiScaler/INSTALL-DLSSNR.md",
+      "size": 5462,
+      "sha256": "49df82f68adc53d833e1f38ff7d14f869b2d68e14c3b1d485a65980411a7ad76"
+    },
+    {
+      "path": "LICENSE",
+      "to": "OptiScaler/licenses/LICENSE.GPL-3.0.txt",
+      "size": 35823,
+      "sha256": "230184f60bae2feaf244f10a8bac053c8ff33a183bcc365b4d8b876d2b7f4809"
+    },
+    {
+      "path": "Licenses/DirectX_LICENSE.txt",
+      "to": "OptiScaler/licenses/DirectX_LICENSE.txt",
+      "size": 13147,
+      "sha256": "5239850894610071566f7ecee0b751fde43c862032d92b99d7d0f596b3433ebd"
+    },
+    {
+      "path": "Licenses/FidelityFX_v1_LICENSE.md",
+      "to": "OptiScaler/licenses/FidelityFX_v1_LICENSE.md",
+      "size": 1142,
+      "sha256": "a335c2bb2bd28184b9a30b6e35b0c7e4aa7826abd1c388fc2aa02405e9d04f03"
+    },
+    {
+      "path": "Licenses/FidelityFX_v2_LICENSE.md",
+      "to": "OptiScaler/licenses/FidelityFX_v2_LICENSE.md",
+      "size": 61784,
+      "sha256": "f0da09d71ad5c82759a179e774535d4a829e5c96c49294167c1152402b2cb400"
+    },
+    {
+      "path": "Licenses/RenoDX_ATTRIBUTION.txt",
+      "to": "OptiScaler/licenses/RenoDX_ATTRIBUTION.txt",
+      "size": 2976,
+      "sha256": "1d2f2b2f8cf5c9acfe2eaaa2d2c22face87bd19f7df85453079a28e7123ae727"
+    },
+    {
+      "path": "Licenses/XeSS_LICENSE.txt",
+      "to": "OptiScaler/licenses/XeSS_LICENSE.txt",
+      "size": 4194,
+      "sha256": "784be42c39a4a4d03cf85d88e15e59d75828fca773ce45b8dbfffbd7eaf208df"
+    },
+    {
+      "path": "OptiScaler/amd_fidelityfx_framegeneration_dx12.dll",
+      "size": 40085776,
+      "sha256": "02297beedd285e822d3a64f314cf00faf378dcec0edc47ff0c4dd71b3a8c2f18"
+    },
+    {
+      "path": "OptiScaler/amd_fidelityfx_loader_dx12.dll",
+      "size": 26376,
+      "sha256": "e2d85aa05a9bd9ed8b38935fdf5199372cca6f74c12015143bb6f945ee1608aa"
+    },
+    {
+      "path": "OptiScaler/amd_fidelityfx_upscaler_dx12.dll",
+      "size": 28761864,
+      "sha256": "d0dcccc74a43c44ba435b7a369b456e0970d8a4464e4bd683119b374f2c9fb46"
+    },
+    {
+      "path": "OptiScaler/amd_fidelityfx_vk.dll",
+      "size": 9332432,
+      "sha256": "a1624cc4238fef046f30c4d80ce3f47be63fc5f5373f49e3ee9edb9960f54c78"
+    },
+    {
+      "path": "OptiScaler/D3D12_OptiScaler/D3D12Core.dll",
+      "size": 3351064,
+      "sha256": "07d286c306f8117321422affd9e6388c12d0fb4be1c7fc689d9e899324feeb24"
+    },
+    {
+      "path": "OptiScaler/dlssg_sm86/dlssg_sm86/runtime/nvngx_dlssg.dll",
+      "size": 7506544,
+      "sha256": "cadee1aa6db3907babdc3285da2aebc4553d92b89c38ba3eae8abd8bba1bea72"
+    },
+    {
+      "path": "OptiScaler/libxell.dll",
+      "size": 415368,
+      "sha256": "d2030dcd694fda8f2ec7e044b13e6db8f0b56d4ba9113a5efad334e3f3ded8c7"
+    },
+    {
+      "path": "OptiScaler/libxess.dll",
+      "size": 77795704,
+      "sha256": "251659dd84a3e84de67c886a4186e01f3eca49b00641906fe38bb6b807e5d5b7"
+    },
+    {
+      "path": "OptiScaler/libxess_dx11.dll",
+      "size": 156016,
+      "sha256": "c7cfe86f0c9d94e4fb3696d3cd5035e2bbb6a8b1b0572f8b7395a4cdfd0c625e"
+    },
+    {
+      "path": "OptiScaler/libxess_fg.dll",
+      "size": 22957432,
+      "sha256": "ec5e0c65e075570c6ede72618bb666d0be0c2e10b2ea9762c0fe8cb8e375ab27"
+    },
+    {
+      "path": "OptiScaler/licenses/LICENSE.nvsmooth30.txt",
+      "size": 1088,
+      "sha256": "32b66b3607624e301ff3b1da76090f8b724cf3657a3e74cc8605428079d8d17e"
+    },
+    {
+      "path": "OptiScaler/licenses/SOURCE.nvsmooth30.txt",
+      "size": 153,
+      "sha256": "bb0223e0f70e89971efdd801d1e9ca29fb96082ccd053053282028e60a49818a"
+    },
+    {
+      "path": "OptiScaler/nvfp4/hybrid/candidate/split-half/fused_expand.cubin",
+      "size": 5013480,
+      "sha256": "d516fe1ac387d59f83b097214ca9b89fcebc86f26367f9ddc7e8cb692e776659"
+    },
+    {
+      "path": "OptiScaler/nvfp4/hybrid/candidate/split-half/params_builder.dll",
+      "size": 55808,
+      "sha256": "59c9da127ef3feb56939632004ed0921621dcb6be5f8630c00e7ac89f7763a04"
+    },
+    {
+      "path": "OptiScaler/nvfp4/hybrid/contract/manifest.txt",
+      "size": 590,
+      "sha256": "f7e18e5a454abaaa61faf56040a8c44a25661f98ada48e7f4358ba022c9067b4"
+    },
+    {
+      "path": "OptiScaler/nvfp4/hybrid/contract/params.bin",
+      "size": 3456,
+      "sha256": "928907d65a5c714799b78f002a610837c264a2a00b0aae3aba838d25a05b2551"
+    },
+    {
+      "path": "OptiScaler/nvfp4/hybrid/contracts.txt",
+      "size": 116,
+      "sha256": "57c4627aeb05e8efe16f5f1116c06cd12afbe527a772be9d3c02f3df7ff154ac"
+    },
+    {
+      "path": "OptiScaler/nvfp4/hybrid/contract_m2160/manifest.txt",
+      "size": 591,
+      "sha256": "f37a469b587bd0ed254fcb04d99f6b7ad791a27204ecb03a2a4988254be8e203"
+    },
+    {
+      "path": "OptiScaler/nvfp4/hybrid/contract_m2160/params.bin",
+      "size": 3456,
+      "sha256": "4f11ba182d9929b2d221ae7f7c7575dd9d6ac61f6d50bf3dd8b7e42a44d8126e"
+    },
+    {
+      "path": "OptiScaler/nvfp4/hybrid/contract_m3840/manifest.txt",
+      "size": 591,
+      "sha256": "f11afd6affb0b438313367d885e5bd33fae01a77a7c370dd3f31822530be7717"
+    },
+    {
+      "path": "OptiScaler/nvfp4/hybrid/contract_m3840/params.bin",
+      "size": 3456,
+      "sha256": "e19897f8174aaf4fac22db6c7e9ac52b0bd4af6b17a283be07280da697667698"
+    },
+    {
+      "path": "OptiScaler/nvfp4/hybrid/expansion/fused_expand.cubin",
+      "size": 4960880,
+      "sha256": "fe7f5700ac5e6d5a2fe6571d0f369c9432fabcb29120fdfa33f1ec1c05727ee1"
+    },
+    {
+      "path": "OptiScaler/nvfp4/hybrid/expansion/params_builder.dll",
+      "size": 55296,
+      "sha256": "5b5a8902dd856aae752bafc3ea30db9a69beb348a0f50fb79bf1377f690ff4fb"
+    },
+    {
+      "path": "OptiScaler/nvfp4/hybrid/original_io.cubin",
+      "size": 82712,
+      "sha256": "9def9af8e5ebf6a17cd8dc2f8ca36d6bd5bdc1eb8c927f9d9a890e38fde0890e"
+    },
+    {
+      "path": "OptiScaler/nvfp4/hybrid/sm120_16255890_da0cd6180a8a.cubin",
+      "size": 2706504,
+      "sha256": "da0cd6180a8a4d739c3bd94ade55cbafc4246039a4f7c3dc8cc1a93ddd79df31"
+    },
+    {
+      "path": "OptiScaler/nvfp4/hybrid/weights.bin",
+      "size": 37765120,
+      "sha256": "735f0a04a156dcf625097ae34222827bb9cbab8c4c69d09418a7e577034a0371"
+    },
+    {
+      "path": "OptiScaler/nvfp4/hybrid/weights.txt",
+      "size": 636,
+      "sha256": "dc15da940164cd71eb619ae24d85f9c3ddf3e84ca332445fa9ee6fed00b444ab"
+    },
+    {
+      "path": "OptiScaler/streamline/nvngx_dlss.license.txt",
+      "size": 26727,
+      "sha256": "3027f23ca5a46dd9cb8183fbd522983a86f64d7daac5982912bf9f214671f294"
+    },
+    {
+      "path": "OptiScaler/streamline/nvngx_dlssg.dll",
+      "size": 7506544,
+      "sha256": "8d59d49b36410dd6b62fef2503a5871d347415bd85d943fa0848563a95dd50c7"
+    },
+    {
+      "path": "OptiScaler/streamline/reflex.license.txt",
+      "size": 20504,
+      "sha256": "ebf83c07fb3b2939908c3795d887afde3161c89a28ba391724efc784ce1bdabe"
+    },
+    {
+      "path": "OptiScaler/streamline/sl.common.dll",
+      "size": 843904,
+      "sha256": "38eea3b4209afc455636ea372b5933d65fcc13becec6c84d101dcfc4d8648f75"
+    },
+    {
+      "path": "OptiScaler/streamline/sl.dlss_g.dll",
+      "size": 637056,
+      "sha256": "3ed9538df724993bea8a050195a6a78b9c8c8a566d5b05ade477aab3c390e90f"
+    },
+    {
+      "path": "OptiScaler/streamline/sl.interposer.dll",
+      "size": 652928,
+      "sha256": "b1d7395aebd7b9722841d64dcf7433680020b6a8e421f851c16d5ba0c2182edf"
+    },
+    {
+      "path": "OptiScaler/streamline/sl.pcl.dll",
+      "size": 360064,
+      "sha256": "5698c38e722318681f215c9fe68e45b9bedd51378acc699d8eee26e961e57770"
+    },
+    {
+      "path": "OptiScaler/streamline/sl.reflex.dll",
+      "size": 388736,
+      "sha256": "443577e869352436ff7ec8f4d9c90418d3e95368436ce219261e0f4f07a38122"
+    },
+    {
+      "path": "OptiScaler/streamline/Streamline-3rd-party-licenses.md",
+      "size": 14682,
+      "sha256": "cb251639994465f31d2178c16acedf1ff4f9cef1c370a09782ed36d4c86c1dca"
+    },
+    {
+      "path": "OptiScaler/streamline/Streamline-LICENSE.txt",
+      "size": 1591,
+      "sha256": "7b6f23e7d6f3ad6292f9308d2b42cdc3d82ae4e9b2abb55f230279d83bedd43d"
+    }
+  ],
+  "releases": [
+    {
+      "version": "0.10.11",
+      "url": "https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/releases/download/v0.10.11/OptiScaler-NR-v0.10.11.zip",
+      "sha256": "0b731299f5b269f8f082f25bcb9dfd7ed388b8e04b2436e6117106cf568686c1",
+      "size": 180582125,
+      "files": [
+        {
+          "path": "Licenses/dlssg-open_LICENSE.md",
+          "to": "OptiScaler/licenses/dlssg-open_LICENSE.md",
+          "size": 1090,
+          "sha256": "8d51587564984b756d9a06f1ce94a66193b188054da96daa59c41b677d8679ae"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/dlssg_sm86/backend/sm86_backend.dll",
+          "size": 2794784,
+          "sha256": "2e73ff16db16cf75bd9aecfdbe918520c112db4595572602bab0be311e472fdb"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/dlssg_sm86/kernels/fg_kernels.dll",
+          "size": 19995936,
+          "sha256": "1b98a185873edefbfac0fbc2874b1da85289b84c963d340f87c7cc5e7eaff7b3"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/dlssg_sm86.dll",
+          "size": 881952,
+          "sha256": "898190fe1521027cd6b3a2a881a2558a993be7dbf9c94ec90c6128e36f634a56"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/dlssg_sm86.ini",
+          "size": 2497,
+          "sha256": "db5b195d65e3ebd76401ee17789729b6e038818e68d198e32e083aca1d112830"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/LICENSE.md",
+          "size": 1065,
+          "sha256": "7537220f50c6430d953eda8bff01f0817014e604cb3607f3b62c786d070d8570"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/THIRD_PARTY_NOTICES.txt",
+          "size": 11299,
+          "sha256": "4963071aad4988b4b2323a35eb36ae0fbb23faba3d50be03cf0d85313f5206b9"
+        },
+        {
+          "path": "OptiScaler/nvsmooth30.dll",
+          "size": 95232,
+          "sha256": "0d4be16a59a45c3b4b67d9dc71fdde3fa26dab81340bcb1d492c44855f9383ed"
+        },
+        {
+          "path": "OptiScaler.dll",
+          "size": 27234304,
+          "sha256": "3b48aabcf31b337b4514be3b8b18ef8270249677735ce9bbb3d5492e6b4843d1"
+        },
+        {
+          "path": "OptiScaler.ini",
+          "size": 86623,
+          "sha256": "3747607105f599568b6e54d364b56145aad8f4e1dc8294931cf1e53244431ddf"
+        }
+      ]
+    },
+    {
+      "version": "0.10.10",
+      "url": "https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/releases/download/v0.10.10/OptiScaler-NR-v0.10.10.zip",
+      "sha256": "46c7e97fbff088d87e934911e8abd6cb885429f6cd3a1b04528c3967c62477a3",
+      "size": 180531864,
+      "files": [
+        {
+          "path": "Licenses/dlssg-open_LICENSE.md",
+          "to": "OptiScaler/licenses/dlssg-open_LICENSE.md",
+          "size": 1090,
+          "sha256": "8d51587564984b756d9a06f1ce94a66193b188054da96daa59c41b677d8679ae"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/dlssg_sm86/backend/sm86_backend.dll",
+          "size": 2794784,
+          "sha256": "2e73ff16db16cf75bd9aecfdbe918520c112db4595572602bab0be311e472fdb"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/dlssg_sm86/kernels/fg_kernels.dll",
+          "size": 19995936,
+          "sha256": "1b98a185873edefbfac0fbc2874b1da85289b84c963d340f87c7cc5e7eaff7b3"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/dlssg_sm86.dll",
+          "size": 881952,
+          "sha256": "898190fe1521027cd6b3a2a881a2558a993be7dbf9c94ec90c6128e36f634a56"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/dlssg_sm86.ini",
+          "size": 2497,
+          "sha256": "db5b195d65e3ebd76401ee17789729b6e038818e68d198e32e083aca1d112830"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/LICENSE.md",
+          "size": 1065,
+          "sha256": "7537220f50c6430d953eda8bff01f0817014e604cb3607f3b62c786d070d8570"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/THIRD_PARTY_NOTICES.txt",
+          "size": 11299,
+          "sha256": "4963071aad4988b4b2323a35eb36ae0fbb23faba3d50be03cf0d85313f5206b9"
+        },
+        {
+          "path": "OptiScaler/nvsmooth30.dll",
+          "size": 95232,
+          "sha256": "9be6ebfe285d01b45d00207e1de1b5b60641b29092923c300d22a291b6cbdd5d"
+        },
+        {
+          "path": "OptiScaler.dll",
+          "size": 27142656,
+          "sha256": "ae35fc29f1fa5754d84ce7909187404d21b952ada2067856eb0f023e291333a8"
+        },
+        {
+          "path": "OptiScaler.ini",
+          "size": 86623,
+          "sha256": "3747607105f599568b6e54d364b56145aad8f4e1dc8294931cf1e53244431ddf"
+        }
+      ]
+    },
+    {
+      "version": "0.10.0",
+      "url": "https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/releases/download/v0.10.0/OptiScaler-NR-v0.10.0.zip",
+      "sha256": "78165838f777d321bce2cd6f4bd2eb632845d013858ae3247f64f9477c96ea9f",
+      "size": 177621406,
+      "files": [
+        {
+          "path": "Licenses/dlssg-open_LICENSE.md",
+          "to": "OptiScaler/licenses/dlssg-open_LICENSE.md",
+          "size": 1090,
+          "sha256": "8d51587564984b756d9a06f1ce94a66193b188054da96daa59c41b677d8679ae"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/dlssg_sm86/backend/sm86_backend.dll",
+          "size": 2328200,
+          "sha256": "93a1b4ac1ae0dd0853c45b59b16c3698035cc8e3a749e34c232eb579e602b8e2"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/dlssg_sm86/kernels/fg_kernels.dll",
+          "size": 11875464,
+          "sha256": "9882a01f30dd65f36ea1fc6223827e6f86679b99eb09e108eacc51556eea4e18"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/dlssg_sm86.dll",
+          "size": 815240,
+          "sha256": "8363e97250f1f4345cbf3e75344a5508262c9bbafea5ad7a7f0e2ed97742369a"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/dlssg_sm86.ini",
+          "size": 10593,
+          "sha256": "135aa53447e332028d344d3968e6a430d92ad133aba1416013547dbb729a2794"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/LICENSE.md",
+          "size": 1086,
+          "sha256": "ede7e4f5820c48486eec77401c1e424ee07e9caa8d901deee212c49442c8906d"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/THIRD_PARTY_NOTICES.txt",
+          "size": 10700,
+          "sha256": "3517ff393d993f3e6cc443f66d1de60b384f015f79acc70522d9dd9bbf98e4eb"
+        },
+        {
+          "path": "OptiScaler/nvsmooth30.dll",
+          "size": 95232,
+          "sha256": "759b79ea8992b191a9cc7ccc6d6e2cdf1d1e15b65f04ff0ad6d1ff8161861211"
+        },
+        {
+          "path": "OptiScaler.dll",
+          "size": 27075584,
+          "sha256": "58d267b13b1aa35777116e1bfaa248f3e756b93b793622181fbe8ad0c781c564"
+        },
+        {
+          "path": "OptiScaler.ini",
+          "size": 80470,
+          "sha256": "df67fef6a6a07ce0a509ef42a6ed6fed9743fc045b6afa3a69d22930b3f9aee2"
+        }
+      ]
+    },
+    {
+      "version": "0.9.97",
+      "url": "https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/releases/download/v0.9.97/OptiScaler-NR-v0.9.97.zip",
+      "sha256": "25c09f79741f7ffc2f1e4c8dcfd20394e67572cfc178b7b93b19de315a7daf4f",
+      "size": 177590277,
+      "files": [
+        {
+          "path": "OptiScaler/dlssg_sm86/dlssg_sm86/backend/sm86_backend.dll",
+          "size": 2328200,
+          "sha256": "93a1b4ac1ae0dd0853c45b59b16c3698035cc8e3a749e34c232eb579e602b8e2"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/dlssg_sm86/kernels/fg_kernels.dll",
+          "size": 11875464,
+          "sha256": "9882a01f30dd65f36ea1fc6223827e6f86679b99eb09e108eacc51556eea4e18"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/dlssg_sm86.dll",
+          "size": 815240,
+          "sha256": "8363e97250f1f4345cbf3e75344a5508262c9bbafea5ad7a7f0e2ed97742369a"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/dlssg_sm86.ini",
+          "size": 10593,
+          "sha256": "135aa53447e332028d344d3968e6a430d92ad133aba1416013547dbb729a2794"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/LICENSE.md",
+          "size": 1086,
+          "sha256": "ede7e4f5820c48486eec77401c1e424ee07e9caa8d901deee212c49442c8906d"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/THIRD_PARTY_NOTICES.txt",
+          "size": 10700,
+          "sha256": "3517ff393d993f3e6cc443f66d1de60b384f015f79acc70522d9dd9bbf98e4eb"
+        },
+        {
+          "path": "OptiScaler/nvsmooth30.dll",
+          "size": 95232,
+          "sha256": "8189edce1aa575a71e3cd4209c456c96b02c96df468a2ef96b57e359bfe4db36"
+        },
+        {
+          "path": "OptiScaler.dll",
+          "size": 27039232,
+          "sha256": "b5fa05d14fab50d2d126f738946bffead02f0a400becc3cda386abdec1b560d3"
+        },
+        {
+          "path": "OptiScaler.ini",
+          "size": 79634,
+          "sha256": "a9a6c21ac89c3992ce7bd1121de3b3cb04d114af8ab763b6d940bf2f2927530c"
+        }
+      ]
+    }
+  ]
+}

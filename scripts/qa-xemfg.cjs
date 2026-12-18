@@ -207,7 +207,14 @@ async function runCase(label, input, eligible, pluginEligible, machine = {}) {
     await expect(page.getByRole('radio', {name: /XeMFG · OptiScaler 插件/})).toHaveCount(0);
     if (!eligible) {
       await expect(engine).toHaveCount(0);
-      await expect(setup.locator('.footnote').filter({hasText: machine.reason || 'XeMFG'})).toBeVisible();
+      const unavailable = setup.locator('details.setup-unavailable-routes');
+      await unavailable.getByText('其他路线不可用原因', {exact:true}).click();
+      const blockedRoute = input.optiFgHost ? optiFgName : input.xeMfgOptiHost ? pluginName : routeName;
+      const row = unavailable.getByRole('listitem').filter({has: page.getByText(blockedRoute, {exact:true})});
+      const reason = row.locator('span');
+      await expect(reason).toBeVisible();
+      if (machine.reason) await expect(reason).toHaveText(machine.reason);
+      else await expect(reason).toContainText('XeMFG');
       return;
     }
     await expect(engine).toBeVisible();
@@ -401,6 +408,13 @@ async function runCase(label, input, eligible, pluginEligible, machine = {}) {
     await expect(panel.getByText('已保存的 XeMFG 开关').locator('+ dd')).toHaveText('开启');
     await panel.getByRole('button',{name:'切换为固定 3×'}).click();
     await expect(panel.locator('.pending-setting')).toHaveText('已保存 动态 → 待应用 3×');
+    const countBeforeReset=await page.evaluate(()=>window.qa.audit().requests.length);
+    await panel.getByRole('button',{name:'恢复XeMFG 固定倍率的已保存值'}).click();
+    await expect(panel.locator('.pending-setting')).toHaveCount(0);
+    await expect(dirtyDot).toHaveCount(0);
+    await expect(scan).toBeEnabled();
+    assert.equal(await page.evaluate(()=>window.qa.audit().requests.length),countBeforeReset);
+    await panel.getByRole('button',{name:'切换为固定 3×'}).click();
     await page.evaluate(dir=>{
       const at=Date.now(), exe=dir+'\\game.exe';
       window.qa.setInventoryContext({exePath:exe});

@@ -23,7 +23,7 @@ function scrollingParent(element: Element) {
   }
   return null;
 }
-function observe(element: Element, update: (priority: number) => void) {
+function observe(element: Element, root: Element | null, update: (priority: number) => void) {
   const changes = (kind: "visible" | "near") => (entries: IntersectionObserverEntry[]) => {
     for (const entry of entries) {
       const state = observed.get(entry.target);
@@ -42,7 +42,6 @@ function observe(element: Element, update: (priority: number) => void) {
       pool.members.forEach(member => { const state = observed.get(member); if (state) publish(state); });
     }
   });
-  const root = scrollingParent(element);
   let pool: RootPool | undefined;
   if (root) {
     pool = pools.get(root);
@@ -86,8 +85,11 @@ export function useArtwork(game: Game, layout: "thumbnail" | "cover" | "banner")
   const needed = !custom && (kind === "cover" ? !portrait && !usable(artwork.cover) : kind === "tile" ? !tile : !hero && !tile);
   useEffect(() => {
     const element = ref.current;
-    if (element) return observe(element, setPriority);
-  }, []);
+    if (!element) return;
+    // The detail banner is fixed above the panel scroller. Only library
+    // artwork needs a nested scroll root for near-viewport preloading.
+    return observe(element, layout === "banner" ? null : scrollingParent(element), setPriority);
+  }, [layout]);
   useEffect(() => record.visible(priority), [record, priority]);
   useEffect(() => {
     if (!needed || !priority) return;

@@ -8,6 +8,8 @@ const catalog=require('../src/core/runtime-catalog.json');
 test('release availability follows application policy before any download', () => {
   const updater=new ComponentUpdates({root:os.tmpdir(),catalog:()=>({packages:[]})});
   const result=updater.withLocalModels({candidates:['mfg-renodx','dlss-fg','dlss-sr','dlss-nr','feeder','optiscaler'].map(component=>({component,name:'unknown.zip'}))});
+  assert.deepEqual(result.errors,[]);
+  assert.equal(result.optionalSourceStaleCount,undefined);
   assert.deepEqual(result.candidates.map(c=>c.compatibility.kind),['pending','pending','selectable','selectable','route','route']);
   assert.equal(componentCompatibility({component:'overlay',trustedAdapter:true}).kind,'internal');
 });

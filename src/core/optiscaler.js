@@ -3,13 +3,16 @@
 const fs = require('./preview-fs').fs;
 const replaceFile = require('./replace-file');
 const path = require('path');
-const extractZip = require('extract-zip');
+const {unpack} = require('./component-archive');
 const pe = require('./pe');
 const ini = require('./feeder-config');
 const { cached, downloadRuntimeFile, fetchBytes, fetchVerified } = require('./runtime-components');
 const { safePath } = require('./file-journal');
 const distribution = require('./optiscaler-0997.json');
 const distribution0100 = require('./optiscaler-0100.json');
+const upstream = require('./optiscaler-shyvortex.json');
+const translated01010 = require('./optiscaler-01010-rtxfg.json');
+const translated01011 = require('./optiscaler-01011-rtxfg.json');
 // More than one pinned build, because upgrading one broke a game and there was
 // no way back: No Man's Sky runs on 0.1.1.5 and crashes on 0.2.0-patch1, and
 // the only cure anybody had was to keep an old copy of the whole app (#238).
@@ -56,6 +59,17 @@ const RELEASES = Object.freeze([
     licenseHash: '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986',
     layout: FORWARDED
   }),
+  // The original builds include private Streamline files and explicitly retire
+  // the old forwarder. Older version IDs already belong to signed distributions.
+  ...upstream.releases.map(({version,files:unique,...archive})=>{
+    const files=[...upstream.common,...unique];
+    const legacy=version==='0.9.97' || version==='0.10.0';
+    return Object.freeze({...archive,version:legacy ? version+'+shyvortex' : version,
+      label:version+' · ShyVortex 原版 · Pre-SR / MFG',optionalUpdate:legacy,optionalModel:true,nativeVulkanNr:true,
+      host:files.find(file=>file.path==='OptiScaler.dll'),
+      layout:{files,streamline:{embedded:true,files:files.filter(f=>f.path.startsWith('OptiScaler/streamline/'))}}
+    });
+  }),
   // The pre-SR multipass fork, pinned at the Feeder author's fixed build.
   Object.freeze({
     version: '0.8.92-presr',
@@ -68,18 +82,32 @@ const RELEASES = Object.freeze([
     layout: DIRECT
   }),
   Object.freeze({
-    version:'0.9.97', label:'0.9.97 · NR / Pre-SR / MFG · 简体中文菜单',
+    version:'0.9.97', label:'0.9.97 · RTXManager · 简体中文菜单',
     url:'https://github.com/pandaligx/RTX-FG-Manager/releases/download/payloads/optiscaler-nr-0.9.97-base-78b7437958e2.zip',
     sha256:'78b7437958e2493a613da09edfd73b9cff0cd165a78d939975fbf18361ede353',size:175575365,
     host:distribution.files.find(file=>file.path==='dxgi.dll'), optionalModel:true,
     layout:{files:[...distribution.files,...distribution.streamline.files],streamline:distribution.streamline}
   }),
   Object.freeze({
-    version:'0.10.0',optionalUpdate:true,label:'0.10.0 · NR / Pre-SR / MFG · 简体中文菜单',
+    version:'0.10.0',optionalUpdate:true,label:'0.10.0 · RTXManager · 简体中文菜单',
     url:'https://github.com/pandaligx/RTX-FG-Manager/releases/download/payloads/optiscaler-nr-0.10.0-base-5f3016a8998d.zip',
     sha256:'5f3016a8998dadfe65414eacd749291a85ec786e712cac72601aaa16def2b096',size:175551372,
     host:distribution0100.files.find(file=>file.path==='dxgi.dll'),optionalModel:true,
     layout:{files:[...distribution0100.files,...distribution.streamline.files],streamline:distribution.streamline}
+  }),
+  Object.freeze({
+    version:'0.10.11+rtxfg',optionalUpdate:true,label:'0.10.11 · RTXManager · 简体中文菜单',
+    url:'https://github.com/pandaligx/RTX-FG-Manager/releases/download/payloads/optiscaler-nr-0.10.11-base-f132bbcaf1e7.zip',
+    sha256:'f132bbcaf1e714dcb98f034d73b4f63be0c4c9786cdda4e93fd1bbeb25f909c4',size:181258188,
+    host:translated01011.files.find(file=>file.path==='dxgi.dll'),optionalModel:true,
+    layout:{files:[...translated01011.files,...distribution.streamline.files],streamline:distribution.streamline}
+  }),
+  Object.freeze({
+    version:'0.10.10+rtxfg',optionalUpdate:true,label:'0.10.10 · RTXManager · 简体中文菜单',
+    url:'https://github.com/pandaligx/RTX-FG-Manager/releases/download/payloads/optiscaler-nr-0.10.10-base-4127c43edb1f.zip',
+    sha256:'4127c43edb1f43409b53d6c933d649ec25104c9f5b53e8351b08c8bdba7665f7',size:178766224,
+    host:translated01010.files.find(file=>file.path==='dxgi.dll'),optionalModel:true,
+    layout:{files:[...translated01010.files,...distribution.streamline.files],streamline:distribution.streamline}
   }),
   // What 2.2.1 shipped. Same archive layout, so it satisfies the same
   // validation; kept for the titles the newer build regressed on.
@@ -281,7 +309,7 @@ async function ensureOptiScaler(cacheRoot, version, signal, options = {}) {
 async function prepareOptiScaler(cacheRoot,base,release,signal,options) {
   const archive = base + '.zip';
   if (!await verifyCache(base,release,'archive')) {
-    const source=options.archiveSource || (release.optionalUpdate && libraryArchive(cacheRoot,release));
+    const source=options.archiveSource || libraryArchive(cacheRoot,release);
     if (source) {
       const temp=archive+'.'+require('node:crypto').randomUUID()+'.tmp';
       await fs.promises.mkdir(path.dirname(archive),{recursive:true});
@@ -296,13 +324,10 @@ async function prepareOptiScaler(cacheRoot,base,release,signal,options) {
   // Rebuild from the verified archive before deployment. Copy an
   // explicit file list, not unknown files that may have appeared in the cache.
   signal?.throwIfAborted();
-  await extractZip(archive, { dir: base });
-  if (release.layout.streamline) {
-    const asset = release.layout.streamline, zip = safePath(base,'private-streamline.zip');
-    if (!cached(zip,asset.sha256)) await downloadRuntimeFile(asset,zip,cacheRoot,signal,options);
-    signal?.throwIfAborted();
-    await extractZip(zip,{dir:safePath(base,'OptiScaler/streamline')});
-  }
+  await unpack(archive,base,signal);
+  const companion=release.layout.streamline;
+  if (companion && !companion.embedded)
+    await require('./optiscaler-streamline').prepare(cacheRoot,base,companion,signal,options);
   // One build publishes its licence beside the archive; the other carries it
   // inside. Either way what reaches the game is verified bytes.
   if (release.licenseUrl) {
@@ -384,7 +409,7 @@ function configure(text, target) {
 function copyPlan(root, api, release = RELEASE) {
   const layout = release.layout;
   if (layout.files) return layout.files.filter(file=>file.path!=='OptiScaler.ini').map(file=>({
-    from:safePath(root,file.path),to:file.path==='dxgi.dll' ? hookFor(api) : file.path, fingerprint:file
+    from:safePath(root,file.path),to:file.path===release.host.path ? hookFor(api) : file.to || file.path, fingerprint:file
   }));
   return [
     ['OptiScaler.dll', hookFor(api)],
@@ -474,8 +499,10 @@ async function install(config, log) {
   manifest.route = 'optiscaler';
   manifest.game.bitness = 64;
   manifest.game.apiLabel = config.apiLabel;
+  const acceleration=require('./optiscaler-acceleration');
+  const previous=manifest.optiscaler;
   manifest.optiscaler = { version: release.version, hook: hookFor(api) };
-  if (release.layout.files) manifest.optiscaler.fixedFiles = {};
+  if (release.layout.files) manifest.optiscaler.fixedFiles = acceleration.retain(gameDir,exePath,previous,release.version);
   if (!release.layout.forwarder) await retireForwarder(manifest, gameDir, exeDir, log);
   for (const item of copyPlan(optiRoot, api, release)) {
     const dest = safePath(exeDir,item.to);
@@ -510,7 +537,10 @@ async function install(config, log) {
     await copyTracked(manifest, gameDir, sourceModel, model, { kind: 'runtime' });
   }
   const keepAsi = manifest.mfg?.backend === 'mfg-unlocker-asi' && fs.existsSync(path.join(exeDir,'OptiScaler','plugins','MFGUnlocker.asi'));
-  await writeTracked(manifest, gameDir, file, configure(prior || ini.readText(path.join(optiRoot, 'OptiScaler.ini')), {...config,keepAsi,neuralOff}), { kind: 'config' });
+  const configured=configure(prior || ini.readText(path.join(optiRoot, 'OptiScaler.ini')), {...config,keepAsi,neuralOff});
+  const changed=require('./optiscaler-settings').apply(configured,config.optiSettings,release.version);
+  await acceleration.sync(manifest,config);
+  await writeTracked(manifest, gameDir, file, changed, { kind: 'config' });
   await saveActiveManifest(gameDir, manifest);
   return manifest;
 }

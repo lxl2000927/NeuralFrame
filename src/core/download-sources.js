@@ -1,5 +1,5 @@
 'use strict';
-const {downloadAsset} = require('./asset-download');
+const { downloadAsset, isDiskError } = require('./asset-download');
 
 async function bounded(response,max) {
   let size=0;
@@ -12,11 +12,16 @@ async function bounded(response,max) {
   return Buffer.concat(parts);
 }
 
-function allowedAsset(address, repository) {
+function allowedAsset(address, repository, tag, name) {
   try {
     const url = new URL(address);
-    return url.protocol === 'https:' && url.hostname === 'github.com' &&
-      !url.username && !url.password && url.pathname.startsWith('/' + repository + '/releases/download/');
+    const prefix = '/' + repository + '/releases/download/';
+    if (url.origin !== 'https://github.com' || url.username || url.password || url.search || url.hash ||
+        !url.pathname.startsWith(prefix)) return false;
+    const asset = decodeURIComponent(url.pathname.slice(prefix.length));
+    if (/[\\\x00-\x1f\x7f]/.test(asset) || asset.split('/').some(part => !part || part==='.' || part==='..')) return false;
+    if (tag===undefined && name===undefined) return asset.includes('/');
+    return typeof tag==='string' && typeof name==='string' && !name.includes('/') && asset===tag+'/'+name;
   } catch {
     return false;
   }
@@ -35,9 +40,11 @@ function mirrorUrl(original, prefix) {
 }
 function sourceUrls(original, prefix, priority = 'mirror') {
   const mirror = mirrorUrl(original, prefix);
-  return mirror ? (priority === 'official' ? [original, mirror] : [mirror, original]) : [original];
+  if (!mirror || mirror === original) return [original];
+  return priority === 'official' ? [original, mirror] : [mirror, original];
 }
 async function downloadWithSources(asset, options) {
+  // Derive the entire fallback list from the selected asset before any requests.
   const urls = sourceUrls(asset.url, options.mirror, options.priority);
   const signal = options.signal || new AbortController().signal;
   let last;
@@ -53,7 +60,7 @@ async function downloadWithSources(asset, options) {
         onProgress:(loaded, info) => options.onProgress?.(loaded, source, reason, info?.connections || 0),
       });
     } catch (error) {
-      if (signal.aborted) throw error;
+      if (signal.aborted || isDiskError(error)) throw error;
       last = error;
     }
   }

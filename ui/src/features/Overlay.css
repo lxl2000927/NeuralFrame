@@ -53,7 +53,7 @@
 .overlay-health [data-state="connected"] strong::before { background: currentColor; }
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-safe-graphics="true"]) .overlay-health [data-state="connected"] strong::before {
-    animation: status-pulse 2.2s ease-out infinite;
+    animation: status-pulse 1.6s ease-out 2;
   }
 }
 .overlay-health [data-state="error"] strong { color: var(--danger-text); }

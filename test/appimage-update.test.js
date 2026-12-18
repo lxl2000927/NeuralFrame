@@ -44,6 +44,17 @@ test('release resolution stays on the fixed repository and binds metadata to the
  release.assets[0].browser_download_url='https://evil.example/update.AppImage';
  await assert.rejects(update.resolve(release,{repository:'acme/app',arch:'x64',fetchImpl:fetch}),/固定发布通道/);
 });
+test('AppImage refuses cross-release metadata and bounded reads stop oversized downloads',async()=>{
+  const name='NeuralFrame-3.0.1-x64.AppImage',prefix='https://github.com/acme/app/releases/download/v3.0.1/';
+  const assets=[name,'latest-linux.yml'].map(item=>({name:item,size:10,browser_download_url:prefix+item}));
+  const release={tag_name:'v3.0.1',assets};
+  const read=()=>update.resolve(release,{repository:'acme/app',arch:'x64',fetchImpl:async()=>new Response(Buffer.alloc(65537))});
+  await assert.rejects(read(),/元数据过大/);
+  assets[1].browser_download_url=prefix.replace('3.0.1','3.0.0')+assets[1].name;
+  await assert.rejects(read(),/校验元数据/);
+  assets[0].size=512*1024*1024+1;
+  await assert.rejects(read(),/大小无效/);
+});
 test('local channel verifies bytes and transactionally applies and rolls back an AppImage',async t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'neuralframe-appimage-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const current=path.join(root,'NeuralFrame.AppImage'),bytes=Buffer.from('new verified AppImage bytes');

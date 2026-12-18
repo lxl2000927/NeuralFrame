@@ -16,8 +16,44 @@ const {componentCompatibility,modelRequirements}=require('./component-compatibil
 const error = message => Object.assign(new Error(message), {code:'errRuntimeComponents'});
 const nonempty = value => value !== undefined && value !== 'off';
 
+// A pack can consist of individual publisher files, an archive, or an
+// archive plus separate notices. The manifest is built into NeuralFrame.
+// No URL supplied by an index, renderer or personal token is used here.
+function validOrigin(p,repository) {
+  const direct=p.direct || {};
+  const entries=Object.entries(direct);
+  if (p.direct && (!entries.length || Array.isArray(direct) || p.bundled)) return false;
+  const github='https://github.com/'+repository+'/releases/';
+  const paths=new Set(p.files.map(f=>f.path.toLowerCase()));
+  if (paths.size!==p.files.length) return false;
+  for (const [rel,url] of entries) {
+    if (!p.files.some(f=>f.path===rel) || typeof url!=='string') return false;
+    if (/^https:\/\/raw\.githubusercontent\.com\/NVIDIA\/DLSS\/[0-9a-f]{40}\/(?:lib\/Windows_x86_64\/rel\/nvngx_dlss[dg]?\.dll|LICENSE\.txt)$/.test(url)) {
+      if (repository!=='NVIDIA/DLSS' || path.basename(rel).replace(/^NVIDIA-/,'')!==path.basename(url)) return false;
+    } else if (/^https:\/\/raw\.githubusercontent\.com\/NVIDIA-RTX\/Streamline\/[0-9a-f]{40}\/license\.txt$/.test(url)) {
+      if (repository!=='RankFTW/rhi-repo' || path.basename(rel)!=='RTXFG-Streamline-LICENSE.txt') return false;
+    } else {
+      // Bind all release assets to the exact repository AND tag on the
+      // displayed release page. Do not accept branch URLs or redirects here.
+      const name=path.basename(rel).replace(/^LICENSE\.txt$/,'LICENSE');
+      if (!allowedAsset(url,repository) || url!==p.url?.replace('/releases/tag/','/releases/download/')+'/'+name) return false;
+    }
+  }
+  if (p.bundled) return true;
+  const total=transferSize(p);
+  if (!Number.isSafeInteger(p.size) || p.size<=0 || total>512*1024*1024) return false;
+  if (entries.length===p.files.length)
+    return !p.sha256 && !p.archive && p.url?.startsWith(github+'tag/') && /^[a-z0-9][\w.-]*$/i.test(p.url.slice(github.length+4)) &&
+      p.size===p.files.reduce((sum,f)=>sum+f.size,0);
+  return allowedAsset(p.url,repository) && /^[a-f0-9]{64}$/.test(p.sha256);
+}
+function transferSize(p) {
+  return (p.size || 0) + (p.sha256 && p.direct ? p.files.reduce((sum,f)=>sum+(p.direct[f.path]?f.size:0),0) : 0);
+}
+
 function requiredPacks({kind, config = {}, route, mfgRoute, target, scan = {}, customModel = false, modelDownload, reuseSr = false, reuseProxy = false} = {}) {
   if (kind === 'restore' || route === 'optifg') return [];
+  if (kind === 'optiscaler-acceleration' && route === 'optiscaler') return [require('./optiscaler-acceleration').packId];
   if (route === 'xemfg' || route === 'xemfg-optiscaler') {
     return [...(config.graphics?.mfgPackageId ? [] : ['mfg-universal']), 'mfg-license',
       ...(route === 'xemfg' ? (config.graphics?.intelPackageId ? [] : ['xemfg-intel']) : config.graphics?.upgradeHost ? ['xemfg-opti-host'] : [])];
@@ -108,9 +144,9 @@ class RuntimePayload {
     this.payloadDir = path.join(this.root,'views',fingerprint);
     for (const p of manifest.packs) {
       if (!/^[a-z0-9-]+$/.test(p.id) || !/^[a-f0-9]{64}$/.test(p.contentId) || !p.files?.length) throw error('无效的组件标识');
-      for (const f of p.files) { safe(this.payloadDir,f.path); if (!/^[a-f0-9]{64}$/.test(f.sha256) || !(f.size > 0)) throw error('无效的组件文件'); }
+      for (const f of p.files) { safe(this.payloadDir,f.path); if (!/^[a-f0-9]{64}$/.test(f.sha256) || !(Number.isSafeInteger(f.size) && f.size > 0)) throw error('无效的组件文件'); }
       for (const f of p.files) if (f.archivePath) safe(this.payloadDir, f.archivePath);
-      if (!p.bundled && (!allowedAsset(p.url,p.repository || manifest.repository) || !/^[a-f0-9]{64}$/.test(p.sha256) || !(p.size > 0 && p.size <= 512*1024*1024))) throw error('组件下载地址或校验值无效');
+      if (!validOrigin(p,p.repository || manifest.repository)) throw error('组件下载地址或校验值无效');
     }
   }
   patchPacks() { return this.catalog===catalog ? require('./component-patches').index(this.userData).packs : new Map(); }
@@ -128,36 +164,21 @@ class RuntimePayload {
   }
   async complete(base,p) { for(const f of p.files) if(!await this.valid(safe(base,f.path),f)) return false; return true; }
   list(packages = []) {
-    // Manifest paths were validated at construction. During this read-only
-    // snapshot, sibling files can share one check of their parent chain.
-    const root = path.resolve(this.payloadDir);
-    const parents = new Map();
-    const isDirectory = dir => {
-      if (!parents.has(dir)) {
-        const parent = path.dirname(dir);
-        const inView = dir === root || (parent !== dir && isDirectory(parent));
-        let available = false;
-        if (inView) {
-          try { available = !!fs.lstatSync(dir, {throwIfNoEntry:false})?.isDirectory(); }
-          catch { /* An inaccessible path is not available for reuse. */ }
-        }
-        parents.set(dir, available);
-      }
-      return parents.get(dir);
-    };
-    const present = file => {
-      const target = path.resolve(root, file.path);
-      if (!isDirectory(path.dirname(target))) return false;
-      try {
-        const stat = fs.lstatSync(target, {throwIfNoEntry:false});
-        return stat?.isFile() && stat.size === file.size;
-      } catch { return false; }
+    const root = path.resolve(this.root);
+    const present = require('./catalog-presence').catalogPresence(root);
+    const availability = p => {
+      // Adding a pack creates a new view, while unchanged content remains in
+      // the same store. A listing never publishes files or skips deployment checks.
+      const downloaded = p.files.every(f=>present(this.payloadDir,f.path,f.size));
+      const previous = path.join(root,'packs',p.contentId);
+      const stored = !downloaded && p.files.every(f=>present(previous,f.path,f.size));
+      return {downloaded,stored,cacheRoot:stored ? previous : this.payloadDir};
     };
     const checks=require('./component-patches').index(this.userData);
     const optional=this.catalog===catalog ? [...checks.packs.values()] : [];
     return [...this.packs.values(),...optional].filter(p=>!p.bundled).map(p=>({
-      id:p.id,name:p.name,component:p.component,version:p.version,size:p.size,repository:p.repository || this.catalog.repository,
-        url:p.url,sha256:p.sha256,files:p.files,cacheRoot:this.payloadDir,upstreams:p.upstreams || [],
+      id:p.id,name:p.name,component:p.component,version:p.version,size:transferSize(p),repository:p.repository || this.catalog.repository,
+      url:p.url,sha256:p.sha256,files:p.files,upstreams:p.upstreams || [],
       compatibility:componentCompatibility({...p, trustedAdapter:true},this.userData,checks),
       ...(['encore','mfg-universal'].includes(p.component) ? {engine:require('./engine-packages').describe(p.component,p,this.userData,checks)} : {}),
       modelRequirements:modelRequirements(p),
@@ -166,7 +187,7 @@ class RuntimePayload {
       packageIds:packages.filter(local=>local.component===p.component && local.files?.length &&
         ((local.files.length===1 && /\.zip$/i.test(local.files[0].rel) && local.files[0].sha256===p.sha256 && local.files[0].size===p.size) ||
         local.files.every(f=>p.files.some(file=>path.basename(file.path).toLowerCase()===f.rel.toLowerCase() && file.sha256===f.sha256)))).map(local=>local.id),
-      downloaded:p.files.every(present)
+      ...availability(p)
     }));
   }
   async require(ids, modelDownload) {
@@ -178,7 +199,8 @@ class RuntimePayload {
     for (const pack of missing.filter(p => !p.bundled)) {
       if (await this.complete(this.directory(pack), pack)) continue;
       index ??= await this.localCandidates();
-      if (!await this.localArchive(pack,index) && !await this.localFiles(pack, index)) downloads.push({name:pack.name,size:pack.size});
+      const {size}=await this.plan(pack,index);
+      if (size) downloads.push({name:pack.name,size});
     }
     if (modelDownload) {
       dependencies.push('model:' + modelDownload.downloadId);
@@ -226,64 +248,76 @@ class RuntimePayload {
     // not silently alter a validated cache or an older game's rollback source.
     await fs.promises.copyFile(source,dest);
   }
-  async localFiles(p,index) {
-    const sources = [];
-    for(const f of p.files) {
-      const candidates=[...(index.get(f.sha256) || []),...([this.bundledRoot,...this.legacyRoots].filter(Boolean).map(r=>safe(r,f.path)))];
-      let found;
-      for (const file of candidates) {
-        const rel = path.relative(this.root,file);
-        if (!path.isAbsolute(rel) && !rel.startsWith('..' + path.sep)) {
-          try { safe(this.root,rel); } catch { continue; }
-        }
-        if (await this.valid(file,f)) { found=file; break; }
+  async localFile(f,index) {
+    const candidates=[...(index.get(f.sha256) || []),...([this.bundledRoot,...this.legacyRoots].filter(Boolean).map(r=>safe(r,f.path)))];
+    for (const file of candidates) {
+      const rel = path.relative(this.root,file);
+      if (!path.isAbsolute(rel) && !rel.startsWith('..' + path.sep)) {
+        try { safe(this.root,rel); } catch { continue; }
       }
-      if (!found) return null;
-      sources.push({file:found,rel:f.path});
+      if (await this.valid(file,f)) return file;
     }
-    return sources;
+    return null;
   }
   async localArchive(pack,index) {
     for (const file of index.get(pack.sha256) || []) if (await this.valid(file,pack)) return file;
     return null;
   }
-  async obtain(p,index,temp,position={}) {
-    const tag={id:p.id,name:p.name,index:position.index,count:position.count,overallTotal:position.overallTotal || p.size};
-    const sources = await this.localFiles(p,index);
-    this.checkCancelled();
-    if (sources) {
-      for (const source of sources) {
-        this.checkCancelled();
-        await this.copy(source.file,safe(temp,source.rel));
-      }
-      return;
+  async plan(p,index) {
+    const copies=[],direct=[],archived=[];
+    for (const f of p.files) {
+      const local=await this.localFile(f,index);
+      if (local) copies.push({file:local,rel:f.path});
+      else if (p.direct?.[f.path]) direct.push({...f,url:p.direct[f.path]});
+      else archived.push(f);
     }
-    if(p.bundled) throw error('中文适配组件不完整，请重新下载管理器。');
-    const local = await this.localArchive(p,index);
-    const archive = safe(temp,'__archive.zip');
-    try {
-      if (local) await this.copy(local,archive);
-      else await downloadWithSources(p, {
-        cacheRoot: this.root, destination: archive, fetcher: this.fetcher, signal: this.controller.signal,
-        mirror:position.mirror || '', priority:position.priority || 'mirror',
-        purgeOnAbort: ()=>this.discardOnAbort,
-        onProgress: (loaded,source,sourceReason,connections) => this.onProgress({stage:'download',...tag,loaded,total:p.size,source,sourceReason,connections,
-          overallLoaded:(position.overallLoaded || 0) + loaded,overallTotal:position.overallTotal || p.size})
-      });
-    } catch (cause) { throw error(`无法下载 ${p.name}：${cause.message}`); }
-    this.checkCancelled();this.onProgress({stage:'verify',...tag,loaded:p.size,total:p.size});
+    const archive=archived.length && !p.bundled ? await this.localArchive(p,index) : null;
+    const size=direct.reduce((n,f)=>n+f.size,0)+(archived.length && !archive ? p.size || 0 : 0);
+    return {copies,direct,archived,archive,size};
+  }
+  async obtain(p,index,temp,position={}) {
+    const total=transferSize(p);
+    const tag={id:p.id,name:p.name,index:position.index,count:position.count,overallTotal:position.overallTotal || total};
+    const plan=await this.plan(p,index);
+    this.checkCancelled();
+    if(p.bundled && plan.archived.length) throw error('中文适配组件不完整，请重新下载管理器。');
+    let offset=total-plan.size;
+    const download=async (asset,destination)=>{
+      this.checkCancelled();
+      await fs.promises.mkdir(path.dirname(destination),{recursive:true});
+      try {
+        await downloadWithSources(asset,{
+          cacheRoot:this.root,destination,fetcher:this.fetcher,signal:this.controller.signal,
+          mirror:position.mirror || '',priority:position.priority || 'mirror',
+          purgeOnAbort:()=>this.discardOnAbort,
+          onProgress:(loaded,source,sourceReason,connections)=>this.onProgress({stage:'download',...tag,loaded:offset+loaded,total,
+            source,sourceReason,connections,overallLoaded:(position.overallLoaded || 0)+offset+loaded})
+        });
+      } catch (cause) { throw error('无法下载 '+p.name+'：'+cause.message); }
+      offset+=asset.size;
+    };
+    for (const source of plan.copies) {
+      this.checkCancelled();
+      await this.copy(source.file,safe(temp,source.rel));
+    }
+    for (const f of plan.direct) await download(f,safe(temp,f.path));
+    if (!plan.archived.length) return;
+    const archive=safe(temp,'__archive.zip');
+    if (plan.archive) await this.copy(plan.archive,archive);
+    else await download(p,archive);
+    this.checkCancelled();this.onProgress({stage:'verify',...tag,loaded:total,total});
     const extracted=safe(temp,'__unpacked');await fs.promises.mkdir(extracted);await unpack(archive,extracted,this.controller.signal);
-    for(const f of p.files) {
-      const source = safe(extracted, f.archivePath || f.path);
+    for(const f of plan.archived) {
+      this.checkCancelled();
+      const source=safe(extracted,f.archivePath || f.path);
       if(!await this.valid(source,f))throw error('组件压缩包内容与固定清单不一致');
       await this.copy(source,safe(temp,f.path));
     }
-    await fs.promises.rm(archive,{force:true});await fs.promises.rm(extracted,{recursive:true,force:true});
   }
   async prepare(ids,{mirror='',priority='mirror'}={}) {
     if(this.controller)throw error('组件准备正在进行');
     const packs=[...new Set(ids)].map(id=>this.pack(id));
-    const overallTotal=packs.reduce((sum,p)=>sum+(p.size||0),0);
+    const overallTotal=packs.reduce((sum,p)=>sum+transferSize(p),0);
     let overallLoaded=0;
     this.controller=new AbortController();
     try {
@@ -292,17 +326,17 @@ class RuntimePayload {
       for(const [position,p] of packs.entries()) {
         const at={index:position+1,count:packs.length,mirror,priority,overallLoaded,overallTotal};
         this.checkCancelled();
-        this.onProgress({stage:'verify',id:p.id,name:p.name,loaded:0,total:p.size||0,...at});
+        this.onProgress({stage:'verify',id:p.id,name:p.name,loaded:0,total:transferSize(p),...at});
         const ready=await this.complete(this.payloadDir,p);
         this.checkCancelled();
-        if(ready){overallLoaded+=p.size||0;continue;}
+        if(ready){overallLoaded+=transferSize(p);continue;}
         const stored=this.directory(p);
         const storedReady=await this.complete(stored,p);
         this.checkCancelled();
         if(!storedReady) {
           const temp=safe(this.root,'staging/'+crypto.randomUUID());await fs.promises.mkdir(temp,{recursive:true});
           try {
-            this.onProgress({stage:'prepare',id:p.id,name:p.name,loaded:0,total:p.size||0,...at});
+            this.onProgress({stage:'prepare',id:p.id,name:p.name,loaded:0,total:transferSize(p),...at});
             await this.obtain(p,index,temp,at);this.checkCancelled();
             if(!await this.complete(temp,p))throw error('组件缓存校验失败');
             // Hashing can outlive a cancel click; do not publish that result.
@@ -323,8 +357,8 @@ class RuntimePayload {
         }
         // A completed rename remains cached, but a late stop must not report ready.
         this.checkCancelled();
-        this.onProgress({stage:'ready',id:p.id,name:p.name,loaded:p.size||0,total:p.size||0,...at,overallLoaded:overallLoaded+(p.size||0)});
-        overallLoaded+=p.size||0;
+        this.onProgress({stage:'ready',id:p.id,name:p.name,loaded:transferSize(p),total:transferSize(p),...at,overallLoaded:overallLoaded+transferSize(p)});
+        overallLoaded+=transferSize(p);
       }
       this.checkCancelled();
       return {ok:true};

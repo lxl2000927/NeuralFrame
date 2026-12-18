@@ -4,6 +4,10 @@ NeuralFrame 0.1.0 derives from the MIT-licensed DLSS 5 Swapper code by Rakan Alk
 
 The desktop release includes the bootstrap and F8 bridge. References below to bundled rendering components describe the separately distributed runtime packs and the development payload. The exact file digests and pack versions used by this build are in src/core/runtime-catalog.json. Optional optical flow shaders come from [LumeniteFX](https://github.com/umar-afzaal/LumeniteFX).
 
+## ZIP support
+
+The desktop application reads ZIP archives with [yauzl](https://github.com/thejoshwolfe/yauzl) 3.4.0 and its dependency [pend](https://github.com/andrewrk/node-pend) 1.2.0. Both packages include their upstream MIT license in the packaged application.
+
 ## Optional RTX Encore and JSONC adapter (updated 2026-11-20)
 
 The optional Encore backend recommends SilyNoMeta's original v2.5.0 and supports verified copies of v2.3.0, v2.4.1 and v2.4.2. NeuralFrame retrieves the original release archive from the author. The recommended archive and file SHA-256 values are recorded in `src/core/runtime-catalog.json`. The supported engine fingerprints are in `src/core/engine-packages.js`. The public repository provides the author's releases and documentation. [RTX Encore v2.5.0](https://github.com/SilyNoMeta/rtx-encore/releases/tag/v2.5.0)
@@ -74,6 +78,16 @@ https://github.com/jlrouzies-fr/OptiScaler-DLSSNR-PreSR-Multipass/tree/v0.8.92
 NVIDIA's Neural Rendering runtime is not supplied by this OptiScaler release.
 This integration uses the existing Swapper payload's `nvngx_dlssnr.dll`; it
 does not relicense that file or imply NVIDIA support for the integration.
+
+## OptiScaler NR and Dlssg_for_sm86 downloads
+
+The [ShyVortex Pre-SR and MFG builds](https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/releases) for 0.9.97, 0.10.0, 0.10.10 and 0.10.11 include a private Streamline runtime. NeuralFrame retains the supplied GPL, third-party notices, and runtime licence files. The installation plan omits the setup scripts and the retired forwarder. The original host is installed under the selected proxy filename without binary modifications.
+
+The optional SR and RR packages for the [original 0.10.11 host](https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/releases/tag/v0.10.11) use the matching files in [sdli1995's 0.4.3-bugfix2 archive](https://github.com/sdli1995/dlssg_for_sm86/releases/tag/0.4.3-bugfix2). NeuralFrame verifies each selected runtime and kernel against the pinned file hashes. The host retains `OptiScaler/dlssg_sm86/LICENSE.md` and `OptiScaler/dlssg_sm86/THIRD_PARTY_NOTICES.txt`.
+
+The [sdli1995 releases](https://github.com/sdli1995/dlssg_for_sm86/releases) provide the standard sm86 builds for 0.4.2, 0.4.3 and 0.4.3-bugfix2. [RTX-FG-Manager](https://github.com/pandaligx/RTX-FG-Manager/releases/tag/payloads) supplies separate signed distributions, localized OptiScaler hosts and dedicated Delta Force / Miles Morales builds. Each distribution has its own pinned file list and retains its notices.
+
+The optional localized host can reuse verified private libraries from cache. When needed, the application obtains the corresponding binaries from the pinned NVIDIA DLSS and Streamline sources below. The combined licence text in `assets/licenses/Streamline-FG-NOTICES.txt` accompanies the six private runtime DLLs.
 
 ## DLSS5-Feeder
 
@@ -162,7 +176,7 @@ text is included in `payload/enhanced/mfg/licenses/MFGAdaUnlock-RenoDx-LICENSE.t
 
 ## MFG-Unlocker (RTXMFG Universal Unlocker)
 
-The independent loader recommends the original `MFGUnlocker.dll` 1.7.2 and accepts the verified originals from 1.7.1 and 1.7.0. The classic DLSS-G OptiScaler ASI uses its 1.7.0 companion pack. The standalone and OptiScaler XeMFG routes use the original 1.7.2 DLL. The optional paired OptiScaler host is distributed with its upstream notices in the RTX-FG-Manager MFG 1.7.2 package.
+The independent loader recommends the original `MFGUnlocker.dll` 1.7.2 and accepts the verified originals from 1.7.1 and 1.7.0. The classic DLSS-G OptiScaler ASI uses its 1.7.0 companion pack. The standalone and OptiScaler XeMFG routes use the original 1.7.2 DLL. The optional paired OptiScaler host, LICENSE and SOURCE.txt come from the [original dashdogy distribution](https://github.com/dashdogy/OptiScaler/releases/tag/mfgunlocker-v1.7.2).
 Upstream releases: https://github.com/dashdogy/MFG-Unlocker/releases
 
 The standalone XeMFG route downloads Intel XeSS SDK 3.0.2 from Intel and installs `libxess_fg.dll`, `libxell.dll`, `LICENSE.txt` and `third-party-programs.txt` together under `RTXMFG-XeSS`. The OptiScaler XeMFG plugin uses the compatible Intel libraries already installed with the host. [Intel XeSS SDK 3.0.2](https://github.com/intel/xess/releases/tag/v3.0.2)
@@ -183,6 +197,8 @@ https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16
 Streamline interposer and plugin binaries (`sl.*.dll`) are provided under the
 NVIDIA Streamline MIT License; NVIDIA NGX binaries (`nvngx_dlss.dll` and
 `nvngx_dlssg.dll` v310.9.16.0) remain under the NVIDIA NGX SDK License Agreement.
+
+For the optional native runtime updates, NeuralFrame downloads 310.9.16 SR, RR, FG and licence files from [NVIDIA DLSS](https://github.com/NVIDIA/DLSS/tree/9981c6350dc58c0ce21f024fd65e31e851c31689). It uses the [RankFTW Streamline 2.14.16.0 v2 archive](https://github.com/RankFTW/rhi-repo/releases/tag/streamline-2.14.16.0-v2) for eleven DLLs matching the official SDK by SHA-256, with the [NVIDIA Streamline licence](https://github.com/NVIDIA-RTX/Streamline/blob/625db07d4bca5abc67d781c42af7e7fb0761f1b6/license.txt).
 
 ## DLSS5-Feeder v1.19.0 (October 2026 Update)
 
@@ -234,8 +250,10 @@ SOFTWARE.
 ## Offline game search names
 
 The Chinese and English names and store identifiers in `src/core/game-search-names.json`
-come from the [RTX-FG-Manager game-name catalog](https://github.com/pandaligx/RTX-FG-Manager/blob/73820308b2fdc613355a8e8706e6fba631eb3c3f/docs/game-names.md),
-revision 202611300326, based on [Wikidata CC0 data](https://www.wikidata.org/wiki/Wikidata:Data_access).
+are derived directly from [Wikidata CC0 data](https://www.wikidata.org/wiki/Wikidata:Data_access).
+The developer command `npm run refresh:game-names` queries Windows game labels and
+Steam, GOG, Microsoft Store and Epic Games Store identifiers. The desktop app
+looks up titles offline.
 
 ## Liquid Glass UI
 

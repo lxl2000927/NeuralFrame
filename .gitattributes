@@ -2,3 +2,7 @@
 # Keep its bytes unchanged even when cloning with core.autocrlf=true on Windows.
 assets/licenses/MFG-Unlocker-LICENSE.txt -text
 assets/licenses/RTX-Encore-2.3-2.4-NOTICES.md -text
+assets/licenses/Streamline-FG-NOTICES.txt -text
+# F8 copies these two notices byte for byte into the native resource directory.
+overlay/LICENSE text eol=crlf
+overlay/README.md text eol=crlf

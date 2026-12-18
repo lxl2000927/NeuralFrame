@@ -26,6 +26,37 @@
 .preset-row > div:first-child { display: grid; flex: 1 1 12em; min-width: 0; gap: 3px; overflow-wrap: anywhere; }
 .preset-row small { color: var(--muted); }
 .preset-row small.preset-reason { color: var(--warning-text); }
+.preset-review-dialog { width: min(880px, 92vw); }
+/* Earlier save/export confirmations must not cover the comparison column. */
+.preset-review-dialog .toast-ok:not(:has(.toast-action)) { display: none; }
+.preset-review { min-width: 0; overflow-wrap: anywhere; }
+.preset-review h3 { margin: 0; }
+.preset-review table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  margin-block: 14px;
+  font-size: var(--text-sm);
+}
+.preset-review :is(th,td) {
+  padding: 9px 7px;
+  text-align: start;
+  vertical-align: top;
+  border-block-end: 1px solid var(--border);
+}
+.preset-review thead, .preset-review small, .preset-build code { color: var(--muted); }
+.preset-review [data-state="match"] { color: var(--ready-ink); }
+.preset-review :is([data-state="different-package"],[data-state="different-files"],[data-state="missing"]) {
+  color: var(--warning-text);
+}
+.preset-build { display: grid; gap: 3px; font-variant-numeric: tabular-nums; }
+.preset-build code {
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font: 0.96em/1.5 var(--mono);
+}
+.preset-build summary { cursor: pointer; color: var(--accent); }
 @media (max-width: 640px) {
   .preset-create { grid-template-columns: 1fr; }
 }
