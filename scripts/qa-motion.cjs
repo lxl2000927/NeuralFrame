@@ -69,6 +69,11 @@ async function verifyTone(app, page, theme, output) {
   const box = await from.boundingBox();
   const clip = { x: Math.floor(box.x), y: Math.floor(box.y), width: Math.ceil(box.width), height: Math.ceil(box.height) };
   async function snapshot(bounds, phase) {
+    // Electron can return the previous compositor surface even after layout
+    // reaches the target. Flush it, then sample on the next frame, without
+    // releasing pointer capture or selecting a frame based on its color.
+    await captureSurface(app, bounds);
+    await page.evaluate(() => new Promise(requestAnimationFrame));
     const bytes = await captureSurface(app, bounds);
     if (output) fs.writeFileSync(path.join(output, theme+'-'+phase+'.png'), bytes);
     return bytes;
@@ -85,7 +90,6 @@ async function verifyTone(app, page, theme, output) {
       return Math.hypot(face.x + face.width / 2 - target.x - target.width / 2,
         face.y + face.height / 2 - target.y - target.height / 2);
     }), { message: 'Dragged glass must reach the tab before sampling its color' }).toBeLessThan(1);
-    await page.evaluate(() => new Promise(requestAnimationFrame));
   }
   await page.mouse.down();
   await page.mouse.move(...b, { steps: 6 });
