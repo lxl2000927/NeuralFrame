@@ -74,10 +74,24 @@ async function verifyTone(app, page, theme, output) {
     return bytes;
   }
   const snap = phase => snapshot(clip, phase);
+  async function waitForDragFrame(tab) {
+    // The last pointer event queues a frame. A matching label and lens can
+    // still be one mouse step behind, with the rim inside the color sample.
+    await expect(tab).toHaveAttribute('data-pill-preview', '');
+    await expect.poll(() => tab.evaluate(el => {
+      const target = el.getBoundingClientRect();
+      const face = el.closest('.tabs-capsule').querySelector('.sliding-pill').getBoundingClientRect();
+      // Compare centers so the glass can still stretch during the gesture.
+      return Math.hypot(face.x + face.width / 2 - target.x - target.width / 2,
+        face.y + face.height / 2 - target.y - target.height / 2);
+    }), { message: 'Dragged glass must reach the tab before sampling its color' }).toBeLessThan(1);
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+  }
   await page.mouse.down();
   await page.mouse.move(...b, { steps: 6 });
   await page.mouse.move(...a, { steps: 6 });
   await expect(strip).toHaveAttribute('data-dragging', '');
+  await waitForDragFrame(from);
   const lens = strip.locator(':scope > .selection-lens');
   const accelerated = await page.evaluate(() => window.motionQA.webgl);
   if (accelerated) {
@@ -116,7 +130,7 @@ async function verifyTone(app, page, theme, output) {
   await page.mouse.move(...a);
   await page.mouse.down();
   await page.mouse.move(...b, {steps:8});
-  await expect(to).toHaveAttribute('data-pill-preview','');
+  await waitForDragFrame(to);
   await expect(from).toHaveAttribute('aria-selected','true');
   await expect(to).toHaveAttribute('aria-selected','false');
   const preview = await capture('held');
