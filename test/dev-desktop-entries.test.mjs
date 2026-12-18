@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, realpath, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -8,7 +8,9 @@ import {createServer} from 'vite';
 import desktopConfig from '../vite.config.mjs';
 
 test('desktop reload and first overlay visit serve edited modules without a fallback document', async t => {
-  const root = await mkdtemp(path.join(tmpdir(), 'nf-dev-entries-'));
+  // Windows TEMP can contain an 8.3 alias. Vite and Rolldown need the
+  // same canonical path for the project root, inputs and watched modules.
+  const root = await mkdtemp(path.join(await realpath(tmpdir()), 'nf-dev-entries-'));
   let server;
   t.after(async () => {
     try { await server?.close(); } finally { await rm(root, {recursive:true, force:true, maxRetries:5}); }
@@ -35,7 +37,7 @@ test('desktop reload and first overlay visit serve edited modules without a fall
       if ((await read('assets/'+name+'.js')).includes(marker)) return;
       await delay(50);
     } while (Date.now()<deadline);
-    assert.fail('Module did not refresh: '+name);
+    assert.fail('Module did not refresh: '+name+' (expected '+marker+')');
   }
   await waitForModule('main','initial-main');
   await waitForModule('overlayPreview','initial-overlayPreview');
