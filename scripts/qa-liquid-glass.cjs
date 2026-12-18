@@ -330,8 +330,11 @@ async function run(mode, output) {
     if (mode !== 'unavailable') await verifyNavigationDrag(app, p);
     await goto('设置');
     const slider = p.getByRole('slider', {name:'界面字体大小'});
+    // A hover can succeed between compositor frames while the page is still
+    // sliding in. Measure only the movement caused by the font preview.
+    await expect(slider).toBeVisible();
+    await expect(p.locator('.page-slot:not([hidden])')).toHaveCSS('transform', 'none');
     if (mode === 'normal') await checkSliderInterruption(p, slider);
-    // Wait out the entrance transform before comparing the slider's geometry.
     await slider.hover();
     const box = await slider.boundingBox();
     await p.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
