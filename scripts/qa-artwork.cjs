@@ -5,6 +5,9 @@ const assert=require('node:assert/strict');
   try{
     const p=await app.firstWindow();p.setDefaultTimeout(15_000);
     await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].show());
+    // Windows can clamp the requested window to the runner's narrow desktop.
+    // Start with both panels visible before exercising the compact layout below.
+    await p.setViewportSize({width:1280,height:900});
     const errors=[];p.on('pageerror',e=>errors.push(e.message));
     const audit=()=>p.evaluate(()=>window.artworkQA.audit());
     const ready=async locator=>{await locator.waitFor();await locator.evaluate(img=>img.decode());};
