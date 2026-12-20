@@ -109,7 +109,9 @@ for (const kind of ['proxy','asi']) test(`ReShade ${kind} upgrade refreshes owne
   const exePath = writePe(path.join(gameDir,'game.exe'), {text:'D3D12CreateDevice'});
   const name = kind === 'proxy' ? 'dxgi.dll' : 'ReShade.asi';
   const target = path.join(gameDir,name);
-  const setup = path.join(root,'ReShade_Setup_6.8.0_Addon.exe');
+  // Portable copies and release test folders can have their own version.
+  const setup = path.join(root,'NeuralFrame-0.1.9','ReShade_Setup_6.8.0_Addon.exe');
+  fs.mkdirSync(path.dirname(setup));
   fs.writeFileSync(setup,'fixture');
   fs.writeFileSync(target,'original');
   const scan = require('../src/core/scan');

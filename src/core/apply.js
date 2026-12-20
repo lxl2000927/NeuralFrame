@@ -1179,7 +1179,7 @@ async function applySwap(config, onLog) {
 
   // 4) ReShade - the add-on is loaded by ReShade, so without it nothing runs.
   const before = inspectReShade(exeDir);
-  const setupVersion = reshadeSetup ? (reshadeSetup.match(/(\d+\.\d+\.\d+)/) || [])[1] : null;
+  const setupVersion = reshadeSetup ? path.basename(reshadeSetup).match(/\d+\.\d+\.\d+/)?.[0] : null;
   const setupIsNewer = before.installed && compareVersions(setupVersion, before.version) > 0;
   const haveSetup = reshadeSetup && fs.existsSync(reshadeSetup);
   manifest.reshade.file = before.file;
