@@ -1,0 +1,62 @@
+@import "../../../src/shared/text-selection.css";
+
+/* Base reset, theme tokens, scrollbars and input cursors shared by the F8
+   native surface and desktop preview (extracted from the retired style.css). */
+:root {
+  --accent: #6cc10a;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --panel: #ffffff;
+  --text: #1b2229;
+  --scroll: rgba(16, 24, 32, .20);
+  --scroll-hover: rgba(16, 24, 32, .34);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --panel: #12171f;
+  --text: #f0f4f9;
+  --scroll: rgba(255, 255, 255, .13);
+  --scroll-hover: rgba(255, 255, 255, .22);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  -webkit-user-drag: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll) transparent;
+}
+
+body {
+  color: var(--text);
+  height: 100vh;
+  overflow: hidden;
+  cursor: default;
+}
+
+::-webkit-scrollbar { width: 11px; height: 11px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: var(--scroll);
+  background-clip: content-box;
+  border: 3px solid transparent;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover { background: var(--scroll-hover); background-clip: content-box; }
+::-webkit-scrollbar-corner { background: transparent; }
+
+select option { background: var(--panel); color: var(--text); }
+
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="button"]):not([type="submit"]),
+textarea {
+  cursor: text;
+}
+input[type="checkbox"], input[type="radio"], input[type="range"],
+input[type="button"], input[type="submit"] {
+  cursor: pointer;
+}
+input:disabled { cursor: not-allowed; }

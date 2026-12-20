@@ -7,9 +7,23 @@ import { createInspectionStore, type InspectionResult } from "./inspectionCache"
 const detailsStore = createInspectionStore<Details>({ formatError: errorText });
 const statusStore = createInspectionStore<Status>({ formatError: errorText });
 
+const listeners = new Set<(dir: string) => void>();
+
+// 保存可能在原编辑器卸载后才完成，按目录通知当前实例重新读取。
+export function useInspectionRevision(dir: string) {
+  const [revision, update] = useReducer((value: number) => value + 1, 0);
+  useLayoutEffect(() => {
+    const notify = (changed: string) => { if (changed === dir) update(); };
+    listeners.add(notify);
+    return () => { listeners.delete(notify); };
+  }, [dir]);
+  return revision;
+}
+
 export function invalidateGameInspection(dir: string) {
   detailsStore.invalidate(dir);
   statusStore.invalidate(dir);
+  for (const notify of listeners) notify(dir);
 }
 
 function readDetails(dir: string) {

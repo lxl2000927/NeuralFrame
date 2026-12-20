@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import vm from 'node:vm';
+import {spawnSync} from 'node:child_process';
 import {createRequire} from 'node:module';
 import {candidateFile,previewConfig} from '../scripts/candidate-source.cjs';
 import {verifyConfig,verifyEntries} from '../scripts/verify-release-inputs.cjs';
@@ -118,6 +119,129 @@ test('candidate source records reject duplicates, tampering and traversal before
   assert.throws(()=>verifyEntries(root),/SHA-256 mismatch/);
   fs.writeFileSync(path.join(root,entry.file),'');
   assert.throws(()=>verifyEntries(root),/Unexpected size/);
+});
+
+// 将脚本根目录和清单限定在临时夹具，禁止访问真正的开发载荷和网络。
+function scriptFixture(root,name,api,stubs,env={}) {
+  const file=require.resolve('../scripts/'+name), load=createRequire(file);
+  const code=fs.readFileSync(file,'utf8')+'\nreturn {'+api+'};';
+  return vm.compileFunction(code,['require','module','__dirname','process','fetch','console'],{filename:file})(
+    id=>stubs[id] ?? load(id),{},path.join(root,'scripts'),{env,argv:[]},()=>assert.fail('unexpected download'),{log(){},warn(){}});
+}
+function fixtureFile(root,rel,bytes) {
+  const file=path.join(root,rel);
+  fs.mkdirSync(path.dirname(file),{recursive:true});
+  fs.writeFileSync(file,bytes);
+  return {path:rel,size:Buffer.byteLength(bytes),sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
+}
+
+test('载荷收集隔离两种 MFG DLL，拒绝同名错版并在失败时保留原载荷',async t=>{
+  const root=temp(t), stage=path.join(root,'stage'), source=path.join(root,'vendor/payload-source');
+  const catalog=structuredClone(require('../src/core/runtime-catalog.json'));
+  const packs=Object.fromEntries(catalog.packs.map(p=>[p.id,p]));
+  const {collectEnhanced,findReShadeSetup,main}=scriptFixture(root,'collect-payload.js','collectEnhanced,findReShadeSetup,main',{
+    '../src/core/runtime-catalog.json':catalog
+  });
+  fixtureFile(root,'payload/keep','original');
+  fixtureFile(source,'streamline/nvngx_dlssnr.dll','fixture');
+  const cache=path.join(root,'vendor/enhanced-cache');
+  for (const [id,rel] of [['mfg-renodx','renodx-mfgunlock-1.5.5.addon64'],['mfg-universal','MFGUnlocker-v1.7.2/MFGUnlocker.dll'],
+    ['mfg-optiscaler-170','MFGUnlocker-v1.7.0/MFGUnlocker.dll']]) {
+    const item=packs[id].files.find(f=>/\.(dll|addon64)$/.test(f.path));
+    packs[id].files=[{...item,...fixtureFile(cache,rel,id),path:item.path}];
+  }
+  for (const id of ['mfg-license','sr-modern','fg-modern','sl-modern','feeder']) packs[id].files=[];
+  await collectEnhanced(source,stage,root);
+  for (const id of ['mfg-renodx','mfg-universal','mfg-optiscaler-170']) {
+    assert.equal(fs.readFileSync(path.join(stage,packs[id].files[0].path),'utf8'),id);
+  }
+  fixtureFile(cache,'MFGUnlocker-v1.7.2/MFGUnlocker.dll','mfg-universaX');
+  await assert.rejects(main(),/MFGUnlocker-v1\.7\.2/);
+  assert.equal(fs.readFileSync(path.join(root,'payload/keep'),'utf8'),'original');
+  fixtureFile(source,'ReShade_Setup_9.0.0_Addon.exe','new');
+  const setup='ReShade_Setup_6.8.0_Addon.exe';
+  packs.reshade.files=[fixtureFile(cache,setup,'pin')];
+  fixtureFile(source,setup,'bad');
+  assert.equal(findReShadeSetup([source,cache]),path.join(cache,setup));
+  assert.throws(()=>findReShadeSetup([source]),/SHA-256/);
+});
+
+test('运行包重建拒绝旧版二进制、缺失 Feeder 及错版 ReShade，不修改清单',t=>{
+  const root=temp(t), file='scripts/build-runtime-packs.py';
+  const python=process.platform==='win32'?'python':'python3';
+  fixtureFile(root,file,fs.readFileSync(require.resolve('../'+file)));
+  fixtureFile(root,'package.json',JSON.stringify({distribution:{releaseRepository:'test/example'}}));
+  const catalog=structuredClone(require('../src/core/runtime-catalog.json'));
+  for (const p of catalog.packs.filter(p=>!p.repository || ['mfg-universal','mfg-optiscaler-170'].includes(p.id))) {
+    for (const entry of p.files.filter(f=>!f.path.startsWith('licenses/'))) {
+      const dir=p.id==='mfg-license'?'assets':'payload';
+      const rel=p.id==='mfg-license'?'licenses/MFG-Unlocker-LICENSE.txt':entry.path;
+      const bytes=p.id==='mfg-license'?fs.readFileSync(require.resolve('../assets/'+rel)):'new';
+      const {size,sha256}=fixtureFile(path.join(root,dir),rel,bytes);
+      Object.assign(entry,{size,sha256});
+    }
+  }
+  const raw=JSON.stringify(catalog);
+  fixtureFile(root,'src/core/runtime-catalog.json',raw);
+  for (const rel of ['enhanced/mfg/renodx-mfgunlock.addon64','enhanced/mfg/MFGUnlocker.dll','enhanced/mfg-optiscaler-170/MFGUnlocker.dll',
+    'feeder/dlss5-feed.addon64','ReShade_Setup_6.8.0_Addon.exe','enhanced/feeder-1.19.0/dlss5-feed.addon32']) {
+    const target=path.join(root,'payload',rel);
+    if (rel.includes('1.19.0')) fs.unlinkSync(target);
+    else fs.writeFileSync(target,'old');
+    const result=spawnSync(python,['-B',file],{cwd:root,encoding:'utf8'});
+    if (result.error?.code==='ENOENT') return t.skip('未安装 Python');
+    assert.notEqual(result.status,0);
+    assert.ok(result.stderr.includes(rel),result.stderr);
+    assert.equal(fs.readFileSync(path.join(root,'src/core/runtime-catalog.json'),'utf8'),raw);
+    assert.ok(!fs.existsSync(path.join(root,'dist')));
+    fs.writeFileSync(target,'new');
+  }
+  fixtureFile(root,'LICENSE','fixture');
+  fixtureFile(root,'THIRD_PARTY_NOTICES.md','fixture');
+  const result=spawnSync(python,['-B',file],{cwd:root,encoding:'utf8'});
+  assert.equal(result.status,0,result.stderr);
+  const rebuilt=JSON.parse(fs.readFileSync(path.join(root,'build-output/runtime-packs/runtime-catalog.json'),'utf8'));
+  for (const p of catalog.packs.filter(p=>p.repository)) assert.deepEqual(rebuilt.packs.find(item=>item.id===p.id),p);
+});
+
+test('模式验证允许未启用或不适用项，但拒绝配置错误、还原失败和嵌套残留',async t=>{
+  const root=temp(t), payload=path.join(root,'external');
+  fixtureFile(payload,'streamline/nvngx_dlss.dll','sr');
+  const fg=fixtureFile(payload,'streamline/nvngx_dlssg.dll','fg');
+  const nr=fixtureFile(payload,'streamline/nvngx_dlssnr.dll','nr');
+  let failure;
+  const {runVerification}=scriptFixture(root,'verify-modes-a-to-f.js','runVerification',{
+    child_process:{execFileSync(){throw Error('no GPU');}},
+    '../src/core/runtime-catalog.json':{packs:[{id:'nr-3108',files:[nr]},{id:'fg-modern',files:[fg]}]},
+    '../src/core/neural-models':{inspectNeuralModelBinary:()=>({valid:true})},
+    '../src/core/mfg-manager':{inspectDlssgBinary:()=>({valid:true})},
+    '../src/core/file-journal':{hasPendingRecovery:()=>false},
+    '../src/core/combined-manager':{detectHardwareEnvironment:()=>({}),applyCombinedConfiguration(dir,config){
+      assert.equal(config.payloadDir,payload);
+      const enabled=config.mfgMode!=='off', neural=config.neuralMode!=='off';
+      if (enabled) {
+        fixtureFile(dir,'renodx-mfgunlock.addon64','mfg');
+        fixtureFile(dir,'ReShade.ini',`[RenoDX.MFGUnlock]\nForceMultiplier=${config.mfgMode.slice(1)}\nRuntimeSelectionMode=1\n`);
+      }
+      if (neural) {
+        fixtureFile(dir,'nvngx_dlssnr.dll','nr');
+        fixtureFile(dir,'renodx-dlss5.addon64','addon');
+      }
+      return {ok:true,status:{neural:{mode:config.neuralMode,installed:neural,currentModel:neural?{id:'310.8.SF-v2'}:null},
+        mfg:{currentConfig:{mode:config.mfgMode,installed:enabled,recognizedBuild:enabled}},
+        diagnostics:{dllConflicts:[],coExecution:{bothActive:neural,backupCheck:{ok:true,hasManifest:enabled},
+          slChainCheck:{ok:enabled && failure!=='chain'},reflexCheck:{ok:false}}}}};
+    }},
+    '../src/core/backend-manager':{readManifest:()=>null,restore(dir){
+      for (const name of ['renodx-mfgunlock.addon64','ReShade.ini','renodx-dlss5.addon64','nvngx_dlssnr.dll']) fs.unlinkSync(path.join(dir,name));
+      fixtureFile(dir,'_DLSS5_Backup/history','allowed');
+      if (failure==='extra') fixtureFile(dir,'sub/leftover.dll','extra');
+      if (failure==='bytes') fixtureFile(dir,'RenderTestDX12.exe','different');
+      return failure!=='restore';
+    }}
+  },{NEURALFRAME_TEST_PAYLOAD_DIR:payload});
+  await runVerification();
+  for (failure of ['extra','bytes','restore','chain']) await assert.rejects(runVerification(),failure==='chain'?/补帧/:/回滚/);
 });
 
 for (const version of ['0.1.8',preview]) {

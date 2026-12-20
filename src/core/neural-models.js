@@ -529,22 +529,25 @@ function customModelsRoot(userDataDir) {
   return path.join(path.resolve(userDataDir), 'neural-models');
 }
 
+// 写入前必须读取完整索引，不能把暂时离线的模型或读取失败当作空记录。
 function readCustomModelsIndex(userDataDir) {
-  if (!userDataDir) return [];
   const indexFile = path.join(customModelsRoot(userDataDir), 'index.json');
+  let contents;
+  try { contents = fs.readFileSync(indexFile, 'utf8'); }
+  catch (error) { if (error.code === 'ENOENT') return []; throw error; }
   try {
-    const rows = JSON.parse(fs.readFileSync(indexFile, 'utf8'));
-    if (!Array.isArray(rows)) return [];
-    return rows.filter((r) => r && r.filePath && fs.existsSync(r.filePath));
-  } catch {
-    return [];
+    const rows = JSON.parse(contents.replace(/^\uFEFF/, ''));
+    if (!Array.isArray(rows)) throw new SyntaxError('模型索引应为数组');
+    return rows;
+  } catch (cause) {
+    throw Object.assign(new Error('neural-models/index.json 格式损坏，请修复后再导入。', {cause}), {code:'errProfileCorrupt'});
   }
 }
 
-function writeCustomModelsIndex(userDataDir, rows) {
-  const root = customModelsRoot(userDataDir);
-  fs.mkdirSync(root, { recursive: true });
-  fs.writeFileSync(path.join(root, 'index.json'), JSON.stringify(rows, null, 2), 'utf8');
+function visibleCustomModels(userDataDir) {
+  if (!userDataDir) return [];
+  try { return readCustomModelsIndex(userDataDir).filter(row => typeof row?.filePath === 'string' && row.filePath); }
+  catch { return []; }
 }
 
 // 列出所有已知与可用的 DLSS 5 神经渲染模型（合并内置 payload、持久化缓存、数据库条目与用户合法导入的模型）
@@ -572,7 +575,7 @@ function listNeuralModels({ payloadDir, userDataDir, gpuName = '', hardwareProfi
   // 索引只提供用户备注；版本、身份、可用性均重新读取文件（带状态缓存）。
   const localSources = [];
   if (bundledInspection) localSources.push({ ...bundledInspection, sourceType: '配套版本 / 本地缓存', bundled: true });
-  for (const row of readCustomModelsIndex(userDataDir)) {
+  for (const row of visibleCustomModels(userDataDir)) {
     const info = inspectNeuralModelBinary(row.filePath);
     if (!info.valid || localSources.some(m => m.sha256 === info.sha256)) continue;
     localSources.push({ ...info, name: row.name, notes: row.notes, importedAt: row.importedAt, sourceType: '用户手动导入', bundled: false });
@@ -653,17 +656,20 @@ function importNeuralModel(sourceFilePath, userDataDir, meta = {}) {
     });
   }
   const id = info.knownModel ? info.knownModel.id : (`custom-${info.sha256.slice(0, 12)}`);
-  const targetDir = path.join(customModelsRoot(userDataDir), info.sha256.slice(0, 16));
+  const rows = readCustomModelsIndex(userDataDir);
+  const previous = rows.find(row => row?.sha256 === info.sha256);
+  const root = customModelsRoot(userDataDir);
+  const targetDir = path.join(root, info.sha256.slice(0, 16));
   fs.mkdirSync(targetDir, { recursive: true });
   const targetFile = path.join(targetDir, 'nvngx_dlssnr.dll');
   fs.copyFileSync(sourceFilePath, targetFile);
 
-  const existing = readCustomModelsIndex(userDataDir).filter((r) => r.sha256 !== info.sha256);
   const record = {
+    ...previous,
     id,
     modelId: id,
-    name: (meta.name || '').trim() || info.modelName,
-    notes: (meta.notes || '').trim() || null,
+    name: (meta.name || '').trim() || previous?.name || info.modelName,
+    notes: (meta.notes || '').trim() || previous?.notes || null,
     version: info.version,
     size: info.size,
     sha256: info.sha256,
@@ -672,8 +678,9 @@ function importNeuralModel(sourceFilePath, userDataDir, meta = {}) {
     filePath: targetFile,
     importedAt: new Date().toISOString()
   };
+  const existing = rows.filter(row => row?.sha256 !== info.sha256);
   existing.push(record);
-  writeCustomModelsIndex(userDataDir, existing);
+  require('./atomic-json-sync')(fs, path.join(root, 'index.json'), existing, {space:2, flush:true});
   return record;
 }
 
@@ -1030,9 +1037,12 @@ async function applyNeuralModelSelection(gameDir, options = {}, onLog = () => {}
         await ownership.checkModel(gameDir,manifest,rel,rep);
         if (rep) {
           const backupFile = apply.originalPath(gameDir, manifest, rep.rel);
-          if (!fs.existsSync(backupFile)) throw Object.assign(new Error('Missing original backup: ' + rep.rel), { code: 'errBackupInvalid' });
+          const originalHash = await apply.checkedOriginalHash(gameDir, manifest, rep);
           await journal.capture(gameDir, fileTarget);
           await replaceFile.copyFile(backupFile, fileTarget, { clearReadOnly: true });
+          if (await require('./component-deploy').digest(fileTarget) !== originalHash) {
+            throw Object.assign(new Error('神经模型原件还原校验失败：' + rep.rel), { code: 'errBackupInvalid' });
+          }
           await journal.capture(gameDir,backupFile);
           await replaceFile.makeWritable(backupFile);
           await fs.promises.unlink(backupFile);
@@ -1045,6 +1055,7 @@ async function applyNeuralModelSelection(gameDir, options = {}, onLog = () => {}
           onLog({ code: 'neuralModelDisabled', params: { rel } });
         }
         manifest.added = manifest.added.filter(item => path.relative(item,rel) !== '');
+        apply.setInstalledHash(manifest, rel, null);
         if (manifest.neuralConsumers) delete manifest.neuralConsumers[path.normalize(rel).toLowerCase()];
       }
       // 如果存在 OptiScaler.ini，将 [DlssNr] Enabled 设为 false
@@ -1362,6 +1373,7 @@ module.exports = {
   evaluateModelGpuCompatibility,
   modelDownloadFor,
   listNeuralModels,
+  readCustomModelsIndex,
   importNeuralModel,
   parseNeuralRuntimeLogs,
   inspectGameNeuralStatus,

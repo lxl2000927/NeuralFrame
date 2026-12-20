@@ -8,11 +8,38 @@ const assert = require('node:assert/strict');
 const {execFileSync, execFile} = require('node:child_process');
 const run = require('node:util').promisify(execFile);
 const {WIDTH, frame} = require('../src/overlay-protocol');
+const {root:payloadDir} = require('../test/fixtures/payload');
 const profile = require('../package.json').distribution.userDataDirectory;
 const root = path.join(__dirname,'..');
+const output = path.join(root,'build-output');
+const addon = path.join(root,'dist/overlay-smoke/dlss5-lab-overlay.addon64');
 
-async function verify(api, withoutFence = false, tcp = false) {
-  const dir = fs.mkdtempSync(path.join(root,'build-output/nf-repaint-'));
+function prepareSmokeTest() {
+  if (!fs.statSync(addon,{throwIfNoEntry:false})?.isFile()) {
+    throw Error('Missing smoke add-on: '+addon+'. Run scripts/build-overlay.ps1 -Smoke first.');
+  }
+  const pack = require('../src/core/runtime-catalog.json').packs.find(p=>p.id==='reshade');
+  const file = pack.files.find(f=>f.path==='reshade-vulkan/ReShade64.dll');
+  const source = path.join(payloadDir,file.path);
+  if (!fs.statSync(source,{throwIfNoEntry:false})?.isFile()) {
+    throw Error('Missing '+source+'. Set NEURALFRAME_TEST_PAYLOAD_DIR to the Test payload ready directory from scripts/prepare-test-payload.js.');
+  }
+  const reshade = fs.readFileSync(source);
+  assert.equal(crypto.createHash('sha256').update(reshade).digest('hex'),file.sha256,'Unexpected ReShade DLL: '+source);
+  const zig = process.env.NEURALFRAME_ZIG || path.join(root,'tools/zig-x86_64-windows-0.14.1/zig.exe');
+  let version;
+  try {
+    version = execFileSync(zig,['version'],{encoding:'utf8',windowsHide:true}).trim();
+  } catch (cause) {
+    throw Error('Cannot run '+zig+'. Set NEURALFRAME_ZIG to the Zig 0.14.1 executable.',{cause});
+  }
+  assert.equal(version,'0.14.1','Set NEURALFRAME_ZIG to the Zig 0.14.1 executable.');
+  fs.mkdirSync(output,{recursive:true});
+  return {zig,reshade};
+}
+
+async function verify({zig,reshade}, api, withoutFence = false, tcp = false) {
+  const dir = fs.mkdtempSync(path.join(output,'nf-repaint-'));
   const token = crypto.randomBytes(16).toString('hex');
   const server = net.createServer();
   const colors = [[12,25,240,255],[200,30,90,255],[42,184,66,255]];
@@ -20,10 +47,10 @@ async function verify(api, withoutFence = false, tcp = false) {
   try {
     const host = path.join(dir,'host.exe');
     const source = api === 'd3d11' ? 'smoke-host.cpp' : 'smoke-host-dx12.cpp';
-    execFileSync(process.env.NEURALFRAME_ZIG,['c++','-O2','-static','-fms-extensions',
+    execFileSync(zig,['c++','-O2','-static','-fms-extensions',
       path.join(root,'overlay',source),'-o',host,'-l'+api,'-ldxgi','-luuid','-luser32'],{windowsHide:true});
-    fs.copyFileSync(path.join(root,'payload/reshade-vulkan/ReShade64.dll'),path.join(dir,'ReShade64.dll'));
-    fs.copyFileSync(path.join(root,'dist/overlay-smoke/dlss5-lab-overlay.addon64'),path.join(dir,'panel.addon64'));
+    fs.writeFileSync(path.join(dir,'ReShade64.dll'),reshade);
+    fs.copyFileSync(addon,path.join(dir,'panel.addon64'));
     fs.writeFileSync(path.join(dir,'ReShade.ini'),'[GENERAL]\n');
     server.on('connection', socket => {
       let input = Buffer.alloc(0);
@@ -81,4 +108,11 @@ async function verify(api, withoutFence = false, tcp = false) {
     fs.rmSync(dir,{recursive:true,force:true,maxRetries:5});
   }
 }
-(async()=>{await verify('d3d11');await verify('d3d12');await verify('d3d12',true);await verify('d3d11',false,true);})().catch(error=>{console.error(error);process.exitCode=1;});
+async function main() {
+  const inputs = prepareSmokeTest();
+  await verify(inputs,'d3d11');
+  await verify(inputs,'d3d12');
+  await verify(inputs,'d3d12',true);
+  await verify(inputs,'d3d11',false,true);
+}
+main().catch(error=>{console.error(error);process.exitCode=1;});

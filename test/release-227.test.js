@@ -15,21 +15,41 @@ test('DirectDraw gets dgVoodoo the way DX8 and DX9 do (#292, #279, #150)', () =>
 });
 
 test('the overlay message no longer claims an install that has not finished (#275, #292)', () => {
-  const i18n = read('src', 'renderer', 'i18n.js');
-  assert.doesNotMatch(i18n, /DLSS was installed normally/);
-  assert.match(i18n, /overlaySkipped: \(error\) => `The in-game overlay will not be installed/);
+  const jobLog = read('ui', 'src', 'useJobLog.ts');
+  const match = jobLog.match(/overlaySkipped:\s*"([^"]+)"/);
+  assert.ok(match, 'overlaySkipped has a spoken message');
+  const enLocale = JSON.parse(read('ui', 'src', 'locales', 'en.json'));
+  const zh = match[1];
+  const en = enLocale[zh];
+  assert.equal(typeof en, 'string');
+  assert.doesNotMatch(en, /DLSS was installed normally/);
+  assert.doesNotMatch(zh, /DLSS.*已安装|正常安装/);
+  assert.match(en, /Skipped the in-game overlay/i);
 });
 
-test('the driver warning says "may", because it is a warning (#300, #278, #270)', () => {
-  const i18n = read('src', 'renderer', 'i18n.js');
-  assert.doesNotMatch(i18n, /cannot run the neural pass/);
-  assert.match(i18n, /MSI Afterburner and RivaTuner closed/);
+test('the driver warning stays advisory rather than claiming neural rendering cannot run (#300, #278, #270)', () => {
+  const features = require('../src/shared/feature-i18n');
+  for (const key of ['driverNeuralFault', 'optiDriverOld']) {
+    const en = features.catalog.en[key];
+    assert.equal(typeof en, 'string', key);
+    assert.doesNotMatch(en, /cannot run the neural pass/i);
+  }
+  assert.match(features.catalog.en.driverNeuralFault, /Installing anyway is fine/i);
+  assert.match(features.catalog.en.optiDriverOld, /normally still runs on an older driver/i);
+  const reqs = read('src', 'core', 'route-requirements.js');
+  assert.match(reqs, /id:\s*'driver-optiscaler-blackwell',\s*level:\s*'warn'/);
 });
 
 test('a game folder Windows will not let us write to is refused in words, up front (#301)', () => {
   assert.match(read('src', 'core', 'backend-manager.js'),
     /if \(!core\.canWrite\(config\.gameDir\)\) throw Object\.assign\(new Error\('errNoWriteAccess'\), \{ code: 'errNoWriteAccess' \}\);/);
-  assert.equal((read('src', 'renderer', 'i18n.js').match(/errNoWriteAccess: '/g) || []).length, 2, 'in English and Arabic');
+  const { writeFailure } = require('../src/core/deployment-result');
+  const err = writeFailure('nvngx_dlss.dll', Object.assign(new Error('EACCES'), { code: 'EACCES' }), 'preflight');
+  assert.equal(err.code, 'errNoWriteAccess');
+  assert.equal(err.outcome, 'notStarted');
+  assert.ok(err.message.length > 0 && err.message !== 'errNoWriteAccess');
+  const enLocale = JSON.parse(read('ui', 'src', 'locales', 'en.json'));
+  assert.match(enLocale[err.message] || '', /Could not write.*permissions/i);
 });
 
 test('browsing the library does not repair or modify game files', () => {

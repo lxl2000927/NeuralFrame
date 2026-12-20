@@ -150,12 +150,13 @@ class ComponentLibrary {
     this.initialized=true;
   })();try{await this.ready;}finally{this.ready=null;}}
   async importLegacyModels(seed) {
+    const warnings = require('./user-profile').migrationWarnings(this.userData);
+    this.warnings.push(...new Set(warnings));
     let rows;
     try {
-      rows = read(path.join(this.userData, 'neural-models', 'index.json'), []);
-      if (!Array.isArray(rows)) throw fail('index.json');
+      rows = require('./neural-models').readCustomModelsIndex(this.userData);
     } catch {
-      this.warnings.push('旧模型索引无法读取，可从原 DLL 重新导入。');
+      if (!warnings.length) this.warnings.push('旧模型索引无法读取，可从原 DLL 重新导入。');
       return;
     }
     const migrated = {};

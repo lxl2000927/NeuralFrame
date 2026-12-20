@@ -14,6 +14,25 @@ const ownership = new AsyncLocalStorage();
 const active = new Map();
 const pendingPath = dir => path.join(dir, '_DLSS5_Backup', 'pending-switch.json');
 function error(code, message = code) { return Object.assign(new Error(message), { code }); }
+function validRestoreOriginals(list) {
+  if (!Array.isArray(list) || !list.length) return false;
+  return list.every(item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+    const keys = Object.keys(item);
+    return (keys.length === 3 || (keys.length === 4 && typeof item.deployedSha256 === 'string' && /^[a-f0-9]{64}$/.test(item.deployedSha256))) &&
+      typeof item.rel === 'string' && !!item.rel &&
+      typeof item.backup === 'string' && !!item.backup &&
+      typeof item.sha256 === 'string' && /^[a-f0-9]{64}$/.test(item.sha256);
+  });
+}
+function validArchiveRestore(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  if (![2, 3].includes(keys.length)) return false;
+  if (typeof value.name !== 'string' || !/^manifest\.json\.done(?:-\d+)?$/.test(value.name) ||
+      typeof value.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(value.sha256)) return false;
+  return keys.length === 2 || (Object.hasOwn(value, 'originals') && validRestoreOriginals(value.originals));
+}
 
 function safePath(root, rel) {
   if (typeof rel !== 'string' || !rel || path.isAbsolute(rel) || rel.includes(':')) throw error('errUnsafeTarget');
@@ -95,7 +114,7 @@ function owns(gameDir) {
   return !!owner && active.get(pathKey(gameDir)) === owner;
 }
 function hasPendingRecovery(gameDir) {
-  return !owns(gameDir) && fs.existsSync(pendingPath(gameDir));
+  return !owns(gameDir) && (fs.existsSync(pendingPath(gameDir)) || require('./journal-recovery').hasRestoreCheckpoint(gameDir));
 }
 function deferExternal(gameDir, key, work, cleanup) {
   if (!owns(gameDir) || !ownership.getStore().started) return false;
@@ -112,10 +131,12 @@ function afterSettlement(gameDir, work) {
 }
 async function startJournal(gameDir, owner) {
   safePath(gameDir, '_DLSS5_Backup/pending-switch.json');
+  const manifest = path.join(gameDir, '_DLSS5_Backup', 'manifest.json');
+  if (owner.state.archiveRestore && fs.existsSync(manifest)) throw error('errBackendRecovery', '归档还原期间出现新的部署清单。');
   owner.beforeWrite?.();
   await atomicJson(pendingPath(gameDir), owner.state);
   owner.published = true;
-  await captureFile(gameDir, path.join(gameDir, '_DLSS5_Backup', 'manifest.json'), owner);
+  await captureFile(gameDir, manifest, owner);
 }
 async function queueCapture(gameDir, save) {
   const owner = active.get(pathKey(gameDir));
@@ -128,6 +149,40 @@ async function queueCapture(gameDir, save) {
 }
 function capture(gameDir, target, expected) {
   return queueCapture(gameDir, owner => captureFile(gameDir, target, owner, expected));
+}
+function validRestoreAdded(gameDir, entries) {
+  if (!Array.isArray(entries) || !entries.length) return false;
+  const seen = new Set();
+  for (const item of entries) {
+    if (!item || Object.keys(item).length !== 2 || typeof item.rel !== 'string' ||
+        !(item.sha256 === null || (typeof item.sha256 === 'string' && /^[a-f0-9]{64}$/.test(item.sha256)))) return false;
+    const key = pathKey(safePath(gameDir, item.rel));
+    if (seen.has(key)) return false;
+    seen.add(key);
+  }
+  return true;
+}
+async function recordRestoreOriginals(gameDir, originals, added = []) {
+  if (originals.length ? !validRestoreOriginals(originals) : !added.length) throw error('errBackupInvalid');
+  if (added.length && !validRestoreAdded(gameDir, added)) throw error('errBackupInvalid');
+  const seen = new Set();
+  const normalized = originals.map(item => {
+    const key = pathKey(safePath(gameDir, item.rel));
+    if (seen.has(key)) throw error('errBackupInvalid');
+    seen.add(key);
+    safePath(gameDir, item.backup);
+    return { rel: item.rel, backup: item.backup, sha256: item.sha256,
+      ...(item.deployedSha256 && { deployedSha256: item.deployedSha256 }) };
+  });
+  await queueCapture(gameDir, async ({ state }) => {
+    if (state.archiveRestore) {
+      state.archiveRestore = { name: state.archiveRestore.name, sha256: state.archiveRestore.sha256, originals: normalized };
+    } else {
+      if (normalized.length) state.restoreOriginals = normalized;
+      if (added.length) state.restoreAdded = added;
+    }
+    await atomicJson(pendingPath(gameDir), state);
+  });
 }
 async function removeEmptyDirectory(gameDir, target) {
   const rel = path.relative(gameDir, target);
@@ -175,6 +230,9 @@ async function recoverPending(gameDir, options) {
   if (!state || ![1, 2].includes(state.version) || !Array.isArray(state.files) || !Array.isArray(state.dirs) ||
       (state.phase !== undefined && state.phase !== 'external-commit') ||
       (!state.phase && ['cleanup','originalSha256','manifestSha256'].some(field => Object.hasOwn(state, field))) ||
+      (Object.hasOwn(state, 'archiveRestore') && (state.version !== 2 || state.phase || !validArchiveRestore(state.archiveRestore))) ||
+      (Object.hasOwn(state, 'restoreOriginals') && (state.version !== 2 || state.phase || state.archiveRestore || !validRestoreOriginals(state.restoreOriginals))) ||
+      (Object.hasOwn(state, 'restoreAdded') && (state.version !== 2 || state.phase || state.archiveRestore || !validRestoreAdded(gameDir, state.restoreAdded))) ||
       !/^_DLSS5_Backup\/\.transactions\/[a-f0-9-]+$/.test(state.folder)) throw error('errBackupInvalid');
   // Validate everything before changing anything. Missing rollback bytes are
   // not permission to silently discard the journal and report success.
@@ -205,6 +263,20 @@ async function recoverPending(gameDir, options) {
   const removedDirs = state.removedDirs ?? [];
   if (!Array.isArray(removedDirs)) throw error('errBackupInvalid');
   for (const dir of [...state.dirs, ...removedDirs]) safePath(gameDir, dir);
+  if (state.archiveRestore) {
+    if (expectManifest) throw error('errBackupInvalid');
+    // 归档还原从不创建活动清单，不能按“原先不存在”回滚掉后来出现的部署。
+    if (fs.existsSync(safePath(gameDir, '_DLSS5_Backup/manifest.json'))) {
+      throw error('errBackendRecovery', '归档恢复与当前部署清单冲突，已保留两边现场。');
+    }
+    const archiveFile = safePath(gameDir, path.join('_DLSS5_Backup', state.archiveRestore.name));
+    if (!fs.existsSync(archiveFile) || !fs.statSync(archiveFile).isFile() || await digest(archiveFile) !== state.archiveRestore.sha256)
+      throw error('errBackendRecovery', '归档备份清单缺失或与中断记录不一致。');
+    require('./journal-recovery').readReceipt(gameDir, archiveFile);
+  }
+  // Verify every applicable original backup before preserving external edits or
+  // writing a single rollback snapshot over an already-restored original.
+  const verifiedOriginals = await require('./journal-recovery').verifyRestoreOriginals(gameDir, state, options);
   // A delayed verifier can observe third-party changes even in the same
   // process. Preserve them just as we do when resuming after a restart.
   if (options) await require('./journal-recovery').prepare(gameDir, state, options);
@@ -215,8 +287,26 @@ async function recoverPending(gameDir, options) {
     await cleanup(gameDir, state).catch(() => {});
     return {expectManifest:true};
   }
+  // Before rolling back over a potentially restored original, durably stage
+  // verified original copies and persist a restore checkpoint so a second crash
+  // or backup drift between rollback and the follow-up restore cannot lose them.
+  let restoreCheckpoint = null;
+  if (options?.forRestore && (verifiedOriginals?.length || state.restoreAdded)) {
+    restoreCheckpoint = await require('./journal-recovery').stageRestoreCheckpoint(gameDir, state, verifiedOriginals || []);
+  }
+  const originalsByKey = verifiedOriginals?.length
+    ? new Map(verifiedOriginals.map(entry => [pathKey(safePath(gameDir, entry.rel)), entry]))
+    : null;
   for (const item of [...state.files].reverse()) {
     const target = safePath(gameDir, item.rel);
+    if (state.archiveRestore && pathKey(target) === manifest) {
+      if (fs.existsSync(target)) throw error('errBackendRecovery', '归档恢复期间出现新的部署清单，已保留现场。');
+      continue;
+    }
+    const boundOriginal = originalsByKey?.get(pathKey(target));
+    if (boundOriginal) await require('./journal-recovery').recheckOriginal(gameDir, boundOriginal);
+    // 初次保护与此文件实际回滚可能相隔多次异步写入，不能忽略期间的外部编辑。
+    if (options) await require('./journal-recovery').preserveChanges(gameDir, state, [item]);
     if (item.existed) {
       await fs.promises.mkdir(path.dirname(target), { recursive: true });
       const snapshot = safePath(gameDir, item.snapshot);
@@ -241,14 +331,27 @@ async function recoverPending(gameDir, options) {
   }
   await fs.promises.unlink(pending);
   await cleanup(gameDir, state).catch(() => {});
-  return {expectManifest};
+  return {
+    expectManifest,
+    ...(state.archiveRestore && { archiveRestore: { name: state.archiveRestore.name, sha256: state.archiveRestore.sha256 } }),
+    ...(verifiedOriginals?.length && { restoreOriginals: verifiedOriginals }),
+    ...(restoreCheckpoint && { restoreCheckpoint })
+  };
 }
 // A composite operation can perform read-only preflight before its first
 // transactional stage. Stages belonging to this owner share one rollback point.
-async function group(gameDir, work, {beforeWrite, beforeCommit} = {}) {
+async function group(gameDir, work, {beforeWrite, beforeCommit, archiveRestore, allowRestoreCheckpoint = false} = {}) {
+  if (archiveRestore !== undefined && !validArchiveRestore(archiveRestore)) throw error('errBackupInvalid');
   const key = pathKey(gameDir);
   if (owns(gameDir)) {
     const owner = ownership.getStore();
+    if (archiveRestore) {
+      if (owner.started || (owner.state.archiveRestore &&
+          (owner.state.archiveRestore.name !== archiveRestore.name || owner.state.archiveRestore.sha256 !== archiveRestore.sha256))) {
+        throw error('errBackupInvalid');
+      }
+      owner.state.archiveRestore = { name: archiveRestore.name, sha256: archiveRestore.sha256 };
+    }
     try {
       const result = await work();
       if (owner.started && result?.ok === false) owner.failure ||= result;
@@ -262,9 +365,15 @@ async function group(gameDir, work, {beforeWrite, beforeCommit} = {}) {
   }
   if (active.has(key)) throw error('errJobBusy');
   if (fs.existsSync(pendingPath(gameDir))) throw error('errBackendRecovery');
-  const state = { version: 2, folder: `_DLSS5_Backup/.transactions/${crypto.randomUUID()}`, files: [], dirs: [] };
+  if (!allowRestoreCheckpoint && require('./journal-recovery').hasRestoreCheckpoint(gameDir)) {
+    throw error('errBackendRecovery');
+  }
+  const state = {
+    version: 2, folder: `_DLSS5_Backup/.transactions/${crypto.randomUUID()}`, files: [], dirs: [],
+    ...(archiveRestore && { archiveRestore: { name: archiveRestore.name, sha256: archiveRestore.sha256 } })
+  };
   const owner = { state, captured: new Map(), external: new Map(), afterSettlement: [], beforeWrite };
-  const recovery = beforeCommit ? {verifyRollback:true} : undefined;
+  const recovery = beforeCommit || allowRestoreCheckpoint ? {verifyRollback:true} : undefined;
   active.set(key, owner);
   try {
     let result = await ownership.run(owner, work);
@@ -329,12 +438,12 @@ async function group(gameDir, work, {beforeWrite, beforeCommit} = {}) {
     } finally { active.delete(key); }
   }
 }
-async function transaction(gameDir, work) {
+async function transaction(gameDir, work, options) {
   return group(gameDir, async () => {
     const owner = ownership.getStore();
     owner.started ||= startJournal(gameDir, owner);
     await owner.started;
     return work();
-  });
+  }, options);
 }
-module.exports = { safePath, capture, removeEmptyDirectory, group, transaction, recover, recoverForRestore, hasPendingRecovery, deferExternal, afterSettlement, pendingPath, atomicJson };
+module.exports = { safePath, capture, recordRestoreOriginals, validRestoreAdded, removeEmptyDirectory, group, transaction, recover, recoverForRestore, hasPendingRecovery, deferExternal, afterSettlement, pendingPath, atomicJson };

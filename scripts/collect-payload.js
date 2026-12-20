@@ -9,7 +9,11 @@ const feederRelease = require('../src/core/feeder-release');
 const renodx = require('../src/core/renodx-release');
 
 const ROOT = path.resolve(__dirname, '..');
-const PAYLOAD = path.join(ROOT, 'payload');
+const PREVIOUS = path.join(ROOT, 'payload');
+const {packs} = require('../src/core/runtime-catalog.json');
+const pack = id => packs.find(item => item.id === id);
+const inputs = id => pack(id).files.filter(entry => !entry.path.startsWith('licenses/'));
+const enhancedIds = ['mfg-renodx', 'mfg-universal', 'mfg-optiscaler-170', 'mfg-license', 'sr-modern', 'fg-modern', 'sl-modern', 'feeder'];
 const CACHE = path.join(ROOT, 'vendor', 'component-cache');
 
 // Pinned downloads keep release builds reproducible and are SHA-256 checked
@@ -65,17 +69,14 @@ async function pinned(component) {
   return dest;
 }
 
+let work;
 async function extracted(component, folder) {
   const zip = await pinned(component);
-  const dest = path.join(CACHE, folder);
+  // 仅复用本轮从已校验压缩包生成的解压目录。
+  const dest = path.join(work, folder);
   if (!fs.existsSync(dest)) {
-    const temp = fs.mkdtempSync(dest + '-');
-    try {
-      await unpack(zip, temp);
-      fs.renameSync(temp, dest);
-    } finally {
-      fs.rmSync(temp, {recursive:true, force:true});
-    }
+    fs.mkdirSync(dest);
+    await unpack(zip, dest);
   }
   return dest;
 }
@@ -93,26 +94,50 @@ function findSource() {
   return null;
 }
 
-// Only an "Addon" build can load the DLSS 5 add-on; pick the newest one.
-function findReShadeSetup() {
-  const found = [];
-  for (const dir of RESHADE_DIRS) {
-    let entries = [];
-    try { entries = fs.readdirSync(dir); } catch { continue; }
-    for (const name of entries) {
-      if (!/^ReShade_Setup_.*_Addon\.exe$/i.test(name)) continue;
-      const version = (name.match(/(\d+)\.(\d+)\.(\d+)/) || []).slice(1).map(Number);
-      found.push({ file: path.join(dir, name), version, name });
+function matches(file, entry) {
+  const stat = fs.statSync(file, {throwIfNoEntry:false});
+  return stat?.isFile() && stat.size === entry.size && sha256(file) === entry.sha256;
+}
+
+function verified(entry, candidates) {
+  const file = candidates.find(candidate => matches(candidate, entry));
+  if (!file) throw Error(`缺失或指纹不符：${entry.path} (SHA-256 ${entry.sha256})，检查：${candidates.join(', ')}`);
+  return file;
+}
+
+// 只接受目录指定的 Addon 安装器；同名文件也必须验证，不能按版本排序猜测。
+function findReShadeSetup(dirs) {
+  const entry = inputs('reshade').find(item => item.path === `ReShade_Setup_${pack('reshade').version}_Addon.exe`);
+  return verified(entry, dirs.map(dir => path.join(dir, entry.path)));
+}
+
+async function collectEnhanced(source, target, work) {
+  const cache = path.join(ROOT, 'vendor/enhanced-cache');
+  for (const id of enhancedIds) {
+    const release = pack(id);
+    for (const entry of inputs(id).filter(item => item.path.startsWith('enhanced/'))) {
+      const name = path.basename(entry.path);
+      let rel = name;
+      if (entry.archivePath) rel = path.join(path.basename(release.archive, '.zip'), entry.archivePath);
+      else if (name === 'renodx-mfgunlock.addon64') rel = `renodx-mfgunlock-${release.version}.addon64`;
+      else if (id === 'feeder') rel = entry.path.replace('enhanced/feeder-', 'DLSS5-Feeder-');
+      else if (id === 'sl-modern') rel = `streamline_${release.version}.0/${name}`;
+      else if (id === 'sr-modern' || id === 'fg-modern') rel = `${path.basename(name,'.dll')}_${release.version}/${name}`;
+      const candidates = [path.join(source,entry.path),path.join(cache,rel),path.join(PREVIOUS,entry.path)];
+      if (id === 'mfg-license') candidates.unshift(path.join(ROOT,'assets/licenses',name));
+      // 两个同名 DLL 的原版压缩包不可混用，也不信任旧解压缓存。
+      if (entry.archivePath && !candidates.some(file => matches(file,entry))) {
+        const archives = [cache,CACHE,source].map(dir => path.join(dir,release.archive));
+        const zip = archives.find(file => matches(file,release));
+        if (zip) {
+          const dir = fs.mkdtempSync(path.join(work,id+'-'));
+          await unpack(zip,dir);
+          candidates.push(path.join(dir,entry.archivePath));
+        }
+      }
+      copyFile(verified(entry,candidates),path.join(target,entry.path));
     }
   }
-  found.sort((a, b) => {
-    for (let i = 0; i < 3; i++) {
-      const diff = (b.version[i] || 0) - (a.version[i] || 0);
-      if (diff) return diff;
-    }
-    return 0;
-  });
-  return found[0] || null;
 }
 
 // The two RenoDX consumers this app can install, each pinned by release URL
@@ -124,7 +149,7 @@ const RENODX = { 'renodx-dlss5.addon64': renodx.CONSUMER, 'renodx-dlss.addon64':
 
 async function findRenoDxAddon(sourceDir, wanted) {
   const release = RENODX[wanted];
-  for (const dir of new Set([sourceDir, ...DEFAULT_SOURCES])) {
+  for (const dir of new Set([sourceDir, ...DEFAULT_SOURCES, path.join(sourceDir,'feeder/host64'), path.join(PREVIOUS,'feeder/host64')])) {
     let files = [];
     try { files = fs.readdirSync(dir); } catch { continue; }
     const name = files.find((file) => file.toLowerCase() === wanted);
@@ -190,7 +215,7 @@ function assertOverlayKnowsConsumer() {
   ].join('\n'));
 }
 
-async function collectFeeder(source) {
+async function collectFeeder(source, PAYLOAD) {
   assertOverlayPinMatches();
   assertOverlayKnowsConsumer();
   console.log(`\nDLSS5-Feeder v${feederRelease.version} (matching 32/64-bit clients and host):`);
@@ -210,8 +235,10 @@ async function collectFeeder(source) {
   const vortPackage = fs.readdirSync(vortRoot).map((name) => path.join(vortRoot, name))
     .find((dir) => fs.statSync(dir).isDirectory());
   copyFile(path.join(vortPackage, 'Shaders', 'vort_Motion.fx'), path.join(feeder, 'reshade-shaders', 'Shaders', 'vort_Motion.fx'));
-  fs.cpSync(path.join(vortPackage, 'Shaders', 'Includes'), path.join(feeder, 'reshade-shaders', 'Shaders', 'Includes'), { recursive: true });
-  fs.cpSync(path.join(vortPackage, 'Textures'), path.join(feeder, 'reshade-shaders', 'Textures'), { recursive: true });
+  for (const entry of inputs('feeder')) {
+    if (!/^feeder\/reshade-shaders\/(Shaders\/Includes|Textures)\//.test(entry.path)) continue;
+    copyFile(path.join(vortPackage,entry.path.slice('feeder/reshade-shaders/'.length)),path.join(PAYLOAD,entry.path));
+  }
   copyFile(path.join(vortPackage, 'LICENSE'), path.join(feeder, 'licenses', 'VORT-LICENSE.txt'));
 
   // dgVoodoo forbids bundling in general-purpose launchers/frameworks.
@@ -222,12 +249,11 @@ async function collectFeeder(source) {
     throw new Error(`The verified RenoDX DLSS5 ${renodx.CONSUMER.version} add-on required by Feeder was not found.`);
   }
   copyFile(hostAddon, path.join(feeder, 'host64', 'renodx-dlss5.addon64'));
-  // The multipass consumer rides in the same folder. It is optional: a build
-  // machine without it produces an app whose multipass route simply is not
-  // offered, rather than a build that fails.
   const multipass = await findRenoDxAddon(source.dir, 'renodx-dlss.addon64');
-  if (multipass) copyFile(multipass, path.join(feeder, 'host64', 'renodx-dlss.addon64'));
-  else console.log('  note: renodx-dlss.addon64 is neither beside the source nor fetchable - the multipass route will be absent');
+  if (!multipass) throw Error('缺少运行包必需的 renodx-dlss.addon64');
+  copyFile(multipass, path.join(feeder, 'host64', 'renodx-dlss.addon64'));
+  const drawText = 'reshade-shaders/Shaders/DrawText.fxh';
+  copyFile(path.join(PAYLOAD, 'enhanced/feeder-1.19.0', drawText), path.join(feeder, drawText));
   fs.mkdirSync(path.join(feeder, 'licenses'), { recursive: true });
   fs.writeFileSync(path.join(feeder, 'licenses', 'THIRD-PARTY-SOURCES.txt'), [
     `DLSS5-Feeder v${feederRelease.version} — https://github.com/jlrouzies-fr/DLSS5-Feeder`,
@@ -240,67 +266,37 @@ async function collectFeeder(source) {
   ].join('\r\n'));
 }
 
-async function main() {
+async function collect(PAYLOAD) {
 const source = findSource();
-if (!source) {
-  console.error('لم يتم العثور على ملفات DLSS 5 / DLSS 5 files not found.');
-  console.error('Pass the source folder explicitly: npm run payload -- "C:\\path\\to\\payload-source"');
-  process.exit(1);
-}
+if (!source) throw Error('缺少 nvngx_dlssnr.dll，请指定源目录：npm run payload -- "C:\\path\\to\\payload-source"');
+await collectEnhanced(source.dir, PAYLOAD, work);
+const reshade = findReShadeSetup([source.dir, ...RESHADE_DIRS, PREVIOUS]);
 
 // The native add-ons and the 32-bit preloader are built locally. Recover
 // their pinned bytes before replacing the previous development payload.
-const localizationPack = require('../src/core/runtime-catalog.json').packs.find(pack => pack.id === 'localization');
-const localization = localizationPack.files.map(entry => {
-  for (const folder of [path.join(ROOT, 'dist/runtime-bootstrap'), PAYLOAD, source.dir]) {
-    const file = path.join(folder, entry.path);
-    if (!fs.existsSync(file) || fs.statSync(file).size !== entry.size) continue;
-    const bytes = fs.readFileSync(file);
-    if (crypto.createHash('sha256').update(bytes).digest('hex') === entry.sha256)
-      return {path:entry.path, bytes};
-  }
-  throw Error('Missing verified native bootstrap file: ' + entry.path + '. See the native bootstrap instructions in docs/README.md.');
-});
-fs.rmSync(PAYLOAD, { recursive: true, force: true });
-for (const entry of localization) {
-  const target = path.join(PAYLOAD, entry.path);
-  fs.mkdirSync(path.dirname(target), {recursive:true});
-  fs.writeFileSync(target, entry.bytes);
+for (const entry of inputs('localization')) {
+  const file = [path.join(ROOT, 'dist/runtime-bootstrap'), PREVIOUS, source.dir]
+    .map(dir => path.join(dir,entry.path)).find(file => matches(file,entry));
+  if (!file) throw Error('Missing verified native bootstrap file: ' + entry.path + '. See the native bootstrap instructions in docs/development.md.');
+  copyFile(file,path.join(PAYLOAD,entry.path));
 }
 console.log(`Source: ${source.streamline}`);
-
-for (const name of fs.readdirSync(source.streamline)) {
-  if (!/\.(dll|txt)$/i.test(name)) continue;
-  copyFile(path.join(source.streamline, name), path.join(PAYLOAD, 'streamline', name));
+for (const entry of ['nr-3108','sr-baseline','fg-baseline','rr-baseline','sl-baseline'].flatMap(inputs)) {
+  const files = [source.dir,source.streamline].map(dir => path.join(dir,path.basename(entry.path)));
+  copyFile(verified(entry,files),path.join(PAYLOAD,entry.path));
 }
-
-// A loose DLL dropped in the source root wins over the copy inside streamline/,
-// so replacing one file there is enough to change what the build ships.
-let overrides = 0;
-for (const name of fs.readdirSync(source.dir)) {
-  if (!/^(nvngx_[a-z_]*|sl\.[a-z_]+)\.dll$/i.test(name)) continue;
-  const from = path.join(source.dir, name);
-  if (!fs.statSync(from).isFile()) continue;
-  copyFile(from, path.join(PAYLOAD, 'streamline', name));
-  overrides++;
-}
-if (overrides) console.log(`  (${overrides} override${overrides > 1 ? 's' : ''} from the source root)`);
 
 // The native route's consumer is the verified renodx-dlss5 build, by name. It
 // used to be "the first .addon64 beside the source", and once the multipass
 // consumer was placed there too it sorted first: 2.2.5 shipped it as the native
 // route's add-on, and every native install became a multipass one.
 const addon = await findHostAddon(source.dir);
-if (!addon) {
-  console.error('لم يتم العثور على renodx-dlss5.addon64 الموثّق / verified renodx-dlss5.addon64 not found.');
-  process.exit(1);
-}
+if (!addon) throw Error('缺少通过校验的 renodx-dlss5.addon64');
 copyFile(addon, path.join(PAYLOAD, 'renodx-dlss5.addon64'));
 
 // Preserve support for bundled optional builds, but never bring back the old
 // DX12/DX11/DX9 companion that duplicates the integrated routes.
-const EXTRAS = path.join(ROOT, 'addons');
-fs.rmSync(EXTRAS, { recursive: true, force: true });
+const EXTRAS = path.join(work, 'addons');
 fs.mkdirSync(EXTRAS, { recursive: true });
 const deprecated = new Set(['76e8a0c90a6b99a7']);
 let extras = 0;
@@ -331,37 +327,21 @@ console.log(`  (${extras} optional add-on build${extras === 1 ? '' : 's'} bundle
 
 // The in-game overlay's native add-on, built by scripts/build-overlay.ps1.
 // Staged like the payload so electron-builder ships it as resources/overlay.
-const OVERLAY_BIN = path.join(ROOT, 'overlay-bin');
-fs.rmSync(OVERLAY_BIN, { recursive: true, force: true });
+const OVERLAY_BIN = path.join(work, 'overlay-bin');
 const overlayBuild = path.join(ROOT, 'dist', 'overlay', 'dlss5-lab-overlay.addon64');
 if (fs.existsSync(overlayBuild)) copyFile(overlayBuild, path.join(OVERLAY_BIN, 'dlss5-lab-overlay.addon64'));
 else console.warn('  ! overlay add-on not built - the Overlay page will offer no built-in entry');
 
-const reshade = findReShadeSetup();
-if (!reshade) {
-  // Warning-and-continue here once shipped a build that silently could not
-  // install ReShade, which is half of what the app does. Stop instead.
-  console.error('\nReShade_Setup_*_Addon.exe not found in Downloads or Desktop.');
-  console.error('Get the Addon build from https://reshade.me, put it in Downloads, and run again.');
-  process.exit(1);
-}
-copyFile(reshade.file, path.join(PAYLOAD, reshade.name));
-
-// ReShade reaches Vulkan through an implicit layer, not a proxy beside the
-// game. Its setup executable is a valid self-extracting ZIP, so keep the layer
-// payload ready for a per-user HKCU registration at install time.
-const reshadeExtract = path.join(CACHE, `reshade-${reshade.version.join('.') || 'current'}`);
-if (!fs.existsSync(path.join(reshadeExtract, 'ReShade64.dll'))) {
-  fs.mkdirSync(reshadeExtract, { recursive: true });
-  // ReShade Setup is a self-extracting executable with a ZIP appended. BSD
-  // tar handles that layout; extract-zip rejects its non-standard comment.
-  execFileSync('tar', ['-xf', reshade.file, '-C', reshadeExtract], { stdio: 'inherit' });
-}
-for (const name of ['ReShade64.dll', 'ReShade64.json', 'ReShade32.dll', 'ReShade32.json']) {
-  copyFile(path.join(reshadeExtract, name), path.join(PAYLOAD, 'reshade-vulkan', name));
+const setup = path.join(PAYLOAD,path.basename(reshade));
+copyFile(reshade,setup);
+// 从本轮安装器提取 Vulkan 层，避免同版本目录残留其他构建的文件。
+const reshadeExtract = fs.mkdtempSync(path.join(work,'reshade-'));
+execFileSync('tar', ['-xf', setup, '-C', reshadeExtract], { stdio: 'inherit' });
+for (const entry of inputs('reshade').filter(item => item.path.startsWith('reshade-vulkan/'))) {
+  copyFile(path.join(reshadeExtract,path.basename(entry.path)),path.join(PAYLOAD,entry.path));
 }
 
-await collectFeeder(source);
+await collectFeeder(source,PAYLOAD);
 
 // Encore stays an optional original release. Stage a locally cached author
 // archive for development without putting it in the distributable bootstrap.
@@ -376,48 +356,40 @@ if (fs.existsSync(path.join(CACHE,encorePack.archive))) {
   for (const entry of encorePack.files) copyFile(path.join(folder,entry.archivePath),path.join(PAYLOAD,entry.path));
 }
 
-// 收集增强版新增的组件载荷（MFG 解锁插件、2026年10月 DLSS 310.9.16 / Streamline 2.14.16.0 运行时及 Feeder 1.19.0）
-const ENHANCED_CACHE = path.join(ROOT, 'vendor', 'enhanced-cache');
-if (fs.existsSync(ENHANCED_CACHE)) {
-  console.log('\nEnhanced components (MFG Unlockers + DLSS 310.9.16 / SL 2.14.16.0 + Feeder 1.19.0):');
-  const enhancedDest = path.join(PAYLOAD, 'enhanced');
-  const stageIfPresent = (srcRel, destRel) => {
-    const src = path.join(ENHANCED_CACHE, srcRel);
-    if (fs.existsSync(src)) copyFile(src, path.join(enhancedDest, destRel));
-  };
-  stageIfPresent('renodx-mfgunlock-1.4.4.addon64', 'mfg/renodx-mfgunlock.addon64');
-  stageIfPresent('MFGUnlocker-v1.5.0-hotfix.1/MFGUnlocker.dll', 'mfg/MFGUnlocker.dll');
-  stageIfPresent('MFGAdaUnlock-RenoDx-LICENSE.txt', 'mfg/licenses/MFGAdaUnlock-RenoDx-LICENSE.txt');
-  stageIfPresent('MFG-Unlocker-LICENSE.txt', 'mfg/licenses/MFG-Unlocker-LICENSE.txt');
-  stageIfPresent('nvngx_dlss_310.9.16/nvngx_dlss.dll', 'streamline-2.14.16/nvngx_dlss.dll');
-  stageIfPresent('nvngx_dlssg_310.9.16/nvngx_dlssg.dll', 'streamline-2.14.16/nvngx_dlssg.dll');
-  const slDir = path.join(ENHANCED_CACHE, 'streamline_2.14.16.0');
-  if (fs.existsSync(slDir)) {
-    for (const f of fs.readdirSync(slDir)) {
-      if (/\.(dll|txt)$/i.test(f)) stageIfPresent(`streamline_2.14.16.0/${f}`, `streamline-2.14.16/${f}`);
+// 发布前复核实际写入的字节；来源说明由本次收集生成。
+for (const entry of [...enhancedIds,'localization','reshade','renodx-nr','renodx-multipass',
+  'nr-3108','sr-baseline','fg-baseline','rr-baseline','sl-baseline'].flatMap(inputs)) {
+  if (entry.path !== 'feeder/licenses/THIRD-PARTY-SOURCES.txt') verified(entry,[path.join(PAYLOAD,entry.path)]);
+}
+}
+
+async function main() {
+  fs.mkdirSync(CACHE,{recursive:true});
+  work = fs.mkdtempSync(path.join(CACHE,'payload-stage-'));
+  try {
+    const staged = path.join(work,'payload');
+    await collect(staged);
+    // 先在同卷暂存，保留原目录中的额外资源；替换失败时恢复原目录。
+    for (const name of ['addons','overlay-bin','payload']) {
+      const from = path.join(work,name), to = path.join(ROOT,name);
+      if (!fs.existsSync(from)) continue;
+      const backup = fs.existsSync(to) && fs.mkdtempSync(path.join(CACHE,`${name}-previous-`));
+      const old = backup && path.join(backup,name);
+      if (old) fs.renameSync(to,old);
+      try { fs.renameSync(from,to); }
+      catch (err) {
+        if (old) fs.renameSync(old,to);
+        throw err;
+      }
+      if (old) console.log(`原目录已保留：${old}`);
     }
-  }
-  for (const rel of [
-    'dlss5-feed.addon64', 'dlss5-feed.addon32', 'dlss5-feed-helper.addon64',
-    'Verify-DLSS5Feeder.ps1', 'READ-ME-FIRST.txt',
-    'host64/dlss5-feed-host64.exe',
-    'reshade-shaders/Shaders/DLSS5_Feed.fx',
-    'layer-x64/VkLayer_feed_vk.dll', 'layer-x64/VkLayer_feed_vk.json', 'layer-x64/run-with-feed-layer.bat',
-    'layer-x86/VkLayer_feed_vk32.dll', 'layer-x86/VkLayer_feed_vk32.json', 'layer-x86/run-with-feed-layer32.bat'
-  ]) {
-    stageIfPresent(`DLSS5-Feeder-1.19.0/${rel}`, `feeder-1.19.0/${rel}`);
+    console.log(`\nPayload ready: ${PREVIOUS}`);
+  } finally {
+    fs.rmSync(work,{recursive:true,force:true});
   }
 }
 
-const total = fs
-  .readdirSync(PAYLOAD, { recursive: true })
-  .map((f) => path.join(PAYLOAD, f))
-  .filter((f) => fs.statSync(f).isFile())
-  .reduce((sum, f) => sum + fs.statSync(f).size, 0);
-console.log(`\nPayload ready: ${(total / 1048576).toFixed(1)} MB in ${path.relative(ROOT, PAYLOAD)}`);
-}
-
-main().catch((err) => {
+if (require.main === module) main().catch((err) => {
   console.error(`\nPayload failed: ${err.message}`);
   process.exit(1);
 });

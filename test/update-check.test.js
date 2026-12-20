@@ -297,23 +297,40 @@ test('being offline, rate-limited or blocked says nothing at all', async (t) => 
   }
 });
 
-// A lookup that could not run reported {latest: null, newer: false}, which the
-// sidebar rendered exactly like "nothing new". Someone on an old build whose
-// check never completed was told nothing and had no reason to go and look.
-test('a failed lookup is distinguishable from being up to date', () => {
-  const failed = { current: '2.2.2', latest: null, newer: false };
-  const current = { current: '2.2.3', latest: '2.2.3', newer: false };
-  const behind = { current: '2.2.2', latest: '2.2.3', newer: true };
+// A lookup that could not run reported {latest: null, newer: false}, which must
+// remain clearly distinct from "already up to date".
+test('a failed lookup is distinguishable from being up to date', async () => {
+  const { releaseText } = await import('../ui/src/features/softwareUpdateStatus.ts');
+  const { setLanguage } = await import('../ui/src/i18n.ts');
 
-  // Exactly the branch order src/renderer/renderer.js uses.
-  const shown = (a) => !a ? 'nothing' : !a.latest ? 'failed' : !a.newer ? 'nothing' : 'update';
-  assert.equal(shown(failed), 'failed');
-  assert.equal(shown(current), 'nothing');
-  assert.equal(shown(behind), 'update');
+  const failed = { current: '0.1.8', latest: null, newer: false };
+  const failedCustom = { current: '0.1.8', latest: null, newer: false, message: '下载服务返回 HTTP 503' };
+  const current = { current: '0.1.8', latest: '0.1.8', newer: false };
+  const behind = { current: '0.1.8', latest: '0.1.9', newer: true };
+  const staged = { current: '0.1.8', latest: '0.1.9', newer: true, staged: true };
+  const ahead = { current: '0.1.9', latest: '0.1.8', newer: false };
 
-  const renderer = fs.readFileSync(path.join(__dirname, '../src/renderer/renderer.js'), 'utf8');
-  assert.match(renderer, /if \(!answer\.latest\) \{[\s\S]*updateCheckFailed/,
-    'the renderer separates the two before it decides there is no news');
+  try {
+    setLanguage('zh', false);
+    assert.equal(releaseText(failed), '暂时无法读取发布源，稍后再试。');
+    assert.notEqual(releaseText(failed), releaseText(current), 'failed lookup must not read as up to date');
+    assert.equal(releaseText(failedCustom), '下载服务返回 HTTP 503');
+    assert.equal(releaseText(current), '当前已是最新版本 0.1.8');
+    assert.equal(releaseText(behind), '发现新版本 0.1.9（当前 0.1.8）');
+    assert.equal(releaseText(staged), '更新 0.1.9 已就绪');
+    assert.equal(releaseText(ahead), '本机版本 0.1.9，发布源版本 0.1.8');
+
+    setLanguage('en', false);
+    assert.equal(releaseText(failed), 'The release source is currently unavailable. Try again later.');
+    assert.notEqual(releaseText(failed), releaseText(current), 'English failed lookup must not read as up to date');
+    assert.equal(releaseText(failedCustom), 'The download server returned HTTP 503.');
+    assert.equal(releaseText(current), 'You have the latest version 0.1.8');
+    assert.equal(releaseText(behind), 'New version 0.1.9 available (current: 0.1.8)');
+    assert.equal(releaseText(staged), 'Update 0.1.9 is ready');
+    assert.equal(releaseText(ahead), 'Installed version 0.1.9 · latest published version 0.1.8');
+  } finally {
+    setLanguage('zh', false);
+  }
 });
 
 test('0.1.3 compares its own manifest with the release even when Electron reports 0.1.2', async t => {

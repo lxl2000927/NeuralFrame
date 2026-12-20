@@ -173,25 +173,84 @@ test('installing without the add-on says where the file went' , (t) => {
 // install log. That line was printed as a raw code, and its translation took a
 // params object the spoken path never passes, so it read "undefined" if it had
 // ever been reached at all.
-test('the reason an overlay was skipped is said in words, not as a code', () => {
-  const vm = require('node:vm');
-  const context = vm.createContext({ window: {} });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, '../src/renderer/i18n.js'), 'utf8'), context, { filename: 'i18n.js' });
-  const ui = context.window.i18n;
+test('the reason an overlay was skipped is said in words, not as a code', async () => {
+  const main = fs.readFileSync(path.join(__dirname, '../main.js'), 'utf8');
+  assert.match(main, /send\(\{\s*code:\s*'overlaySkipped',\s*params:\s*\{\s*error:\s*error\.message\s*\}\s*\}\)/);
 
-  const event = { code: 'overlaySkipped', params: { error: 'The overlay add-on is missing from this app: dlss5-lab-overlay.addon64.' } };
-  // Exactly how src/renderer/renderer.js renders a spoken job code.
-  const spoken = code => ui.t(code, ...Object.values(event.params));
+  const { appendJobEvent, presentJobLog } = await import('../ui/src/useJobLog.ts');
+  const { gamePathKey } = await import('../ui/src/domain.ts');
+  const { setLanguage, locale } = await import('../ui/src/i18n.ts');
 
-  for (const lang of ['en', 'ar']) {
-    ui.setLang(lang);
-    const line = spoken(event.code);
-    assert.ok(line.includes(event.params.error), `${lang}: the reason itself is shown`);
-    assert.ok(!line.includes('undefined'), `${lang}: no placeholder left unfilled`);
-    assert.notEqual(line, event.code, `${lang}: not the bare code`);
+  const dir = 'D:\\Games\\OverlayMissing';
+  const reason = 'The overlay add-on is missing from this app: dlss5-lab-overlay.addon64.';
+  const byGame = appendJobEvent(new Map(), { dir, code: 'overlaySkipped', params: { error: reason } }, 1, Date.UTC(2026, 11, 18, 12, 0, 0));
+  const entries = byGame.get(gamePathKey(dir)) || [];
+  assert.equal(entries.length, 1);
+
+  try {
+    for (const [lang, expectedTitle] of [
+      ['zh', '本次已跳过游戏内面板'],
+      ['en', 'Skipped the in-game overlay for this operation'],
+    ]) {
+      setLanguage(lang, false);
+      const { rows, lines } = presentJobLog(entries, locale());
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].title, expectedTitle, `${lang}: spoken title`);
+      assert.notEqual(rows[0].title, 'overlaySkipped', `${lang}: not the bare code`);
+      assert.deepEqual(rows[0].value, { error: reason }, `${lang}: preserves full error details`);
+      assert.ok(lines[0].includes(expectedTitle), `${lang}: line includes spoken title`);
+      assert.ok(lines[0].includes(reason), `${lang}: line preserves the missing-addon reason`);
+      assert.ok(!lines[0].includes('overlaySkipped'), `${lang}: no bare code in formatted line`);
+      assert.ok(!lines[0].includes('undefined'), `${lang}: no placeholder left unfilled`);
+      assert.doesNotMatch(lines[0], /DLSS was installed normally|安装成功|已正常安装/i, `${lang}: never claims install succeeded`);
+    }
+  } finally {
+    setLanguage('zh', false);
   }
+});
 
-  const renderer = fs.readFileSync(path.join(__dirname, '../src/renderer/renderer.js'), 'utf8');
-  assert.match(renderer, /SPOKEN_JOB_CODES = new Set\(\[[^\]]*'overlaySkipped'/,
-    'and the renderer actually speaks it');
+test('job log captures event receipt time and sequence before deferred React state updates', async () => {
+  const { createJobEventHandler } = await import('../ui/src/useJobLog.ts');
+  const { gamePathKey } = await import('../ui/src/domain.ts');
+
+  const dir = 'D:\\Games\\TimingCheck';
+  const queued = [];
+  let seq = 0;
+  const receiptTime = Date.UTC(2026, 11, 19, 9, 47, 56, 0);
+  let clock = receiptTime;
+
+  const handle = createJobEventHandler(
+    updater => queued.push(updater),
+    () => ++seq,
+    () => clock,
+  );
+
+  // Events without dir must be ignored without advancing sequence or queuing updates.
+  handle({ code: 'overlaySkipped', params: { error: 'ignored' } });
+  assert.equal(seq, 0);
+  assert.equal(queued.length, 0);
+
+  // Receive three events within 1 ms before React flushes any state updater.
+  handle({ dir, code: 'overlayNotForRoute', params: { why: 'multipass', api: 'DirectX 12' } });
+  handle({ dir, code: 'mfgConfigured', params: { mode: 'x3', multiplier: 3 } });
+  handle({ dir, code: 'overlaySkipped', params: { error: 'timing-3' } });
+  assert.equal(seq, 3);
+  assert.equal(queued.length, 3);
+
+  // Advance clock by 1.4 s before draining queued React updaters (simulating busy render thread).
+  clock += 1400;
+  let state = new Map();
+  for (const updater of queued) {
+    // Re-invoking the same updater twice must remain pure (no extra id bump or later timestamp).
+    const first = updater(state);
+    const second = updater(state);
+    assert.deepEqual(second, first);
+    state = first;
+  }
+  assert.equal(seq, 3, 'pure state updaters must not mutate sequence');
+
+  const entries = state.get(gamePathKey(dir)) || [];
+  assert.equal(entries.length, 3);
+  assert.deepEqual(entries.map(e => e.id), [1, 2, 3]);
+  assert.deepEqual(entries.map(e => e.time), [receiptTime, receiptTime, receiptTime]);
 });

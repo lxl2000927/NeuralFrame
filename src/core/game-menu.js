@@ -16,7 +16,7 @@ function hasBackup(dir, { reportReadErrors = false } = {}) {
   const onReadError = error => {
     if (error.code !== 'ENOENT') readError ??= error;
   };
-  const found = ['manifest.json', 'pending-switch.json'].some(name => {
+  const found = ['manifest.json', 'pending-switch.json', 'restore-checkpoint.json'].some(name => {
     try { return fs.statSync(path.join(dir, '_DLSS5_Backup', name)).isFile(); }
     catch (error) { onReadError(error); return false; }
   }) || Boolean(require('./apply').recoverableManifest(dir, reportReadErrors ? onReadError : undefined));
@@ -37,7 +37,7 @@ async function backupForView(dir, inspectArchive) {
   let verify=false;
   for (const entry of entries) {
     const name = process.platform==='win32' ? entry.name.toLowerCase() : entry.name;
-    if (name==='manifest.json' || name==='pending-switch.json') {
+    if (name==='manifest.json' || name==='pending-switch.json' || name==='restore-checkpoint.json') {
       if (entry.isFile()) return true;
       verify=true;
     }

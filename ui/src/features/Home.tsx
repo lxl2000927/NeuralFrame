@@ -11,7 +11,7 @@ import { useWindowReturn } from "../useWindowReturn";
 import { displayGameName, errorText, gamePathKey, gameRouteLabels, launcherLabel } from "../domain";
 import { dateTime, locale, t } from "../i18n";
 import type { Game, MessageFn, RecentGame } from "../types";
-import * as filters from "../../../src/renderer/game-filters.js";
+import * as filters from "../../../src/shared/game-filters.js";
 
 function gameTitle(game: Game) {
   return displayGameName(game,locale());

@@ -1,14 +1,14 @@
 // The desktop preview uses the same renderer and styles as the offscreen F8
 // surface. It deliberately has no preload or runtime bridge and only sample data.
-import "../../src/renderer/style.css";
-import "../../src/renderer/overlay-lab.css";
-import "../../src/renderer/overlay-controls.css";
-import "../../src/renderer/overlay-compact.css";
-import "../../src/renderer/overlay-surface.css";
-import "../../src/renderer/overlay-typography.css";
+import "./overlay/base.css";
+import "./overlay/overlay-lab.css";
+import "./overlay/overlay-controls.css";
+import "./overlay/overlay-compact.css";
+import "./overlay/overlay-surface.css";
+import "./overlay/overlay-typography.css";
 import "./overlay-preview.css";
-import "../../src/renderer/overlay-panel.js";
-import "../../src/renderer/overlay-live.js";
+import "./overlay/overlay-panel.js";
+import "./overlay/overlay-live.js";
 import { setLanguage, t } from "./i18n";
 import { motionQuality } from "./motionPreferences";
 import type { OverlayPrefs } from "./types";

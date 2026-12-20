@@ -424,10 +424,10 @@ export function useOperation(
         if (result.recoveryBlocked) {
           const reason = result.code === "errGameRunning" || result.code === "errRecoveryProcess"
             ? t("请先退出游戏及其辅助程序，再重新检查。")
-            : result.code === "errBackupInvalid"
-              ? t("备份清单或恢复记录不完整，无法安全还原。")
-              : result.message && result.message !== result.code
-                ? t(result.message)
+            : result.message && result.message !== result.code
+              ? t(result.message)
+              : result.code === "errBackupInvalid"
+                ? t("备份清单或恢复记录不完整，无法安全还原。")
                 : t("未能验证恢复清单、备份文件或外部登记的归属。");
           if (!(await ask(t("恢复未完成"), <>
             <p role="alert">{reason}</p>

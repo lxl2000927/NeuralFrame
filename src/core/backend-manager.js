@@ -112,6 +112,9 @@ function matchesTarget(game, config) {
 
 async function configurePerformanceMonitor(config) {
   assertWritableTarget(config);
+  if (require('./journal-recovery').hasRestoreCheckpoint(config.gameDir)) {
+    throw Object.assign(new Error('errBackendRecovery'), { code: 'errBackendRecovery' });
+  }
   if (config.monitorMode !== undefined && ![0,1,2].includes(config.monitorMode))
     throw new Error('无效的性能监控显示模式。');
   if (config.monitorCorner !== undefined && ![0,1,2,3].includes(config.monitorCorner))
@@ -127,6 +130,9 @@ async function configurePerformanceMonitor(config) {
 async function install(config, log = () => {}) {
   if (config.route === 'hud') return configurePerformanceMonitor(config);
   assertWritableTarget(config);
+  if (require('./journal-recovery').hasRestoreCheckpoint(config.gameDir)) {
+    throw Object.assign(new Error('errBackendRecovery'), { code: 'errBackendRecovery' });
+  }
   if (config.route==='optiscaler' && config.optiSettingsOnly)
     return require('./optiscaler-settings').update(config.gameDir,config.exePath,config.api,config.optiSettings,config);
   const old = readManifest(config.gameDir);
@@ -219,19 +225,43 @@ async function install(config, log = () => {}) {
   });
 }
 async function restore(gameDir, log = () => {}, onRestored, { vulkanLayerTarget, registryRunner, milesDriver, finishRestore, userDataDir } = {}) {
-  const recovered = await journal.recoverForRestore(gameDir, {registryRunner, userDataDir, vulkanLayerTarget});
+  const journalRecovery = require('./journal-recovery');
+  const recovered = await journal.recoverForRestore(gameDir, {registryRunner, userDataDir, vulkanLayerTarget, forRestore: true});
   if (recovered) log({ code: 'backendRecovered', params: {} });
+  let checkpoint = await journalRecovery.verifyRestoreCheckpoint(gameDir);
+  if (checkpoint?.phase === 'committed' && !checkpoint.detachPending) {
+    require('./preview-fs').active()?.notices.add('上次还原已完成，本次仅清理剩余的还原检查点与安全副本，不会改写游戏文件。');
+    await journalRecovery.clearRestoreCheckpoint(gameDir, checkpoint);
+    return true;
+  }
   const old = readManifest(gameDir);
   // A recovered first install can leave no active deployment. Its journal is
   // authoritative; never roll back an older installation as a second step.
-  if (!old && recovered) {
+  // An interrupted archived restore binds the archive identity explicitly; an
+  // older journal without that proof stops after rollback if residual archived
+  // files remain so the user can review and confirm before touching them.
+  if (!old && recovered && !recovered.archiveRestore && !checkpoint) {
     if (recovered.expectManifest) throw Object.assign(Error('errBackendRecovery'), {code:'errBackendRecovery'});
+    if (core.recoverableManifest(gameDir)) {
+      const plan = require('./preview-fs').active();
+      if (plan) {
+        plan.notices.add('旧恢复记录缺少归档还原身份，本次仅撤销上次中断的操作；完成后仍检测到历史归档残留，请重新预览并再次确认还原。');
+        return true;
+      }
+      throw Object.assign(
+        new Error('已撤销上次中断的操作，但旧恢复记录缺少归档还原身份，尚未还原历史归档文件。请重新检查并再次确认还原。'),
+        { code: 'errArchiveConfirmRequired', recovered: true }
+      );
+    }
     await finishRestore?.();
     return true;
   }
   try {
     await core.restore(gameDir, log, onRestored, {
       vulkanLayerTarget, registryRunner, milesDriver, finishRestore, userDataDir,
+      expectedArchive: checkpoint?.archiveRestore || recovered?.archiveRestore || null,
+      expectedOriginals: checkpoint?.originals || recovered?.restoreOriginals || null,
+      restoreCheckpoint: checkpoint || null,
       beforeFiles: old && (async () => {
         try { await saveProfile(gameDir, old); }
         catch (error) { log({ code: 'restoreProfileWarning', params: { error: error.message } }); }

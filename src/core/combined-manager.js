@@ -312,14 +312,15 @@ function evaluateCoExecutionChecks(gameDir, scan, neuralStatus, mfgStatus, hardw
   }
 
   // 7. 游戏关闭后能否完整恢复原状
-  const pendingJournal = journal.hasPendingRecovery(gameDir);
+  const pendingJournal = journal.hasPendingRecovery(gameDir) || Boolean(manifest?.restorePhase);
   const archived = !manifest && !pendingJournal && scan.hasBackup ? apply.recoverableManifest(gameDir)?.manifest : null;
   const backupRecord = manifest || archived;
   let backupFilesIntact = true;
   if (Array.isArray(backupRecord?.replaced)) {
     for (const item of backupRecord.replaced) {
       try {
-        if (!fs.existsSync(apply.originalPath(gameDir, backupRecord, item.rel))) {
+        const original = apply.originalPath(gameDir, backupRecord, item.rel);
+        if (!fs.existsSync(original) || !fs.lstatSync(original).isFile()) {
           backupFilesIntact = false;
           break;
         }
@@ -349,8 +350,8 @@ function evaluateCoExecutionChecks(gameDir, scan, neuralStatus, mfgStatus, hardw
     backupCheck.badge = '可从历史备份恢复';
     backupCheck.message = '发现与历史清单匹配的残留组件，可预览将恢复的文件。';
   } else if (manifest) {
-    backupCheck.badge = '已验证可用 (可完整还原)';
-    backupCheck.message = `已记录 ${manifest.replaced.length} 个替换文件与 ${manifest.added.length} 个新增文件于 _DLSS5_Backup，支持游戏关闭后一键完整还原。`;
+    backupCheck.badge = '已记录部署';
+    backupCheck.message = `已记录 ${manifest.replaced.length} 个替换文件与 ${manifest.added.length} 个新增文件。还原前会核对备份和目标文件。`;
   }
 
   // 8. 破解版 / 离线免安装版 / 老版本 DLSS 深度兼容与补丁保护状态
@@ -997,6 +998,7 @@ async function applyCombinedStages(gameDir, config, onLog) {
         const {digest} = require('./runtime-components');
         if (needsConsumer || (!multipass && installed && fs.existsSync(srcConsumer) &&
             (fs.statSync(destConsumer).size !== fs.statSync(srcConsumer).size || (managed && digest(destConsumer) !== digest(srcConsumer))))) {
+          if (savedConsumer) await apply.checkedOriginalHash(gameDir, manifest, savedConsumer);
           if (!neuralModels.hasNeuralAddon(path.dirname(srcConsumer),consumerName))
             throw Object.assign(new Error('神经渲染插件的文件身份不匹配：' + consumerName), {code:'errNoNeuralRuntime'});
           await apply.setAsideRivalConsumers(manifest, gameDir, exeDir, consumerName, (code, params) => onLog({ code, params }));

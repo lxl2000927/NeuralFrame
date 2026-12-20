@@ -770,9 +770,14 @@ async function applyMfgConfiguration(gameDir, options = {}, onLog = () => {}) {
       const backup = apply.originalPath(gameDir, manifest, receipt.rel);
       const originalVersion = pe.getFileVersion(backup);
       if (!originalVersion || (receipt.oldVersion && receipt.oldVersion !== originalVersion)) continue;
+      const originalHash = await apply.checkedOriginalHash(gameDir, manifest, receipt);
       await journal.capture(gameDir, destination);
       await replaceFile.copyFile(backup, destination, { clearReadOnly: true });
+      if (await require('./component-deploy').digest(destination) !== originalHash) {
+        throw Object.assign(new Error('Streamline 原件还原校验失败：' + rel), { code: 'errBackupInvalid' });
+      }
       manifest.replaced = manifest.replaced.filter(entry => entry !== receipt);
+      apply.setInstalledHash(manifest, rel, null);
     }
 
     // Use the selected provider stack while preserving the game's Streamline ABI.

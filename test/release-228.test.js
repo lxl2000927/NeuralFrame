@@ -118,10 +118,13 @@ test('the overlay says which reason applies instead of blaming the route (#338)'
   const main = read('main.js');
   assert.doesNotMatch(main, /the panel does not attach on/);
   assert.match(main, /const why = target\.bitness !== 64 \? 'bits' : route === 'renodx' \? 'multipass' : route === 'optiscaler' \? 'optiscaler' : 'api';/);
-  const i18n = read('src', 'renderer', 'i18n.js');
-  assert.equal((i18n.match(/overlayNotForRoute: \(why, api\) =>/g) || []).length, 2, 'in English and Arabic');
-  assert.equal((i18n.match(/multipassNext: \(dlss\) =>/g) || []).length, 2, 'in English and Arabic');
-  assert.match(read('src', 'renderer', 'renderer.js'), /'overlayNotForRoute', 'multipassNext'/);
+  const jobLog = read('ui', 'src', 'useJobLog.ts');
+  const enLocale = JSON.parse(read('ui', 'src', 'locales', 'en.json'));
+  for (const code of ['overlayNotForRoute', 'multipassNext']) {
+    const match = jobLog.match(new RegExp(`${code}:\\s*"([^"]+)"`));
+    assert.ok(match, `useJobLog speaks ${code}`);
+    assert.equal(typeof enLocale[match[1]], 'string', `en.json translates ${code}`);
+  }
 });
 
 const noReShade = { installed: false, file: null, kind: null, version: null, addonSupport: false };
@@ -154,14 +157,15 @@ test('d3d11.dll is for DirectX 11 only (#328)', () => {
   // they are DirectX 11 games and some of those layers load only d3d11.dll
   // (#343, #374). Never DirectX 12, which loads neither.
   assert.match(main, /reshadeProxy: \['dxgi', 'd3d8', 'd3d9', 'ddraw'\]\.includes\(api\) && target\.apiLabel !== 'DirectX 12' && route !== 'optiscaler'/);
-  assert.match(read('src', 'renderer', 'renderer.js'), /const RESHADE_PROXY_APIS = \['dxgi', 'd3d8', 'd3d9', 'ddraw'\];/);
+  const setup = read('ui', 'src', 'features', 'GameSetup.tsx');
+  assert.match(setup, /\["d3d8", "d3d9", "ddraw"\]\.includes\(target\.api\)\)\) && target\.apiLabel !== "DirectX 12"/);
+  assert.match(setup, /ReShade 加载文件/);
+  assert.match(setup, /setReshadeProxy\(dir, exe\.path, value\)/);
   assert.match(main, /ipcMain\.handle\('set-reshade-proxy'/);
   assert.match(read('preload.js'), /setReshadeProxy: \(dir, exePath, value\) => ipcRenderer\.invoke\('set-reshade-proxy'/);
   assert.match(read('src', 'core', 'backend-manager.js'), /reshadeFileChanged\(old, config\)\);/);
-  const i18n = read('src', 'renderer', 'i18n.js');
-  assert.equal((i18n.match(/reshadeProxyHint: '/g) || []).length, 2, 'in English and Arabic');
-  assert.equal((i18n.match(/reshadeProxyWrapHint: '/g) || []).length, 2, 'in English and Arabic');
-  assert.equal((i18n.match(/fReshadeFile: '/g) || []).length, 2, 'in English and Arabic');
+  const enLocale = JSON.parse(read('ui', 'src', 'locales', 'en.json'));
+  assert.equal(typeof enLocale['ReShade 加载文件'], 'string');
 });
 
 test('a slow download is retried before it is called a network failure (#370, #373)', async () => {
@@ -226,84 +230,18 @@ test('a safe graphics mode for windows that flicker (#365)', () => {
   assert.match(main, /ipcMain\.handle\('set-safe-graphics'/);
   assert.match(main, /safeGraphics: state\.safeGraphics === true/);
   assert.match(read('preload.js'), /setSafeGraphics: \(enabled\) => ipcRenderer\.invoke\('set-safe-graphics', enabled\)/);
-  const renderer = read('src', 'renderer', 'renderer.js');
-  assert.match(renderer, /id="setSafeGraphics"/);
-  assert.match(renderer, /\$\('setSafeGraphics'\)\.onclick = async \(\) => \{/);
-  const i18n = read('src', 'renderer', 'i18n.js');
-  assert.equal((i18n.match(/setSafeGraphicsHint: '/g) || []).length, 2, 'in English and Arabic');
+  const utilities = read('ui', 'src', 'features', 'Utilities.tsx');
+  assert.match(utilities, /checked=\{data\.safeGraphics\}/);
+  assert.match(utilities, /getBridge\(\)\.setSafeGraphics\(on\)/);
+  assert.match(utilities, /界面兼容模式/);
+  const enLocale = JSON.parse(read('ui', 'src', 'locales', 'en.json'));
+  assert.equal(typeof enLocale['界面兼容模式'], 'string');
+  assert.equal(typeof enLocale['关闭界面硬件加速，用于修复显示残影；重启软件后生效。'], 'string');
 });
 
-test('theme 2 is a skin of its own, and cannot leak into theme 1', () => {
-  const css = read('src', 'renderer', 'theme2.css').replace(/\/\*[\s\S]*?\*\//g, '');
-  const selectors = [...css.matchAll(/([^{}]+)\{/g)]
-    .map((match) => match[1].trim())
-    .filter((selector) => selector && !selector.startsWith('@'))
-    .flatMap((selector) => selector.split(',').map((one) => one.trim()))
-    .filter((one) => one && !/^(from|to|\d+%)$/.test(one));
-  // Allowed unscoped: the picker both skins show, and the view-transition
-  // pseudo-elements, which only ever run for a transition this skin starts.
-  const leaks = selectors.filter((one) =>
-    !one.startsWith(':root[data-skin="two"]') &&
-    !one.startsWith('[dir="rtl"] :root[data-skin="two"]') &&
-    !one.startsWith('.skin-') &&
-    !one.startsWith('::view-transition'));
-  assert.deepEqual(leaks, [], 'these rules would change theme 1');
-  assert.ok(selectors.length > 180, 'the skin covers the app, not a corner of it');
-
-  const html = read('src', 'renderer', 'index.html');
-  assert.match(html, /<link rel="stylesheet" href="theme2\.css" \/>/);
-  assert.match(html, /<script src="theme2\.js"><\/script>/);
-  assert.match(html, /data-skin="one"/);
-  const main = read('main.js');
-  assert.match(main, /ipcMain\.handle\('set-skin'/);
-  assert.match(main, /ipcMain\.handle\('set-rail'/);
-  assert.match(main, /ipcMain\.handle\('launch-game'/);
-  const preload = read('preload.js');
-  assert.match(preload, /setSkin: \(skin\) => ipcRenderer\.invoke\('set-skin', skin\)/);
-  assert.match(preload, /launchGame: \(dir\) => ipcRenderer\.invoke\('launch-game', dir\)/);
-  const renderer = read('src', 'renderer', 'renderer.js');
-  assert.match(renderer, /function skinPicker\(current\)/);
-  assert.match(renderer, /if \(state\.skin === 'two'\) window\.theme2\?\.enable\(\);/);
-  assert.match(renderer, /const modernSheet = state\.skin === 'two' && window\.theme2;/);
-  const i18n = read('src', 'renderer', 'i18n.js');
-  for (const key of ['setSkins', 'skinOne', 'skinTwo', 't2Play', 't2Setup', 't2Search']) {
-    assert.equal(i18n.split(key + ": '").length - 1, 2, `${key} in English and Arabic`);
-  }
-});
-
-test('theme 2 has a frame of its own: a dock, a command bar and a palette', () => {
-  const js = read('src', 'renderer', 'theme2.js');
-  for (const piece of ['function buildBar', 'function buildDock', 'function openPalette', 'function sheetMarkup', 'function stagger']) {
-    assert.ok(js.includes(piece), piece);
-  }
-  // It leaves nothing behind when the other skin is chosen.
-  assert.match(js, /function disable\(\) \{[\s\S]*?bar\?\.remove\(\); dock\?\.remove\(\); closePalette\(\);/);
-  // Boot can beat this file to the DOM, so it also starts itself.
-  assert.match(js, /if \(document\.documentElement\.dataset\.skin === 'two'\) enable\(\);/);
-  assert.match(js, /navWatch\?\.disconnect\(\); cardWatch\?\.disconnect\(\); statusWatch\?\.disconnect\(\);/);
-  const css = read('src', 'renderer', 'theme2.css');
-  assert.match(css, /:root\[data-skin="two"\] \.sidebar \{ display: none; \}/, 'the classic sidebar steps aside');
-  assert.match(css, /:root\[data-skin="two"\] \.t2-dock \{/);
-  assert.match(css, /:root\[data-skin="two"\] \.t2-bar \{/);
-  assert.match(css, /:root\[data-skin="two"\]\[data-rail="off"\] \{ --dock-w: var\(--dock-open\); \}/);
-});
-
-test('theme 2 opens a game as a page, and moves with real transitions', () => {
-  const css = read('src', 'renderer', 'theme2.css');
-  // The page is #overlay; the app has a second element with that class.
-  assert.match(css, /:root\[data-skin="two"\] #overlay \{[\s\S]*?background: transparent/);
-  assert.match(css, /:root\[data-skin="two"\]:has\(#overlay:not\(\.hidden\)\) \.view \{ visibility: hidden; \}/);
-  assert.match(css, /view-transition-name: t2-hero/);
-  assert.match(css, /view-transition-name: t2-poster/);
-  assert.match(css, /--spring: linear\(/, 'a spring curve, not a bezier approximation');
-  assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
-  const js = read('src', 'renderer', 'theme2.js');
-  assert.match(js, /document\.startViewTransition/);
-  assert.match(js, /root\.openSheet = function/);
-  assert.match(js, /root\.show = function/);
-  // Leaving the page by pressing another section closes it.
-  assert.match(read('src', 'renderer', 'renderer.js'),
-    /if \(sheetGame && !jobRunning && document\.documentElement\.dataset\.skin === 'two'\) closeSheet\(\);/);
+test('game launch IPC stays wired between preload and main', () => {
+  assert.match(read('main.js'), /ipcMain\.handle\('launch-game'/);
+  assert.match(read('preload.js'), /launchGame: \(dir\) => ipcRenderer\.invoke\('launch-game', dir\)/);
 });
 
 test('the add-ons are the current ones, pinned in one place each', () => {

@@ -48,7 +48,7 @@ function registryOwner(moves, dir, manifest) {
 }
 
 function manifestAtMove(dir) {
-  if (journal.hasPendingRecovery(dir)) {
+  if (fs.existsSync(journal.pendingPath(dir))) {
     const pending = safePath(dir, path.relative(dir, journal.pendingPath(dir)));
     const state = JSON.parse(fs.readFileSync(pending, 'utf8'));
     // A pre-commit journal restores its saved manifest before Restore detaches

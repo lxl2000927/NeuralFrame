@@ -6,7 +6,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {pathToFileURL} = require('node:url');
-const {legacyName, migrateProfile, claimApplicationProfile, existingUserDataPath, migratedLegacyDir, vulkanDirectory} = require('../src/core/user-profile');
+const {legacyName, migrateProfile, claimApplicationProfile, existingUserDataPath, migratedLegacyDir, vulkanDirectory, migrationWarnings} = require('../src/core/user-profile');
+const {ComponentLibrary} = require('../src/core/component-library');
+const {writeNr} = require('./fixtures/pe');
+const {importNeuralModel} = require('../src/core/neural-models');
 
 function fixture(t) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'neuralframe-profile-'));
@@ -54,20 +57,130 @@ test('upgrade publishes settings, models and components together and relocates o
   assert.equal(read(path.join(target, pack)), 'new version'); assert.equal(read(path.join(old, pack)), 'component bytes');
 });
 
-test('a failed migration leaves the source and destination intact and a new launch retries the snapshot', t => {
+test('migration removes BOM even without profile paths to relocate', t => {
   const {base, old, target, write, read} = fixture(t);
-  const index = path.join(old, 'neural-models', 'index.json');
-  write(path.join(old, 'library.json'), '{"theme":"blue"}'); write(index, 'truncated');
-  assert.throws(() => migrateProfile(base), SyntaxError);
-  assert.equal(fs.existsSync(target), false); assert.equal(read(index),'truncated');
+  const files = [['library.json', {theme:'dark'}], ['neural-models/index.json', [{notes:'备注'}]]];
+  for (const [rel,value] of files) write(path.join(old,rel), '\uFEFF'+JSON.stringify(value));
+  migrateProfile(base);
+  for (const [rel,value] of files) {
+    assert.deepEqual(JSON.parse(read(path.join(target,rel))),value);
+    assert.equal(read(path.join(old,rel)), '\uFEFF'+JSON.stringify(value));
+  }
+  assert.deepEqual(migrationWarnings(target),[]);
+});
+
+test('a failed core migration leaves the source and destination intact and a new launch retries the snapshot', t => {
+  const {base, old, target, write, read} = fixture(t);
+  const core = path.join(old, 'library.json');
+  write(core, 'truncated'); write(path.join(old, 'neural-models', 'index.json'), '[]');
+  assert.throws(() => migrateProfile(base), err => err.code === 'errProfileCorrupt' && err.message.includes('library.json'));
+  assert.equal(fs.existsSync(target), false); assert.equal(read(core),'truncated');
   const stage = path.join(base,'.NeuralFrame-profile-staging');
   assert.equal(fs.existsSync(stage),false);
   write(path.join(stage,'.neuralframe-profile-migration-v1'),JSON.stringify({from:legacyName,pinnedVulkan:false}));
   write(path.join(stage,'incomplete'), 'partial copy from an interrupted process');
-  write(index, '[]'); write(path.join(old, 'library.json'), '{"theme":"green"}');
+  write(core, '{"theme":"green"}');
   migrateProfile(base);
   assert.equal(JSON.parse(read(path.join(target,'library.json'))).theme,'green');
   assert.equal(fs.existsSync(stage),false); assert.equal(fs.existsSync(path.join(target,'incomplete')),false);
+});
+
+for (const [label, broken] of [['empty', ''], ['truncated', '{"bad":'], ['non-array', '{"not":"array"}']]) {
+  test(`optional ${label} neural-models/index.json does not block upgrade, creates lossless backup, warns and succeeds across two launches`, async t => {
+    const {base, old, target, write, read} = fixture(t);
+    const image = path.join(old, 'art', 'cover.jpg');
+    const index = path.join(old, 'neural-models', 'index.json');
+    write(path.join(old, 'library.json'), JSON.stringify({theme:'dark', art:{g:{cover:image}}}));
+    write(image, 'img-bytes');
+    write(index, broken);
+    const paths = {};
+    const app = {
+      getPath: () => base,
+      setPath: (name, value) => { paths[name] = value; },
+      requestSingleInstanceLock: () => true,
+      releaseSingleInstanceLock() {},
+    };
+    assert.equal(claimApplicationProfile(app, {}), true);
+    assert.equal(claimApplicationProfile(app, {}), true, 'second launch must also succeed');
+    assert.equal(paths.userData, target);
+    assert.equal(read(index), broken, 'legacy source index must remain untouched');
+    const migratedState = JSON.parse(read(path.join(target, 'library.json')));
+    assert.equal(migratedState.art.g.cover, path.join(target, 'art', 'cover.jpg'));
+    const backup = path.join(target, 'neural-models', 'index.json.corrupt-backup');
+    assert.equal(fs.existsSync(backup), true, 'lossless backup of damaged optional index must exist');
+    assert.equal(read(backup), broken, 'lossless backup bytes must match source exactly');
+    const warnings = migrationWarnings(target);
+    assert.equal(warnings.length, 1);
+    assert.ok(warnings[0].includes('neural-models/index.json.corrupt-backup'));
+    const active = path.join(target, 'neural-models', 'index.json');
+    assert.deepEqual(JSON.parse(read(active)), []);
+    const file = writeNr(path.join(base,'source.dll'));
+    const record = importNeuralModel(file,target);
+    assert.deepEqual(JSON.parse(read(active)), [record]);
+    assert.equal(read(backup), broken);
+    assert.equal(read(index), broken);
+    const lib = new ComponentLibrary(target);
+    for (let pass = 0; pass < 2; pass++) {
+      const result = await lib.list(null,{includeCache:false});
+      assert.deepEqual(result.warnings, warnings);
+      assert.equal(result.packages[0].files[0].sha256, record.sha256);
+    }
+    write(active, 'new damage');
+    assert.throws(() => importNeuralModel(file,target), {code:'errProfileCorrupt'});
+    assert.equal(read(active), 'new damage');
+  });
+}
+
+test('permission error reading optional index is never swallowed and leaves source and target intact', t => {
+  const {base, old, target, write} = fixture(t);
+  write(path.join(old, 'library.json'), '{"theme":"dark"}');
+  write(path.join(old, 'neural-models', 'index.json'), '[]');
+  const origRead = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (file, ...rest) => {
+    if (String(file).endsWith(path.join('neural-models', 'index.json'))) {
+      throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    }
+    return origRead.call(fs, file, ...rest);
+  });
+  assert.throws(() => migrateProfile(base), { code: 'EACCES' });
+  assert.equal(fs.existsSync(target), false);
+  assert.equal(fs.existsSync(path.join(base, '.NeuralFrame-profile-staging')), false);
+});
+
+test('chromium-only legacy folder is not migrated or marked as a migrated profile, and pre-migration target backup is preserved', t => {
+  const {base, old, target, write, read} = fixture(t);
+  write(path.join(old, 'Local State'), '{"os_crypt":{}}');
+  write(path.join(old, 'Preferences'), '{}');
+  assert.equal(existingUserDataPath(base), target);
+  migrateProfile(base);
+  assert.equal(fs.existsSync(target), false, 'chromium-only legacy directory must not trigger migration');
+  assert.equal(migratedLegacyDir(target), null);
+
+  // Adding real app data alongside pre-existing Chromium Crashpad in target migrates and keeps pre-migration backup intact
+  write(path.join(old, 'library.json'), '{"theme":"dark"}');
+  write(path.join(target, 'Crashpad', 'meta'), 'existing-chromium');
+  migrateProfile(base);
+  assert.equal(JSON.parse(read(path.join(target, 'library.json'))).theme, 'dark');
+  const backups = fs.readdirSync(base).filter(name => name.startsWith('.NeuralFrame-pre-migration-'));
+  assert.equal(backups.length, 1, 'pre-migration backup directory must be retained, not blindly deleted');
+  assert.equal(read(path.join(base, backups[0], 'profile', 'Crashpad', 'meta')), 'existing-chromium');
+});
+
+test('symlinks inside legacy profile remain refused during migration', t => {
+  const {base, old, target, write} = fixture(t);
+  write(path.join(old, 'library.json'), '{"theme":"dark"}');
+  const outside = path.join(base, 'outside.txt');
+  write(outside, 'external');
+  let linked = false;
+  try {
+    fs.symlinkSync(outside, path.join(old, 'link.txt'));
+    linked = true;
+  } catch {
+    try { fs.symlinkSync(path.join(base), path.join(old, 'link-dir'), 'junction'); linked = true; } catch {}
+  }
+  if (!linked) return;
+  assert.throws(() => migrateProfile(base), /Linked entry in profile/);
+  assert.equal(fs.existsSync(target), false);
 });
 
 test('existing independent profiles and registered Vulkan layers retain their owners', t => {

@@ -92,6 +92,77 @@ async function componentDraft(p) {
   const request = await p.evaluate(() => window.qa.audit().componentRequests.at(-1));
   expect(request.draft).toEqual({'dlss-sr':'qa-sr'});
   expect(request.mode).toBe('patch');
+
+  // Risk 1: a delayed component read for Game A resolving after switching to Game B
+  // must not overwrite Game B's inventory, pending draft, or executable preview action.
+  const gameB = 'D:\\QA\\New';
+  const staleRow = {name:'stale-game-a.dll', rel:'stale-game-a.dll', present:true, bitness:64, version:'1.0.0.0'};
+  const readsBeforeRace = await p.evaluate(() => (window.qa.audit().componentReads || []).length);
+  await p.evaluate(({gameA, gameB, staleRow, sr}) => {
+    window.qa.setInventoryRowsForDir(gameA, [staleRow]);
+    window.qa.setInventoryRowsForDir(gameB, [sr]);
+    window.qa.setComponentSelection(gameB, {});
+    window.qa.holdGameRead('components:' + gameA);
+  }, {gameA: game, gameB, staleRow, sr});
+  await rescanComponents(p);
+  // Prove Game A's request actually entered and blocked on the gate before switching to Game B.
+  await expect.poll(() => p.evaluate(({since, dir}) => {
+    const reads = (window.qa.audit().componentReads || []).slice(since);
+    const match = reads.find(r => r.dir === dir && r.gated && r.state === 'waiting');
+    return match ? { id: match.id, state: match.state, gated: match.gated } : null;
+  }, {since: readsBeforeRace, dir: game})).toEqual(expect.objectContaining({ state: 'waiting', gated: true }));
+  const reqAId = await p.evaluate(({since, dir}) => {
+    const reads = (window.qa.audit().componentReads || []).slice(since);
+    return reads.find(r => r.dir === dir && r.gated && r.state === 'waiting')?.id ?? null;
+  }, {since: readsBeforeRace, dir: game});
+  expect(typeof reqAId).toBe('number');
+
+  await p.locator('.game-list').getByRole('button', {name:/Unconfigured game/}).click();
+  // Prove Game B resolved while Game A's exact request ID is still blocked.
+  await expect.poll(() => p.evaluate(({since, dirB, reqAId}) => {
+    const reads = (window.qa.audit().componentReads || []).slice(since);
+    const a = reads.find(r => r.id === reqAId);
+    const b = [...reads].reverse().find(r => r.dir === dirB && r.state === 'resolved');
+    return { aState: a?.state || null, bResolved: Boolean(b), bResolvedAt: b?.resolvedAt || null };
+  }, {since: readsBeforeRace, dirB: gameB, reqAId})).toEqual(expect.objectContaining({ aState: 'waiting', bResolved: true }));
+  const reqBResolvedAt = await p.evaluate(({since, dirB}) => {
+    const reads = (window.qa.audit().componentReads || []).slice(since);
+    return [...reads].reverse().find(r => r.dir === dirB && r.state === 'resolved')?.resolvedAt ?? null;
+  }, {since: readsBeforeRace, dirB: gameB});
+  expect(typeof reqBResolvedAt).toBe('number');
+
+  await expect(p.getByRole('button', {name:'为 nvngx_dlss.dll 选择版本', exact:true})).toBeVisible();
+  await expect(p.getByText('stale-game-a.dll')).toHaveCount(0);
+  await p.getByRole('button', {name:'为 nvngx_dlss.dll 选择版本', exact:true}).click();
+  await p.getByRole('combobox', {name:'DLSS 超分辨率'}).click();
+  await p.getByRole('option', {name:/3\.7\.10/}).click();
+  await expect(p.locator('.component-summary-strip')).toContainText(/待应用版本变更\s*·\s*1/);
+  await expect(apply).toBeEnabled();
+  // Confirm Game A's request is still pending right before releasing it.
+  expect(await p.evaluate(id => (window.qa.audit().componentReads || []).find(r => r.id === id)?.state, reqAId)).toBe('waiting');
+
+  // Release Game A's late response after Game B is loaded and edited, and prove that exact request resolved after Game B.
+  await p.evaluate(gameA => window.qa.finishGameRead('components:' + gameA), game);
+  await expect.poll(() => p.evaluate(id => {
+    const r = (window.qa.audit().componentReads || []).find(entry => entry.id === id);
+    return r ? { state: r.state, resolvedAt: r.resolvedAt } : null;
+  }, reqAId)).toEqual(expect.objectContaining({ state: 'resolved' }));
+  const reqAResolvedAt = await p.evaluate(id => (window.qa.audit().componentReads || []).find(r => r.id === id)?.resolvedAt ?? 0, reqAId);
+  expect(reqAResolvedAt).toBeGreaterThan(reqBResolvedAt);
+  // Let the renderer process any microtasks and paint frames after the late resolution before asserting Game B stayed intact.
+  await p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+  await expect(p.getByRole('button', {name:'为 nvngx_dlss.dll 选择版本', exact:true})).toBeVisible();
+  await expect(p.getByText('stale-game-a.dll')).toHaveCount(0);
+  await expect(p.locator('.component-summary-strip')).toContainText(/待应用版本变更\s*·\s*1/);
+  await expect(apply).toBeEnabled();
+  await apply.click();
+  const dialog = p.getByRole('dialog', {name:'应用前变更预览'});
+  await expect(dialog).toBeVisible();
+  const gameBReq = await p.evaluate(() => window.qa.audit().componentRequests.at(-1));
+  expect(gameBReq.dir).toBe(gameB);
+  expect(gameBReq.draft).toEqual({'dlss-sr':'qa-sr'});
+  await dialog.getByRole('button', {name:'取消', exact:true}).click();
 }
 
 async function lockedFiles(p) {
@@ -407,8 +478,14 @@ async function afterApply(p) {
   await expect(next).toHaveCount(0);
   await exePicker.click(); await p.getByRole('option',{name:/^game\.exe\s/}).click();
   await expect(next).toContainText('等待启动游戏');
+  await p.evaluate(()=>window.qa.holdGameRead('launch'));
+  await next.getByRole('button',{name:'启动游戏',exact:true}).click();
+  await expect.poll(()=>p.evaluate(()=>window.qa.audit().launchTarget)).toEqual({dir:game,exe});
   await p.locator('.game-list').getByRole('button',{name:/Unconfigured game/}).click();
   await expect(next).toHaveCount(0);
+  await p.evaluate(()=>window.qa.finishGameRead('launch'));
+  await p.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  await expect(p.getByRole('tab',{name:'画质与补帧'})).toHaveAttribute('aria-selected','true');
   await p.locator('.game-list').getByRole('button',{name:/Workflow test/}).click();
   await expect(next).toContainText('等待启动游戏');
   if (process.env.NEURALFRAME_QA_OUT)
@@ -614,6 +691,12 @@ async function offlineLaunch(p) {
   const afterLaunch = await reads();
   await p.clock.fastForward(5500);
   expect(await reads()).toBe(afterLaunch);
+  const state = p.locator('.runtime-offline-card .runtime-state-pill');
+  await expect(state).toHaveText('游戏未运行');
+  await p.clock.fastForward(26000);
+  await expect(p.locator('.runtime-summary')).toHaveText('运行记录已过期');
+  await expect(state).toHaveText('运行记录已过期');
+  expect(await reads()).toBe(afterLaunch);
   await auto.click();
   await expect(auto).toBeChecked();
   await expect(p.getByRole('tab',{name:'运行诊断',exact:true}).locator('.tab-dot')).toHaveCount(0);
@@ -644,12 +727,57 @@ async function runtimeDraftTarget(p) {
     await p.screenshot({path:require('node:path').join(process.env.NEURALFRAME_QA_OUT,'draft-target-960.png')});
   await tab(p,'运行诊断');
   await expect(summary).toContainText('待应用 Alt\\game.exe');
+  await expect(p.locator('.runtime-process')).toContainText('目标进程匹配');
   await tab(p,'画质与补帧');
   await expect(exe).toHaveAttribute('data-value',game+'\\Alt\\game.exe');
   await exe.click();
   await p.getByRole('option',{name:/^game\.exe/}).click();
   await expect(summary).toContainText('游戏运行中');
   await expect(summary).not.toHaveAttribute('title',/→/);
+
+  // Window hide -> expiry -> return with a different same-basename EXE running must not
+  // reuse old running evidence for game.exe.
+  await p.clock.install({time:new Date()});
+  const now = await p.evaluate(() => Date.now());
+  await p.evaluate(({dir, at}) => {
+    window.qa.setRuntimeCheckedAt(at);
+    window.qa.setRuntimeOverride({
+      processState:'running', checkedAt:at,
+      process:{exe:dir+'\\game.exe', pid:9001, startedAt:new Date(at - 5000).toISOString()},
+      modules:[{name:'nvngx_dlss.dll', path:dir+'\\nvngx_dlss.dll'}],
+      nr:{state:'active', label:'正在执行神经渲染', at},
+      mfg:{state:'active', label:'已生效', at, fpsAt:at, sourceFps:60, reportedOutputFps:120, appliedMultiplier:2},
+    });
+  }, {dir: game, at: now});
+  await tab(p, '运行诊断');
+  await expect(p.locator('.runtime-process')).toContainText('目标进程匹配');
+  await expect(p.getByRole('button', {name:'冻结快照', exact:true})).toBeEnabled();
+  await expect(p.locator('html')).toHaveAttribute('data-game-running', '');
+  await p.evaluate(() => {
+    document.documentElement.toggleAttribute('data-window-hidden', true);
+    document.dispatchEvent(new Event('neuralframe-window-visibility'));
+  });
+  await p.clock.fastForward(31000);
+  const later = await p.evaluate(() => Date.now());
+  await p.evaluate(({dir, at}) => {
+    window.qa.setRuntimeCheckedAt(at);
+    window.qa.setRuntimeOverride({
+      processState:'running', checkedAt:at,
+      process:{exe:dir+'\\Alt\\game.exe', pid:9002, startedAt:new Date(at - 5000).toISOString()},
+      modules:[{name:'nvngx_dlss.dll', path:dir+'\\Alt\\nvngx_dlss.dll'}],
+      nr:{state:'active', label:'正在执行神经渲染', at},
+      mfg:{state:'active', label:'已生效', at, fpsAt:at, sourceFps:60, reportedOutputFps:180, appliedMultiplier:3},
+    });
+    document.documentElement.toggleAttribute('data-window-hidden', false);
+    document.dispatchEvent(new Event('neuralframe-window-visibility'));
+    window.dispatchEvent(new Event('focus'));
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, {dir: game, at: later});
+  await p.clock.fastForward(500);
+  await expect(p.locator('.runtime-process')).toContainText('目标进程未匹配');
+  await expect(p.locator('.runtime-modules-details summary')).toContainText('目标进程未匹配');
+  await expect(p.getByRole('button', {name:'冻结快照', exact:true})).toBeDisabled();
+  await expect(p.locator('html')).not.toHaveAttribute('data-game-running', '');
 }
 
 async function runtimeReturn(p) {
@@ -702,9 +830,12 @@ async function backupRead(p) {
     await dialog.screenshot({path:require('node:path').join(process.env.NEURALFRAME_QA_OUT,'restore-blocked.png')});
   await dialog.getByRole('button',{name:'重新检查'}).click();
   await expect(dialog).toContainText('应用前变更预览');
-  await blockNext();
+  await p.evaluate(() => window.qa.setRestoreFailure({
+    ok:false,recoveryBlocked:true,code:'errBackupInvalid',message:'原始备份与首次备份记录不一致，请检查：dxgi.dll'
+  }));
   await dialog.getByRole('button',{name:'确认应用'}).click();
   await expect(dialog).toContainText('恢复未完成');
+  await expect(dialog.getByRole('alert')).toContainText('原始备份与首次备份记录不一致，请检查：dxgi.dll');
   await dialog.getByRole('button',{name:'重新检查'}).click();
   await expect(dialog).toContainText('应用前变更预览');
   await dialog.getByRole('button',{name:'取消'}).click();

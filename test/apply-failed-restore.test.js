@@ -76,6 +76,11 @@ test('failed ReShade setup leaves an active manifest that restores partial files
   assert.equal(fs.existsSync(path.join(gameDir, 'renodx-dlss5.addon64')), true);
   assert.equal(fs.existsSync(path.join(gameDir, 'dxgi.dll')), true);
 
+  const proxy = path.join(gameDir, 'dxgi.dll');
+  fs.writeFileSync(proxy, 'another tool');
+  await assert.rejects(restore(gameDir), { code: 'errBackendRecovery' });
+  assert.equal(fs.readFileSync(proxy, 'utf8'), 'another tool');
+  fs.writeFileSync(proxy, 'partial ReShade');
   await restore(gameDir);
 
   for (const name of [...names, 'renodx-dlss5.addon64', 'ReShade.ini']) {

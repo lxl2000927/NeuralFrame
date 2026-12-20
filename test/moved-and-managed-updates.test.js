@@ -13,7 +13,7 @@ const { writeGamePreference, readGamePreference } = require('../src/core/game-ap
 const { componentRecordPath } = require('../src/core/component-record-path');
 const { inspectForeignInstalls, inspectReShadeEarlyLoad, applyReShadeEarlyLoad } = require('../src/core/foreign-installs');
 const { ManagedGameUpdates } = require('../src/core/managed-updates');
-const gameFilters = require('../src/renderer/game-filters');
+const gameFilters = require('../src/shared/game-filters');
 
 const keyFor = dir => crypto.createHash('sha1').update(path.resolve(dir).toLowerCase()).digest('hex').slice(0, 16);
 

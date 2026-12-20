@@ -19,6 +19,7 @@ const compatibility = require('./compatibility');
 const legacyRegistry = require('./legacy-installscript');
 const legacyCompat = require('./legacy-compat');
 const crypto = require('crypto');
+const { pathKey } = require('./path-key');
 
 const BACKUP_DIR = '_DLSS5_Backup';
 const MANIFEST = 'manifest.json';
@@ -109,9 +110,11 @@ function captureReShadeAttempt(manifest, exeDir, known, hook, hookExisted) {
     ...(manifest.reshade.filesAdded || []),
     ...created
   ])];
-  if (!hookExisted && fs.existsSync(path.join(exeDir, hook))) {
-    manifest.reshade.installedByUs = true;
-    manifest.reshade.file = hook;
+  if (fs.existsSync(path.join(exeDir, hook))) {
+    if (!hookExisted) {
+      manifest.reshade.installedByUs = true;
+      manifest.reshade.file = hook;
+    }
     created.push(hook);
   }
   for (const name of created) {
@@ -119,7 +122,7 @@ function captureReShadeAttempt(manifest, exeDir, known, hook, hookExisted) {
     const installed = journal.safePath(manifest.game.dir, rel);
     if (fs.statSync(installed).isFile()) {
       rememberAdded(manifest, rel);
-      (manifest.installedFileHashes ||= {})[receiptKey(rel)] = require('./runtime-components').digest(installed);
+      setInstalledHash(manifest, rel, require('./runtime-components').digest(installed));
     }
   }
 }
@@ -203,10 +206,20 @@ function newReShadeFiles(dir, known) {
 
 // The installer writes a blank preset at whatever path ReShade.ini names, so a
 // preset the user already tuned has to be copied aside first.
-async function saveOriginal(gameDir, source, backup) {
-  if (fs.existsSync(backup)) return;
-  await journal.capture(gameDir, backup);
-  await copyOver(source, backup);
+async function saveOriginal(gameDir, manifest, source, backup) {
+  const rel = path.relative(gameDir, source);
+  const prior = manifest.replaced.find(row => receiptKey(row.rel) === receiptKey(rel));
+  const { digest } = require('./component-deploy');
+  // 重装不能用已部署文件重建遗失的原件，也不能把损坏的备份重新认作可信原件。
+  if (prior && !fs.existsSync(backup)) throw fail('errBackupInvalid', { rel });
+  const expected = prior ? prior.originalSha256 : await digest(source);
+  if (!fs.existsSync(backup)) {
+    await journal.capture(gameDir, backup);
+    await copyOver(source, backup);
+  }
+  const sha256 = await digest(backup);
+  if (expected !== undefined && expected !== sha256) throw fail('errBackupInvalid', { rel });
+  return sha256;
 }
 
 async function backupReShadeConfig(gameDir, exeDir, manifest) {
@@ -222,8 +235,9 @@ async function backupReShadeConfig(gameDir, exeDir, manifest) {
     const rel = path.relative(gameDir, target);
     if (rel.startsWith('..')) continue;
     const backupPath = originalPath(gameDir, manifest, rel);
-    await saveOriginal(gameDir, target, backupPath);
-    rememberReplacement(manifest, { rel, kind: 'config' });
+    if (wasAdded(manifest, rel)) continue;
+    const originalSha256 = await saveOriginal(gameDir, manifest, target, backupPath);
+    rememberReplacement(manifest, { rel, kind: 'config', originalSha256 });
   }
 }
 
@@ -247,25 +261,34 @@ function rememberMissingParents(manifest, gameDir, target) {
   for (const rel of missing.reverse()) rememberAddedDir(manifest, rel);
 }
 
+function setInstalledHash(manifest, rel, hash) {
+  if (hash) (manifest.installedFileHashes ||= {})[receiptKey(rel)] = hash;
+  else delete manifest.installedFileHashes?.[receiptKey(rel)];
+}
+
 async function trackBeforeWrite(manifest, gameDir, target, meta = {}, expected) {
   const rel = path.relative(gameDir, target);
   journal.safePath(gameDir, rel);
   if (rel.split(path.sep)[0].toLowerCase() === BACKUP_DIR.toLowerCase()) throw fail('errUnsafeTarget', { rel });
   await journal.capture(gameDir, target, expected);
-  delete manifest.installedFileHashes?.[receiptKey(rel)];
+  setInstalledHash(manifest, rel, null);
   rememberMissingParents(manifest, gameDir, target);
   if (fs.existsSync(target)) {
     if (!wasAdded(manifest, rel)) {
       const backupPath = originalPath(gameDir, manifest, rel);
       // Older NR Off receipts can leave the former original in this slot.
       // A newly claimed game model must back up the bytes it is replacing now.
+      let originalSha256;
       if (path.basename(rel).toLowerCase() === 'nvngx_dlssnr.dll' && fs.existsSync(backupPath) &&
           !manifest.replaced.some(row => relKey(row.rel) === relKey(rel))) {
+        const { digest } = require('./component-deploy');
+        originalSha256 = await digest(target);
         await journal.capture(gameDir,backupPath);
         await copyOver(target,backupPath);
-      } else await saveOriginal(gameDir, target, backupPath);
+        if (await digest(backupPath) !== originalSha256) throw fail('errBackupInvalid', { rel });
+      } else originalSha256 = await saveOriginal(gameDir, manifest, target, backupPath);
       rememberReplacement(manifest, {
-        rel,
+        rel, originalSha256,
         oldVersion: meta.oldVersion === undefined ? pe.getFileVersion(target) : meta.oldVersion,
         newVersion: meta.newVersion,
         kind: meta.kind
@@ -317,7 +340,7 @@ async function copyTracked(manifest, gameDir, src, dest, meta = {}) {
   if (meta.newVersion) meta = { ...meta, newVersion: pe.getFileVersion(src) };
   const installed = await require('./component-deploy').digest(src);
   const rel = await trackBeforeWrite(manifest, gameDir, dest, meta, installed);
-  (manifest.installedFileHashes ||= {})[receiptKey(rel)] = installed;
+  setInstalledHash(manifest, rel, installed);
   if (nrConsumer.test(path.basename(dest))) {
     (manifest.neuralConsumers ||= {})[relKey(rel)] = installed;
   }
@@ -329,7 +352,7 @@ async function copyTracked(manifest, gameDir, src, dest, meta = {}) {
 async function writeTracked(manifest, gameDir, dest, text, meta = {}) {
   const installed = crypto.createHash('sha256').update(text).digest('hex');
   const rel = await trackBeforeWrite(manifest, gameDir, dest, meta, installed);
-  (manifest.installedFileHashes ||= {})[receiptKey(rel)] = installed;
+  setInstalledHash(manifest, rel, installed);
   await saveActiveManifest(gameDir, manifest);
   await fs.promises.mkdir(path.dirname(dest), { recursive: true });
   await replaceFile.writeText(dest, text);
@@ -1031,6 +1054,7 @@ async function releaseMultipassStreamline(gameDir, exeDir, manifest, log) {
     // A game or another tool may have taken over the path since installation.
     // Full restore must not delete that replacement later.
     manifest.added = manifest.added.filter(item => relKey(item) !== relKey(rel));
+    setInstalledHash(manifest, rel, null);
   }
   delete manifest.renodxStreamline;
 }
@@ -1120,9 +1144,6 @@ async function applySwap(config, onLog) {
         log('skipNewerVersion', { rel, version: current, ours: item.version });
         continue;
       }
-      const backupPath = originalPath(gameDir, manifest, rel);
-      if (!wasAdded(manifest, rel)) await saveOriginal(gameDir, dest, backupPath);
-      rememberReplacement(manifest, { rel, oldVersion: current, newVersion: item.version });
       log('replaced', { rel, from: current, to: item.version });
     } else {
       rememberAdded(manifest, rel);
@@ -1147,19 +1168,7 @@ async function applySwap(config, onLog) {
   if (addonName) await setAsideRivalConsumers(manifest, gameDir, exeDir, addonName, log);
   if (addonSource) {
     const dest = path.join(exeDir, addonName);
-    const rel = path.relative(gameDir, dest);
-    if (fs.existsSync(dest)) {
-      const backupPath = originalPath(gameDir, manifest, rel);
-      if (!wasAdded(manifest, rel)) await saveOriginal(gameDir, dest, backupPath);
-      rememberReplacement(manifest, {
-        rel,
-        oldVersion: pe.getFileVersion(dest),
-        newVersion: pe.getFileVersion(addonSource)
-      });
-    } else {
-      rememberAdded(manifest, rel);
-    }
-    await copyTracked(manifest, gameDir, addonSource, dest, { kind: 'addon' });
+    await copyTracked(manifest, gameDir, addonSource, dest, { kind: 'addon', newVersion: pe.getFileVersion(addonSource) });
     // Nothing is written into the add-on's own configuration. It ships with
     // defaults that work, it writes its own file on first run, and every value
     // this app set from the outside turned out to be a value it had chosen
@@ -1188,34 +1197,38 @@ async function applySwap(config, onLog) {
   } else if (!haveSetup && (installingFresh || upgradingAsi || upgradingProxy)) {
     log('reshadeSetupMissing');
   } else if (upgradingAsi) {
-    const asiRel = path.relative(gameDir, path.join(exeDir, before.file));
-    const asiBackup = originalPath(gameDir, manifest, asiRel);
-    await saveOriginal(gameDir, path.join(exeDir, before.file), asiBackup);
-    await backupReShadeConfig(gameDir, exeDir, manifest);
-
-    const known = listDir(exeDir);
     const proxyPath = path.join(exeDir, 'dxgi.dll');
-    const proxyExisted = fs.existsSync(proxyPath);
+    if (fs.existsSync(proxyPath)) throw Object.assign(new Error(require('./reserved-proxies').occupied(proxyPath)), {code:'errLoaderConflict'});
+    const target = path.join(exeDir, before.file);
+    const rel = await trackBeforeWrite(manifest, gameDir, target, { oldVersion: before.version, newVersion: setupVersion });
+    await backupReShadeConfig(gameDir, exeDir, manifest);
+    const known = listDir(exeDir);
+    await journal.capture(gameDir, proxyPath);
+    await saveActiveManifest(gameDir, manifest);
     const result = await setup(reshadeSetup, [exePath, '--api', api, '--headless'], log);
     manifest.reshade.filesAdded = newReShadeFiles(exeDir, known);
     if (!fs.existsSync(proxyPath)) {
       throw fail('errReShadeExtract', { exit: result.code, output: result.output });
     }
-    await copyOver(proxyPath, path.join(exeDir, before.file));
-    if (!proxyExisted) await fs.promises.unlink(proxyPath);
-    rememberReplacement(manifest, { rel: asiRel, oldVersion: before.version, newVersion: setupVersion });
+    const installed = await require('./component-deploy').digest(proxyPath);
+    setInstalledHash(manifest, rel, installed);
+    await journal.capture(gameDir, target, installed);
+    await saveActiveManifest(gameDir, manifest);
+    await copyOver(proxyPath, target);
+    await fs.promises.unlink(proxyPath);
     log('asiUpgraded', { file: before.file, from: before.version, to: setupVersion });
   } else if (upgradingProxy) {
-    const rel = path.relative(gameDir, path.join(exeDir, before.file));
-    const backupPath = originalPath(gameDir, manifest, rel);
-    await saveOriginal(gameDir, path.join(exeDir, before.file), backupPath);
+    const target = path.join(exeDir, before.file);
+    const rel = await trackBeforeWrite(manifest, gameDir, target, { oldVersion: before.version, newVersion: setupVersion });
     await backupReShadeConfig(gameDir, exeDir, manifest);
     const known = listDir(exeDir);
+    await saveActiveManifest(gameDir, manifest);
     const result = await setup(reshadeSetup, [exePath, '--api', api, '--headless'], log);
     manifest.reshade.filesAdded = newReShadeFiles(exeDir, known);
     const after = inspectReShade(exeDir);
-    if (!after.installed) throw fail('errReShadeUpgrade', { exit: result.code, output: result.output });
-    rememberReplacement(manifest, { rel, oldVersion: before.version, newVersion: after.version });
+    if (!after.installed || relKey(after.file) !== relKey(before.file)) throw fail('errReShadeUpgrade', { exit: result.code, output: result.output });
+    setInstalledHash(manifest, rel, await require('./component-deploy').digest(target));
+    rememberReplacement(manifest, { rel, newVersion: after.version });
     log('proxyUpgraded', { from: before.version, to: after.version });
   } else if (installingFresh) {
     await backupReShadeConfig(gameDir, exeDir, manifest);
@@ -1287,9 +1300,100 @@ async function applySwap(config, onLog) {
   return manifest;
 }
 
-async function restoreFiles(gameDir, manifest, onLog, { archived = false, skipLegacyRegistry = false, registryRunner, userDataDir } = {}) {
+async function checkedOriginalHash(gameDir, manifest, item) {
+  const file = originalPath(gameDir, manifest, item.rel);
+  journal.safePath(gameDir, path.relative(gameDir, file));
+  if (!fs.existsSync(file) || !fs.lstatSync(file).isFile()) {
+    throw Object.assign(fail('errBackupInvalid'), { message: '缺少原始文件备份：' + item.rel });
+  }
+  const sha256 = await require('./component-deploy').digest(file);
+  if (item.originalSha256 !== undefined && item.originalSha256 !== sha256) {
+    throw Object.assign(fail('errBackupInvalid'), { message: '原始备份与首次备份记录不一致，请检查：' + item.rel });
+  }
+  return sha256;
+}
+
+async function restoreTargetHash(gameDir, rel) {
+  const file = journal.safePath(gameDir, rel);
+  if (!fs.existsSync(file)) return null;
+  if (!fs.lstatSync(file).isFile()) throw fail('errUnsafeTarget', { rel });
+  return require('./component-deploy').digest(file);
+}
+
+function changedRestoreTarget(rel) {
+  return Object.assign(fail('errBackendRecovery'), { message: '目标文件在恢复期间已被外部修改，已保留当前文件：' + rel });
+}
+
+function isSharedConfigItem(gameDir, manifest, item) {
+  return require('./optiscaler-shared-config').isExternalConfig(gameDir, manifest, item) ||
+    require('./optional-graphics').isSharedConfig(gameDir, manifest, item.rel);
+}
+
+async function verifyAwaitingDetachState(gameDir, restoreCheckpoint, beforeDetach) {
+  const journalRecovery = require('./journal-recovery');
+  if (restoreCheckpoint) {
+    await journalRecovery.verifyRestoreCheckpoint(gameDir);
+    return;
+  }
+  const manifestPath = journal.safePath(gameDir, path.join(BACKUP_DIR, MANIFEST));
+  const live = journalRecovery.readReceipt(gameDir, manifestPath);
+  if (!['detach-vulkan', 'detach-external'].includes(live.restorePhase)) {
+    throw Object.assign(fail('errBackendRecovery'), { message: '活动清单未处于预期的外部清理阶段。' });
+  }
+  let checked = require('./wuthering-waves').restoreManifest(gameDir, live, false, false);
+  checked = require('./neural-file-ownership').migrateOff(checked);
+  checked = require('./optiscaler').preserveTunedConfig(gameDir, checked);
+  require('./optiscaler-shared-config').recoverLegacyConfig(gameDir, checked);
+  const originals = new Set(checked.replaced.map(item => relKey(item.rel)));
+  const observed = new Map();
+  for (const item of checked.replaced) {
+    if (isSharedConfigItem(gameDir, checked, item)) continue;
+    const target = journal.safePath(gameDir, item.rel);
+    if (!fs.existsSync(target) || !fs.lstatSync(target).isFile()) {
+      throw Object.assign(fail('errBackendRecovery'), { message: '外部清理继续前目标原件缺失或异常：' + item.rel });
+    }
+    const key = receiptKey(item.rel);
+    const actual = await require('./component-deploy').digest(target);
+    const installed = journalRecovery.knownInstalledHash(checked, item.rel);
+    // A game may save settings or patch a restored file between attempts. Only
+    // accept a distinct binary patch when both original and deployed hashes
+    // are known, and require the same patch throughout this cleanup attempt.
+    if (actual !== installed && item.kind === 'config' && !require('./deployment-verification').binary(item.rel)) continue;
+    // Old detach receipts predate both the original hash and the local restore summary.
+    const expected = item.originalSha256 ?? live.restoreTargetHashes?.[key]
+      ?? await checkedOriginalHash(gameDir, checked, item);
+    const patch = item.originalSha256 && installed && actual !== installed;
+    if (actual !== expected && !(patch && (!beforeDetach || beforeDetach.get(key) === actual))) {
+      throw Object.assign(fail('errBackendRecovery'), { message: '外部清理期间目标文件与已还原原件不一致：' + item.rel });
+    }
+    observed.set(key, actual);
+  }
+  for (const rel of checked.added) {
+    if (originals.has(relKey(rel))) continue;
+    if (require('./optional-graphics').isSharedConfig(gameDir, checked, rel)) continue;
+    const target = journal.safePath(gameDir, rel);
+    if (fs.existsSync(target)) {
+      throw Object.assign(fail('errBackendRecovery'), { message: '外部清理继续前应移除的文件仍然存在：' + rel });
+    }
+  }
+  return observed;
+}
+
+async function restoreFiles(gameDir, manifest, onLog, { archived = false, skipLegacyRegistry = false, registryRunner, userDataDir, bindRestoreOriginals = false, expectedOriginals = null, expectedAdded = [] } = {}) {
   const log = (code, params) => onLog && onLog({ code, params: params || {} });
   if (manifest.version !== 1 || !Array.isArray(manifest.replaced) || !Array.isArray(manifest.added)) throw fail('errBackupInvalid');
+  const expectedOriginalsMap = expectedOriginals?.length
+    ? new Map(expectedOriginals.map(entry => [pathKey(journal.safePath(gameDir, entry.rel)), entry]))
+    : null;
+  if (expectedOriginals?.length) {
+    for (const entry of expectedOriginals) {
+      const saved = journal.safePath(gameDir, entry.backup);
+      if (!fs.existsSync(saved) || !fs.lstatSync(saved).isFile() ||
+          await require('./component-deploy').digest(saved) !== entry.sha256) {
+        throw Object.assign(fail('errBackendRecovery'), { message: '原始文件备份与中断记录不一致：' + entry.rel });
+      }
+    }
+  }
   manifest = require('./wuthering-waves').restoreManifest(gameDir, manifest, archived, true, onLog);
   const neuralOwnership = require('./neural-file-ownership');
   manifest = neuralOwnership.migrateOff(manifest);
@@ -1300,20 +1404,33 @@ async function restoreFiles(gameDir, manifest, onLog, { archived = false, skipLe
   manifest = require('./optiscaler').preserveTunedConfig(gameDir, manifest);
   if (archived) {
     // The game may have changed after discovery, preview, or a beforeFiles hook.
+    const fullArchiveManifest = manifest;
     manifest = archivedFiles(gameDir, manifest);
-    if (!manifest) return;
+    if (expectedOriginals?.length) {
+      manifest = reconcileArchivedCheckpoint(gameDir, fullArchiveManifest, manifest, expectedOriginals);
+    }
+    if (!manifest) return { directRestores: [], sharedRestores: [], removed: [] };
   }
   require('./optional-graphics').checkOwned(gameDir, manifest);
   // Validate every path and backup before restoring the first file.
   const originals = new Map();
+  const restoreOriginals = [];
+  const restoreOriginalsByKey = new Map();
   for (const item of manifest.replaced) {
     originals.set(relKey(item.rel),item);
-    journal.safePath(gameDir, item.rel);
+    const target = journal.safePath(gameDir, item.rel);
     checkNeuralConsumer(gameDir,manifest,item.rel,item);
     await neuralOwnership.checkModel(gameDir,manifest,item.rel,item);
-    if (!fs.existsSync(originalPath(gameDir, manifest, item.rel))) {
-      throw Object.assign(fail('errBackupInvalid'), { message: 'Missing original backup: ' + item.rel });
+    const backupPath = originalPath(gameDir, manifest, item.rel);
+    const backupRel = path.relative(gameDir, backupPath);
+    const sha256 = await checkedOriginalHash(gameDir, manifest, item);
+    const expected = expectedOriginalsMap?.get(pathKey(target));
+    if (expected && (pathKey(journal.safePath(gameDir, expected.backup)) !== pathKey(backupPath) || sha256 !== expected.sha256)) {
+      throw Object.assign(fail('errBackendRecovery'), { message: '原始文件备份与中断记录不一致：' + item.rel });
     }
+    const binding = { rel: item.rel, backup: backupRel, sha256 };
+    restoreOriginals.push(binding);
+    restoreOriginalsByKey.set(pathKey(target), binding);
   }
   for (const rel of manifest.added) {
     journal.safePath(gameDir,rel);
@@ -1325,6 +1442,68 @@ async function restoreFiles(gameDir, manifest, onLog, { archived = false, skipLe
   // Legacy ASI receipts use the active universal JSON to identify an owned INI
   // field. Read it before restoring any of the originals.
   require('./optiscaler-shared-config').recoverLegacyConfig(gameDir, manifest);
+  const alreadyOriginalKeys = new Set();
+  const { knownInstalledHash } = require('./journal-recovery');
+  const { binary } = require('./deployment-verification');
+  const observed = new Map();
+  const addedBindings = new Map(expectedAdded.map(entry => [receiptKey(entry.rel), entry]));
+  // 先固定整批目标的状态，包括尚未写入事务快照的旧版清单文件。
+  async function observe(rel, original) {
+    const key = pathKey(journal.safePath(gameDir, rel));
+    if (observed.has(key)) return;
+    const current = await restoreTargetHash(gameDir, rel);
+    observed.set(key, current);
+    if (!current) return;
+    const expected = expectedOriginalsMap?.get(key);
+    if (original && current === original.sha256) {
+      if (expected) alreadyOriginalKeys.add(key);
+      return;
+    }
+    const installed = knownInstalledHash(manifest, rel);
+    if (original && bindRestoreOriginals && !archived) original.deployedSha256 = current;
+    if (archived || (installed && binary(rel)) || (original && expectedOriginalsMap)) {
+      if (current === installed || current === expected?.deployedSha256) return;
+      if (original && !installed && !expected?.deployedSha256) {
+        throw Object.assign(fail('errBackendRecovery'), { message: '旧记录缺少目标指纹，请先核对并另存该文件，再移出游戏目录后重新预览：' + rel });
+      }
+      throw changedRestoreTarget(rel);
+    }
+  }
+  async function ensureUnchanged(rel) {
+    const key = pathKey(journal.safePath(gameDir, rel));
+    if (observed.has(key) && await restoreTargetHash(gameDir, rel) !== observed.get(key)) throw changedRestoreTarget(rel);
+  }
+  for (const item of manifest.replaced) {
+    if (!isSharedConfigItem(gameDir, manifest, item)) {
+      await observe(item.rel, restoreOriginalsByKey.get(pathKey(journal.safePath(gameDir, item.rel))));
+    }
+  }
+  for (const rel of manifest.added) {
+    if (originals.has(relKey(rel)) || require('./optional-graphics').isSharedConfig(gameDir, manifest, rel)) continue;
+    await observe(rel);
+    // 旧清单没有安装指纹时，续恢复也只能删除上次已经核对过的插件。
+    if (bindRestoreOriginals && !archived && binary(rel) && !knownInstalledHash(manifest, rel)) {
+      const current = observed.get(pathKey(journal.safePath(gameDir, rel)));
+      const prior = addedBindings.get(receiptKey(rel));
+      if (current && !prior && expectedOriginalsMap) {
+        throw Object.assign(fail('errBackendRecovery'), { message: '旧恢复记录没有该插件的指纹，请先核对并另存该文件，再移出游戏目录后重新预览：' + rel });
+      }
+      if (prior && current && current !== prior.sha256) throw changedRestoreTarget(rel);
+      if (!prior) addedBindings.set(receiptKey(rel), { rel, sha256: current });
+    }
+  }
+  const exeDir = path.dirname(path.join(gameDir, manifest.game.exe));
+  const leftovers = new Set(manifest.reshade?.filesAdded || []);
+  if (!archived && manifest.reshade?.installedByUs && manifest.reshade.file) {
+    for (const name of [manifest.reshade.file, 'ReShade.ini', 'ReShadePreset.ini', 'ReShade.log']) leftovers.add(name);
+  }
+  const tracked = new Set([...originals.keys(), ...manifest.added.map(relKey)]);
+  for (const name of leftovers) {
+    const rel = path.relative(gameDir, path.join(exeDir, name));
+    const target = journal.safePath(gameDir, rel);
+    if (tracked.has(relKey(rel)) || (fs.existsSync(target) && fs.lstatSync(target).isDirectory())) continue;
+    await observe(rel);
+  }
   if (!archived) legacyRegistry.checkOwned(manifest.legacyRegistry, gameDir, userDataDir, manifest);
   if (!archived) await require('./anr').removeGeneratedLoader(gameDir, manifest);
   if (!archived && !skipLegacyRegistry && manifest.legacyRegistry) {
@@ -1332,51 +1511,133 @@ async function restoreFiles(gameDir, manifest, onLog, { archived = false, skipLe
     const detach = () => legacyRegistry.detach(info, gameDir, registryRunner, userDataDir, manifest);
     if (!journal.deferExternal(gameDir, 'legacy-registry', detach, 'legacy-registry')) await detach();
   }
+  if (bindRestoreOriginals) {
+    const boundOriginals = [...restoreOriginals];
+    const boundKeys = new Set(boundOriginals.map(entry => pathKey(journal.safePath(gameDir, entry.rel))));
+    for (const entry of expectedOriginals || []) {
+      const key = pathKey(journal.safePath(gameDir, entry.rel));
+      if (boundKeys.has(key)) continue;
+      boundKeys.add(key);
+      boundOriginals.push({ rel: entry.rel, backup: entry.backup, sha256: entry.sha256 });
+    }
+    if (boundOriginals.length || addedBindings.size) {
+      await journal.recordRestoreOriginals(gameDir, boundOriginals, [...addedBindings.values()]);
+    }
+  }
+  const directRestores = [];
+  const sharedRestores = [];
+  const removed = [];
   for (const item of manifest.replaced) {
     const backupPath = originalPath(gameDir, manifest, item.rel);
     const target = journal.safePath(gameDir, item.rel);
-    if (fs.existsSync(backupPath)) {
-      await journal.capture(gameDir, target);
-      if (!await require('./optiscaler-shared-config').restoreExternal(gameDir, manifest, item) &&
-          !await require('./optional-graphics').restoreSharedConfig(gameDir, manifest, item.rel)) await copyOver(backupPath, target);
-      log('restored', { rel: item.rel, version: item.oldVersion || null, kind: item.kind || null });
+    const targetKey = pathKey(target);
+    const planned = restoreOriginalsByKey.get(targetKey);
+    journal.safePath(gameDir, path.relative(gameDir, backupPath));
+    if (!fs.existsSync(backupPath) || !fs.lstatSync(backupPath).isFile()) {
+      throw Object.assign(fail('errBackendRecovery'), { message: 'Missing original backup: ' + item.rel });
     }
+    if (alreadyOriginalKeys.has(targetKey)) {
+      const backupHash = await require('./component-deploy').digest(backupPath);
+      if (planned && backupHash !== planned.sha256) {
+        throw Object.assign(fail('errBackendRecovery'), { message: '原始文件备份在还原期间已变化：' + item.rel });
+      }
+      if (!fs.existsSync(target) || !fs.lstatSync(target).isFile() ||
+          await require('./component-deploy').digest(target) !== backupHash) {
+        throw Object.assign(fail('errBackendRecovery'), { message: '目标文件在恢复期间已变化，已保留当前文件：' + item.rel });
+      }
+      directRestores.push({ rel: item.rel, sha256: backupHash });
+      continue;
+    }
+    const backupHash = await checkedOriginalHash(gameDir, manifest, item);
+    if (backupHash !== planned.sha256) {
+      throw Object.assign(fail('errBackendRecovery'), { message: '原始文件备份在还原期间已变化：' + item.rel });
+    }
+    await ensureUnchanged(item.rel);
+    const shared = isSharedConfigItem(gameDir, manifest, item);
+    await journal.capture(gameDir, target, shared ? undefined : backupHash);
+    await ensureUnchanged(item.rel);
+    if (!shared) {
+      await copyOver(backupPath, target);
+      if (await require('./component-deploy').digest(target) !== backupHash) {
+        throw Object.assign(fail('errBackendRecovery'), { message: '还原后的文件与原始备份指纹不一致：' + item.rel });
+      }
+      directRestores.push({ rel: item.rel, sha256: backupHash });
+    } else {
+      if (!await require('./optiscaler-shared-config').restoreExternal(gameDir, manifest, item) &&
+          !await require('./optional-graphics').restoreSharedConfig(gameDir, manifest, item.rel)) {
+        throw changedRestoreTarget(item.rel);
+      }
+      sharedRestores.push(item.rel);
+    }
+    log('restored', { rel: item.rel, version: item.oldVersion || null, kind: item.kind || null });
   }
   // Older manifests can mark the same file both ways. Its saved original wins.
-  for (const rel of manifest.added) {
+  for (const rel of new Set(manifest.added)) {
     if (originals.has(relKey(rel))) continue;
+    await ensureUnchanged(rel);
     if (await require('./optional-graphics').restoreSharedConfig(gameDir, manifest, rel)) continue;
     const target = journal.safePath(gameDir, rel);
+    removed.push(rel);
     if (fs.existsSync(target)) {
       await journal.capture(gameDir, target);
+      await ensureUnchanged(rel);
       await fs.promises.unlink(target);
       log('deleted', { rel });
     }
   }
-
-  const exeDir = path.dirname(path.join(gameDir, manifest.game.exe));
 
   for (const rel of [...(manifest.addedDirs || [])].sort((a, b) => b.length - a.length)) {
     const target = journal.safePath(gameDir, rel);
     if (await journal.removeEmptyDirectory(gameDir, target)) log('deleted', { rel });
   }
 
-  const leftovers = [...(manifest.reshade?.filesAdded || [])];
-  // The hook DLL and runtime-generated ReShade configs go when we were the ones
-  // who put ReShade there (any pre-existing ReShade.ini is in manifest.replaced
-  // and skipped below).
-  if (!archived && manifest.reshade?.installedByUs && manifest.reshade.file) {
-    leftovers.push(manifest.reshade.file, 'ReShade.ini', 'ReShadePreset.ini', 'ReShade.log');
-  }
-  for (const name of [...new Set(leftovers)]) {
-    const target = journal.safePath(gameDir, path.relative(gameDir, path.join(exeDir, name)));
-    if (originals.has(relKey(path.relative(gameDir, target)))) continue;
+  for (const name of leftovers) {
+    const relFromGame = path.relative(gameDir, path.join(exeDir, name));
+    const target = journal.safePath(gameDir, relFromGame);
+    if (tracked.has(relKey(relFromGame))) continue;
     if (!fs.existsSync(target)) continue;
     if (fs.statSync(target).isDirectory()) {
       if (!await journal.removeEmptyDirectory(gameDir, target)) continue;
-    } else { await journal.capture(gameDir, target); await fs.promises.unlink(target); }
+    } else {
+      if (!observed.has(pathKey(target))) throw changedRestoreTarget(relFromGame);
+      await ensureUnchanged(relFromGame);
+      await journal.capture(gameDir, target);
+      await ensureUnchanged(relFromGame);
+      await fs.promises.unlink(target);
+      removed.push(relFromGame);
+    }
     log('deleted', { rel: name });
   }
+
+  // Final integrity verification while the transaction can still roll back:
+  // every direct-copy original must exist on disk with its exact expected
+  // digest, and every removed plugin/leftover must remain absent.
+  const sharedKeys = new Set(sharedRestores.map(rel => pathKey(journal.safePath(gameDir, rel))));
+  const verifiedTargetKeys = new Set();
+  for (const item of directRestores) {
+    const target = journal.safePath(gameDir, item.rel);
+    if (!fs.existsSync(target) || !fs.lstatSync(target).isFile() ||
+        await require('./component-deploy').digest(target) !== item.sha256) {
+      throw Object.assign(fail('errBackendRecovery'), { message: '还原提交前目标文件缺失或内容已变化：' + item.rel });
+    }
+    verifiedTargetKeys.add(pathKey(target));
+  }
+  for (const entry of expectedOriginals || []) {
+    const target = journal.safePath(gameDir, entry.rel);
+    const key = pathKey(target);
+    if (sharedKeys.has(key) || verifiedTargetKeys.has(key)) continue;
+    if (!fs.existsSync(target) || !fs.lstatSync(target).isFile() ||
+        await require('./component-deploy').digest(target) !== entry.sha256) {
+      throw Object.assign(fail('errBackendRecovery'), { message: '还原提交前检查点目标文件未达到预期原件状态：' + entry.rel });
+    }
+  }
+  for (const rel of removed) {
+    const target = journal.safePath(gameDir, rel);
+    if (fs.existsSync(target)) {
+      throw Object.assign(fail('errBackendRecovery'), { message: '还原提交前应移除的文件仍然存在：' + rel });
+    }
+  }
+  return { directRestores, sharedRestores, removed };
 }
 
 // #325: a finished restore renames the manifest aside, and everything that
@@ -1438,32 +1699,127 @@ function archivedFiles(gameDir, manifest, onReadError) {
   if (!added.length && !replaced.length) return null;
   return { ...manifest, replaced, added, addedDirs: [], reshade: { ...manifest.reshade, filesAdded: [] } };
 }
+function reconcileArchivedCheckpoint(gameDir, fullManifest, residual, expectedOriginals) {
+  if (!expectedOriginals?.length) return residual;
+  const fullReplacedByKey = new Map(
+    fullManifest.replaced.map(item => [pathKey(journal.safePath(gameDir, item.rel)), item])
+  );
+  const replaced = residual ? [...residual.replaced] : [];
+  const added = residual ? [...residual.added] : [];
+  const includedKeys = new Set(replaced.map(item => pathKey(journal.safePath(gameDir, item.rel))));
+  const { digest } = require('./runtime-components');
+  for (const entry of expectedOriginals) {
+    const target = journal.safePath(gameDir, entry.rel);
+    const key = pathKey(target);
+    const row = fullReplacedByKey.get(key);
+    if (!row) {
+      throw Object.assign(fail('errBackendRecovery'), { message: '归档备份清单缺少检查点记录的原件项：' + entry.rel });
+    }
+    if (includedKeys.has(key)) continue;
+    if (!fs.existsSync(target)) {
+      // Missing direct-copy target under an active checkpoint: restore it from
+      // the verified original backup instead of silently skipping it.
+      replaced.push(row);
+      includedKeys.add(key);
+      continue;
+    }
+    if (fs.lstatSync(target).isFile() && digest(target) === entry.sha256) continue;
+    // Target exists with neither deployed nor original bytes (external edit):
+    // never overwrite an external edit to force a digest match; fail closed.
+    throw Object.assign(fail('errBackendRecovery'), { message: '目标文件在恢复期间已被外部修改，已保留当前文件：' + entry.rel });
+  }
+  return { ...fullManifest, replaced, added, addedDirs: [], reshade: { ...fullManifest.reshade, filesAdded: [] } };
+}
+function inspectArchivedManifestEntry(gameDir, entry, onReadError, expectedOriginals = null) {
+  let rawManifest = null;
+  try { rawManifest = JSON.parse(fs.readFileSync(entry.path, 'utf8')); } catch (error) { onReadError?.(error); return null; }
+  if (!rawManifest || rawManifest.version !== 1 || !Array.isArray(rawManifest.added) || !Array.isArray(rawManifest.replaced)) return null;
+  try { journal.safePath(gameDir, rawManifest.game?.exe); } catch { return null; }
+  let manifest = require('./wuthering-waves').restoreManifest(gameDir, rawManifest, true);
+  manifest = require('./neural-file-ownership').migrateOff(manifest);
+  const evidence = require('./optiscaler').preserveTunedConfig(gameDir, manifest, {checkingArchive:true});
+  let residual = archivedFiles(gameDir, evidence, onReadError);
+  if (expectedOriginals?.length) {
+    residual = reconcileArchivedCheckpoint(gameDir, evidence, residual, expectedOriginals);
+  }
+  return residual ? { ...entry, manifest: residual, rawManifest } : null;
+}
 function recoverableManifest(gameDir, onReadError) {
   for (const entry of retiredManifests(gameDir, onReadError)) {
-    let manifest = null;
-    try { manifest = JSON.parse(fs.readFileSync(entry.path, 'utf8')); } catch (error) { onReadError?.(error); continue; }
-    if (!manifest || manifest.version !== 1 || !Array.isArray(manifest.added) || !Array.isArray(manifest.replaced)) continue;
-    try { journal.safePath(gameDir, manifest.game?.exe); } catch { continue; }
-    manifest = require('./wuthering-waves').restoreManifest(gameDir, manifest, true);
-    manifest = require('./neural-file-ownership').migrateOff(manifest);
-    const evidence = require('./optiscaler').preserveTunedConfig(gameDir, manifest, {checkingArchive:true});
-    const residual = archivedFiles(gameDir, evidence, onReadError);
-    if (residual) return { ...entry, manifest: residual };
+    const found = inspectArchivedManifestEntry(gameDir, entry, onReadError);
+    if (found) return found;
   }
   return null;
 }
+async function verifiedArchivedManifest(gameDir, expectedArchive, expectedOriginals = null) {
+  if (!expectedArchive || typeof expectedArchive.name !== 'string' ||
+      !/^manifest\.json\.done(?:-\d+)?$/.test(expectedArchive.name) ||
+      typeof expectedArchive.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(expectedArchive.sha256)) {
+    throw Object.assign(new Error('归档恢复记录无效。'), { code: 'errBackendRecovery' });
+  }
+  const archivePath = journal.safePath(gameDir, path.join(BACKUP_DIR, expectedArchive.name));
+  const stat = fs.existsSync(archivePath) ? fs.lstatSync(archivePath) : null;
+  if (!stat?.isFile() || await require('./component-deploy').digest(archivePath) !== expectedArchive.sha256) {
+    throw Object.assign(new Error('归档备份清单缺失或与中断记录不一致。'), { code: 'errBackendRecovery' });
+  }
+  const recovered = inspectArchivedManifestEntry(gameDir, { name: expectedArchive.name, path: archivePath, at: stat.mtimeMs }, undefined, expectedOriginals);
+  if (!recovered) throw Object.assign(new Error('归档备份清单与当前游戏文件不匹配，请重新检查。'), { code: 'errBackendRecovery' });
+  return recovered;
+}
 
-async function restore(gameDir, onLog, onRestored, { beforeFiles, finishRestore, vulkanLayerTarget, registryRunner, milesDriver, userDataDir } = {}) {
+async function restore(gameDir, onLog, onRestored, { beforeFiles, finishRestore, vulkanLayerTarget, registryRunner, milesDriver, userDataDir, expectedArchive, expectedOriginals, restoreCheckpoint = null } = {}) {
   const log = (code, params) => onLog && onLog({ code, params: params || {} });
+  const journalRecovery = require('./journal-recovery');
+  if (!restoreCheckpoint && journalRecovery.hasRestoreCheckpoint(gameDir)) {
+    restoreCheckpoint = await journalRecovery.verifyRestoreCheckpoint(gameDir);
+    if (!expectedArchive && restoreCheckpoint?.archiveRestore) expectedArchive = restoreCheckpoint.archiveRestore;
+    if (!expectedOriginals && restoreCheckpoint?.originals) expectedOriginals = restoreCheckpoint.originals;
+  }
+  if (restoreCheckpoint?.phase === 'committed' && !restoreCheckpoint.detachPending) {
+    require('./preview-fs').active()?.notices.add('上次还原已完成，本次仅清理剩余的还原检查点与安全副本，不会改写游戏文件。');
+    await journalRecovery.clearRestoreCheckpoint(gameDir, restoreCheckpoint);
+    return true;
+  }
+  if (expectedOriginals?.length && restoreCheckpoint?.phase !== 'committed') {
+    for (const entry of expectedOriginals) {
+      const saved = journal.safePath(gameDir, entry.backup);
+      if (!fs.existsSync(saved) || !fs.lstatSync(saved).isFile() ||
+          await require('./component-deploy').digest(saved) !== entry.sha256) {
+        throw Object.assign(fail('errBackendRecovery'), { message: '原始文件备份与中断记录不一致：' + entry.rel });
+      }
+    }
+  }
   const manifestPath = journal.safePath(gameDir, path.join(BACKUP_DIR, MANIFEST));
   let manifest = null;
-  const archived = !fs.existsSync(manifestPath);
+  let restoreSourceManifest = null;
+  let archiveRestore = null;
+  const liveManifestExists = fs.existsSync(manifestPath);
+  if ((expectedArchive || restoreCheckpoint?.kind === 'archive') && liveManifestExists) {
+    throw Object.assign(fail('errBackendRecovery'), { message: '检测到与归档还原检查点冲突的活动部署清单，已保留两边现场。' });
+  }
+  if (restoreCheckpoint?.kind === 'live') {
+    const expectedManifestSha = restoreCheckpoint.phase === 'committed' && restoreCheckpoint.detachPending
+      ? restoreCheckpoint.detachManifestSha256
+      : restoreCheckpoint.manifestSha256;
+    if (!liveManifestExists || !fs.lstatSync(manifestPath).isFile() ||
+        await require('./component-deploy').digest(manifestPath) !== expectedManifestSha) {
+      throw Object.assign(fail('errBackendRecovery'), { message: '部署清单缺失或与还原检查点不一致。' });
+    }
+  }
+  const archived = !liveManifestExists;
   if (!archived) {
     manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   } else {
-    const recovered = recoverableManifest(gameDir);
+    const recovered = expectedArchive
+      ? await verifiedArchivedManifest(gameDir, expectedArchive, expectedOriginals)
+      : recoverableManifest(gameDir);
     if (!recovered) throw fail('errNoBackup');
     manifest = recovered.manifest;
+    restoreSourceManifest = recovered.rawManifest || recovered.manifest;
+    archiveRestore = {
+      name: recovered.name,
+      sha256: expectedArchive ? expectedArchive.sha256 : await require('./component-deploy').digest(recovered.path),
+    };
     log('restoreRecovered', { date: manifest.date, route: manifest.route || null });
   }
   const detachOwnedLayer = !archived && vulkanLayer.checkOwnedTarget(manifest.vulkanLayer, vulkanLayerTarget);
@@ -1472,7 +1828,11 @@ async function restore(gameDir, onLog, onRestored, { beforeFiles, finishRestore,
   const detachMiles = !archived && (manifest.graphicsRoute?.milesProfile || require('./miles-profile').owns(gameDir,milesDriver?.base));
   const needsDetach = detachOwnedLayer || detachOwnedRegistry || detachDelta || detachMiles;
   const awaitingDetach = !archived && needsDetach && ['detach-vulkan', 'detach-external'].includes(manifest.restorePhase);
+  if (restoreCheckpoint?.phase === 'committed' && restoreCheckpoint.detachPending && !awaitingDetach) {
+    throw Object.assign(fail('errBackendRecovery'), { message: '活动清单未处于预期的外部清理阶段。' });
+  }
   delete manifest.restorePhase;
+  delete manifest.restoreTargetHashes;
   async function retireManifest() {
     const retired = require('./optiscaler').preserveTunedConfig(gameDir, manifest);
     if (retired !== manifest) await saveActiveManifest(gameDir, retired);
@@ -1481,20 +1841,47 @@ async function restore(gameDir, onLog, onRestored, { beforeFiles, finishRestore,
     do { archive = path.join(backupRoot(gameDir), `${MANIFEST}.done-${serial++}`); } while (fs.existsSync(archive));
     await journal.capture(gameDir, archive);
     await fs.promises.rename(manifestPath, archive);
+    return { name: path.basename(archive), sha256: await require('./component-deploy').digest(archive) };
   }
+  let beforeDetach = new Map();
   if (!awaitingDetach) {
     await journal.transaction(gameDir, async () => {
       if (beforeFiles) await beforeFiles();
-      await restoreFiles(gameDir, manifest, onLog, { archived, skipLegacyRegistry: true, userDataDir });
+      const summary = await restoreFiles(gameDir, archived ? restoreSourceManifest : manifest, onLog, {
+        archived, skipLegacyRegistry: true, userDataDir, bindRestoreOriginals: true, expectedOriginals,
+        expectedAdded: restoreCheckpoint?.restoreAdded
+      });
+      let retiredArchive = null;
+      let detachManifestSha256 = null;
       if (needsDetach) {
         // The registry and shared layer are outside the game transaction. Keep
         // a live, retryable record after committing the local restore.
-        await saveActiveManifest(gameDir, { ...manifest, restorePhase: detachOwnedRegistry || detachDelta || detachMiles ? 'detach-external' : 'detach-vulkan' });
-      } else {
-        if (!archived) await retireManifest();
-        await finishRestore?.();
+        // Pin the bytes just verified even for legacy originals without a first-backup digest.
+        const restoreTargetHashes = Object.fromEntries(summary.directRestores.map(({rel, sha256}) => [receiptKey(rel), sha256]));
+        await saveActiveManifest(gameDir, { ...manifest, restoreTargetHashes,
+          restorePhase: detachOwnedRegistry || detachDelta || detachMiles ? 'detach-external' : 'detach-vulkan' });
+        detachManifestSha256 = await require('./component-deploy').digest(manifestPath);
+      } else if (!archived) {
+        retiredArchive = await retireManifest();
       }
-    });
+      if (restoreCheckpoint) {
+        await journal.capture(gameDir, journalRecovery.checkpointPath(gameDir));
+        restoreCheckpoint = await journalRecovery.markRestoreCheckpointCommitted(gameDir, restoreCheckpoint, {
+          retiredArchive,
+          detachPending: needsDetach,
+          detachManifestSha256,
+          removed: summary?.removed || [],
+          shared: summary?.sharedRestores || [],
+        });
+      }
+      if (!needsDetach) await finishRestore?.();
+    }, { ...(archiveRestore && { archiveRestore }), allowRestoreCheckpoint: true });
+    if (restoreCheckpoint && !needsDetach) {
+      await journalRecovery.clearRestoreCheckpoint(gameDir, restoreCheckpoint);
+      restoreCheckpoint = null;
+    }
+  } else {
+    beforeDetach = await verifyAwaitingDetachState(gameDir, restoreCheckpoint);
   }
   if (detachOwnedLayer) {
     const removed = await vulkanLayer.detach(detachOwnedLayer, gameDir, registryRunner);
@@ -1505,10 +1892,24 @@ async function restore(gameDir, onLog, onRestored, { beforeFiles, finishRestore,
   if (detachOwnedRegistry) await legacyRegistry.detach(detachOwnedRegistry, gameDir, registryRunner, userDataDir, manifest);
   if (needsDetach) {
     await journal.transaction(gameDir, async () => {
+      await verifyAwaitingDetachState(gameDir, restoreCheckpoint, beforeDetach);
       await saveActiveManifest(gameDir, manifest);
-      await retireManifest();
+      const retiredArchive = await retireManifest();
+      if (restoreCheckpoint) {
+        await journal.capture(gameDir, journalRecovery.checkpointPath(gameDir));
+        restoreCheckpoint = await journalRecovery.markRestoreCheckpointCommitted(gameDir, restoreCheckpoint, {
+          retiredArchive,
+          detachPending: false,
+          removed: restoreCheckpoint.removed,
+          shared: restoreCheckpoint.shared,
+        });
+      }
       await finishRestore?.();
-    });
+    }, { allowRestoreCheckpoint: true });
+    if (restoreCheckpoint) {
+      await journalRecovery.clearRestoreCheckpoint(gameDir, restoreCheckpoint);
+      restoreCheckpoint = null;
+    }
   }
   log('restoreDone', { date: manifest.date, route: manifest.route, game: manifest.game,
     replaced: manifest.replaced.length, added: manifest.added.length });
@@ -1536,4 +1937,4 @@ async function makeReShadeConfigWritable(exeDir) {
   return cleared;
 }
 
-module.exports = { hookForApi, selectSafeReShadeHook, makeReShadeConfigWritable, applySwap, restore, restoreFiles, recoverableManifest, retireVulkanDxgi, retireOldShaderCompiler, setAsideRivalConsumers, installMultipassStreamline, releaseMultipassStreamline, checkNeuralConsumer, canWrite, backupRoot, compareVersions, beginManifest, originalPath, copyTracked, writeTracked, saveActiveManifest, enableAddonInIni, trackBeforeWrite };
+module.exports = { hookForApi, selectSafeReShadeHook, makeReShadeConfigWritable, applySwap, restore, restoreFiles, checkedOriginalHash, recoverableManifest, retireVulkanDxgi, retireOldShaderCompiler, setAsideRivalConsumers, installMultipassStreamline, releaseMultipassStreamline, checkNeuralConsumer, canWrite, backupRoot, compareVersions, beginManifest, originalPath, copyTracked, writeTracked, saveActiveManifest, enableAddonInIni, trackBeforeWrite, setInstalledHash };

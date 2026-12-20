@@ -115,8 +115,8 @@ test('saving an initial Off preference preserves an independently installed SR c
   assert.equal(lib.profile(game).selected['dlss-sr'],pkg.id);
 });
 
-test('NR only releases SR bytes it installed and keeps independent component rollback usable', async t => {
-  for (const stackVersion of ['3.0.0.0','5.0.0.0']) {
+test('NR only releases SR bytes it installed and keeps component rollback and full restore usable', async t => {
+  for (const [stackVersion, fullRestore] of [['3.0.0.0',false],['5.0.0.0',false],['5.0.0.0',true]]) {
     const root=scratch(t), game=path.join(root,'game'), userDataDir=path.join(root,'profile');
     const exePath=writePe(path.join(game,'game.exe'),{text:'D3D12CreateDevice'});
     const makeSr=(dir,version)=>writePe(path.join(dir,'nvngx_dlss.dll'),{version,text:'nvngx_dlss.pdb'});
@@ -133,7 +133,8 @@ test('NR only releases SR bytes it installed and keeps independent component rol
     assert.equal(require('../src/core/pe').getFileVersion(target),stackVersion==='3.0.0.0'?'4.0.0.0':stackVersion);
     await select('off');
     assert.deepEqual(fs.readFileSync(target),fs.readFileSync(component));
-    await lib.rollback(game,require('../src/core/backend-manager').readManifest(game).componentHistory.at(-1).id);
+    if (fullRestore) await require('../src/core/apply').restore(game);
+    else await lib.rollback(game,require('../src/core/backend-manager').readManifest(game).componentHistory.at(-1).id);
     assert.deepEqual(fs.readFileSync(target),original);
   }
 });
@@ -217,7 +218,7 @@ test('a previously replaced legacy model takes its new game original through re-
   assert.deepEqual(fs.readFileSync(target),original);
 });
 
-test('RenoDX fills baseline Streamline independently of the DLSS stack and retains the model after Off', async t => {
+test('payload: RenoDX fills baseline Streamline independently of the DLSS stack and retains the model after Off', async t => {
   const root = scratch(t), game = path.join(root,'Game'), userDataDir = path.join(root,'profile');
   const exePath = writePe(path.join(game,'Game.exe'),{text:'D3D12CreateDevice'});
   const model = models.importNeuralModel(writeNr(path.join(root,'import/nvngx_dlssnr.dll')),userDataDir);
@@ -265,7 +266,7 @@ test('NR Off preserves external consumers, restores replacements and rechecks ma
   assert.equal(fs.readFileSync(added,'utf8'),'new owner after Off');
 });
 
-test('NR Off rechecks legacy consumers against the released plugin before deleting them', async t => {
+test('payload: NR Off rechecks legacy consumers against the released plugin before deleting them', async t => {
   const root = scratch(t), game = path.join(root,'game');
   const exePath = writePe(path.join(game,'Game.exe'),{text:'D3D12CreateDevice'});
   const apply = require('../src/core/apply');
@@ -280,6 +281,54 @@ test('NR Off rechecks legacy consumers against the released plugin before deleti
   fs.copyFileSync(path.join(payloadDir,name),target);
   await off();
   assert.equal(fs.existsSync(target),false);
+});
+
+test('model index read failures allow browsing but stop imports before copying', t => {
+  const root = scratch(t), dir = path.join(root,'neural-models'), index = path.join(dir,'index.json');
+  const file = writeNr(path.join(root,'source.dll'));
+  fs.mkdirSync(dir);
+  const read = fs.readFileSync;
+  let failure;
+  t.mock.method(fs,'readFileSync',(name,...args) => {
+    if (name === index && failure) throw Object.assign(Error(failure), {code:failure});
+    return read(name,...args);
+  });
+  for (const [code,data] of [['EIO','[{"notes":"keep"}]'],['EACCES','[]'],[null,'['],[null,'{}'],[null,'null']]) {
+    fs.writeFileSync(index,data);
+    failure = code;
+    assert.equal(models.listNeuralModels({userDataDir:root,payloadDir:root}).some(m => m.availableOnDisk),false);
+    assert.throws(() => models.importNeuralModel(file,root), {code:code || 'errProfileCorrupt'});
+    assert.equal(read(index,'utf8'),data);
+    assert.deepEqual(fs.readdirSync(dir),['index.json']);
+  }
+});
+
+test('model index with BOM retains offline history and notes across imports and atomic write failure', async t => {
+  const root = scratch(t), dir = path.join(root,'neural-models'), index = path.join(dir,'index.json');
+  const file = writeNr(path.join(root,'source.dll'));
+  const model = models.importNeuralModel(file,root,{name:'test',notes:'备注'});
+  const offline = {filePath:path.join(root,'offline.dll'),notes:'offline',extra:42};
+  fs.writeFileSync(index,'\uFEFF'+JSON.stringify([offline,model]));
+  const list = models.listNeuralModels({userDataDir:root,payloadDir:root}).filter(m => m.availableOnDisk);
+  assert.deepEqual(list.map(m => m.description),['备注']);
+  const {RuntimePayload} = require('../src/core/runtime-payload');
+  assert.ok((await new RuntimePayload(root).localCandidates()).get(model.sha256).has(model.filePath));
+  const lib = new (require('../src/core/component-library').ComponentLibrary)(root);
+  await lib.init();
+  assert.equal(lib.catalog().packages[0].files[0].sha256,model.sha256);
+  const again = models.importNeuralModel(file,root);
+  assert.equal(again.notes,'备注');
+  assert.equal(again.name,'test');
+  const before = fs.readFileSync(index,'utf8');
+  assert.deepEqual(JSON.parse(before),[offline,again]);
+  const rename = fs.renameSync;
+  t.mock.method(fs,'renameSync',(from,to) => {
+    if (to === index) throw Object.assign(Error('EIO'),{code:'EIO'});
+    return rename(from,to);
+  });
+  assert.throws(() => models.importNeuralModel(file,root,{notes:'changed'}),{code:'EIO'});
+  assert.equal(fs.readFileSync(index,'utf8'),before);
+  assert.ok(!fs.readdirSync(dir).some(name => name.endsWith('.tmp')));
 });
 
 test('a version-specific import rejects a different NR fingerprint before publishing any files', t => {
@@ -330,7 +379,7 @@ test('an explicit game-only model can be reapplied offline and its original copy
   assert.deepEqual(fs.readFileSync(source),Buffer.concat([bytes,Buffer.from('game updated the model during this copy')]));
 });
 
-test('the component selection resolves catalog aliases by identity and leaves other components in the plan', () => {
+test('payload: the component selection resolves catalog aliases by identity and leaves other components in the plan', () => {
   const deploy = require('../src/core/component-deploy');
   const file = {rel:'nvngx_dlssnr.dll',sha256:models.MODEL_DATABASE[0].sha256};
   const library = {package:()=>({component:'dlss-nr',files:[file]}),directory:()=>path.join(payloadDir,'streamline')};
@@ -378,7 +427,7 @@ test('a mode-only legacy request accepts the pinned Blackwell legacy model', t =
   assert.equal(result.clearComponentModel,undefined);
 });
 
-test('graphics preview resolves one model for the executable, nested plugins and manifest', async t => {
+test('payload: graphics preview resolves one model for the executable, nested plugins and manifest', async t => {
   const {ComponentLibrary} = require('../src/core/component-library');
   const {createRequire} = require('node:module');
   const vm = require('node:vm'), backends = require('../src/core/backend-manager');
@@ -582,7 +631,7 @@ test('actual 310.9.16 NR files have a distinct hash identity and no invented per
     .find(m => m.id === info.modelId).compatStatus, 'experimental');
 });
 
-test('loose portable DLLs and spoofed bundled cache files require an explicit model import', t => {
+test('payload: loose portable DLLs and spoofed bundled cache files require an explicit model import', t => {
   const dir = scratch(t), portable = path.join(dir,'portable'), user = path.join(dir,'user');
   const file = path.join(portable, 'nvngx_dlssnr.dll'), missing = path.join(dir, 'missing');
   writeNr(file);
@@ -607,7 +656,7 @@ test('loose portable DLLs and spoofed bundled cache files require an explicit mo
   assert.equal(fs.existsSync(freshProfile),false,'reading status must not copy the bundled model to the profile');
 });
 
-test('import index cannot override actual version/hash, duplicate files are merged and missing entries are not ready', t => {
+test('payload: import index cannot override actual version/hash, duplicate files are merged and missing entries are not ready', t => {
   const dir = scratch(t), file = path.join(dir, 'external.dll'), indexDir = path.join(dir, 'neural-models');
   writeNr(file);
   fs.mkdirSync(indexDir);
@@ -658,7 +707,7 @@ test('an unrelated native SR version does not select the baseline runtime stack'
   }
 });
 
-test('32-bit NR diagnostics require both sides of the Feeder bridge and respect each ReShade disable list', async t => {
+test('payload: 32-bit NR diagnostics require both sides of the Feeder bridge and respect each ReShade disable list', async t => {
   const game = scratch(t), host = path.join(game,'host64'), name = 'renodx-dlss5.addon64';
   const feeder = 'dlss5-feed.addon32', bridge = 'dlss5-feed-host64.exe';
   writePe(path.join(game,'Game.exe'),{bitness:32,text:'Direct3DCreate9'});

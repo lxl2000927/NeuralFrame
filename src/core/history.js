@@ -85,7 +85,7 @@ function fromManifests(folders, onWarning = () => {}) {
   for (const { dir, name } of folders) {
     const root = path.join(dir, '_DLSS5_Backup');
     // Never import an in-flight/rolled-back switch as an installation.
-    if (fs.existsSync(path.join(root, 'pending-switch.json'))) continue;
+    if (fs.existsSync(path.join(root, 'pending-switch.json')) || fs.existsSync(path.join(root, 'restore-checkpoint.json'))) continue;
     let files;
     try { files = fs.readdirSync(root, { withFileTypes: true }); } catch { continue; }
     for (const file of files) {

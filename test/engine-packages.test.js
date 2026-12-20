@@ -55,7 +55,7 @@ test('missing recommended files request preparation without accepting a differen
   await assert.rejects(engines.resolve({component:'encore',payloadDir:f.root}),{code:'errRuntimeComponents'});
 });
 
-test('new recommended payloads and explicit library versions resolve only verified bytes and notices',async t=>{
+test('payload: new recommended payloads and explicit library versions resolve only verified bytes and notices',async t=>{
   const f=fixture(t);
   for(const component of ['mfg-universal','encore']){
     const pack=catalog.packs.find(p=>p.id===component),name=component==='encore'?'rtx-encore.dll':'MFGUnlocker.dll';
@@ -85,7 +85,7 @@ test('an engine notice is preserved without changing existing DLL package identi
   const mapped=await mapFiles(f.root,'encore');assert.equal(fs.readFileSync(mapped['THIRD-PARTY-NOTICES.md'],'utf8'),'test notice');
 });
 
-test('a mismatched notice cannot corrupt a verified Encore package or invalidate a saved selection',async t=>{
+test('payload: a mismatched notice cannot corrupt a verified Encore package or invalidate a saved selection',async t=>{
   const f=fixture(t),original=await engines.resolve({component:'encore',payloadDir:payload.root});
   const files={'rtx-encore.dll':original.filePath,'THIRD-PARTY-NOTICES.md':original.noticePath};
   const selected=await f.library.importPackage({component:'encore',files});
@@ -103,9 +103,15 @@ test('a mismatched notice cannot corrupt a verified Encore package or invalidate
   assert.equal(f.library.catalog().packages.length,1);
 });
 
-test('OptiScaler retains its original 1.7.0 engine while the independent route recommends 1.7.2',async t=>{
-  const f=fixture(t),pack=catalog.packs.find(p=>p.id==='mfg-optiscaler-170');
+test('OptiScaler retains its original 1.7.0 engine while the independent route recommends 1.7.2',()=>{
+  const pack=catalog.packs.find(p=>p.id==='mfg-optiscaler-170');
   assert.equal(pack.version,'1.7.0');assert.notEqual(pack.files[0].path,catalog.packs.find(p=>p.id==='mfg-universal').files[0].path);
+  assert.equal(engines.identify('mfg-universal',pack.files[0].sha256).version,'1.7.0');
+  assert.equal(engines.recommended('mfg-universal').version,'1.7.2');
+});
+
+test('payload: importing the OptiScaler companion selects the original compatible engine',async t=>{
+  const f=fixture(t),pack=catalog.packs.find(p=>p.id==='mfg-optiscaler-170');
   const pkg=await f.library.importPackage({component:'mfg-universal',files:{'MFGUnlocker.dll':path.join(payload.root,pack.files[0].path)}});
   const selected=await engines.resolve({component:'mfg-universal',packageId:pkg.id,userDataDir:f.library.userData,payloadDir:payload.root});
   assert.equal(selected.version,'1.7.0');assert.equal(selected.recommended,false);assert.equal(selected.compatible,true);

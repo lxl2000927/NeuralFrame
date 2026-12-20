@@ -487,7 +487,11 @@ class ComponentReview {
       checks = deploymentDetails({checks}).checks || [];
     }
     const impact = impactFor(request.kind, rows, vulkanDirectory(path.dirname(this.root)));
-    const signature = hash(JSON.stringify({ request, rows: rows.map(r => [r.rel, r.action, r.before?.sha256, r.after?.sha256, r.source,r.purpose]), optionalDependencies, ownershipConflicts, notices, externalSteps: state.externalSteps, antiCheat, backupBytes,
+    // 清单、事务日志和检查点不展示为游戏文件，但确认时必须仍对应同一次还原。
+    const restoreRecords = request.kind === 'restore' ? await Promise.all([
+      'manifest.json', 'pending-switch.json', 'restore-checkpoint.json'
+    ].map(async name => (await inspectFile(journal.safePath(dir, path.join('_DLSS5_Backup', name))))?.sha256)) : undefined;
+    const signature = hash(JSON.stringify({ request, restoreRecords, rows: rows.map(r => [r.rel, r.action, r.before?.sha256, r.after?.sha256, r.source,r.purpose]), optionalDependencies, ownershipConflicts, notices, externalSteps: state.externalSteps, antiCheat, backupBytes,
       installRisk,
       restoreLock:request.kind === 'restore' ? lock : undefined, impact }));
     return { rows, conflicts, optionalDependencies, ...(checks.length && {checks}), ...(notices.length && {notices}), ...(result?.clearedSelections && {clearedSelections:result.clearedSelections}),

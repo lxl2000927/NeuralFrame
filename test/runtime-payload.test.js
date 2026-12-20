@@ -5,6 +5,22 @@ const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
 // The staging container may itself be gone: an empty one is removed as well.
 const stagingLeftovers=r=>{const dir=path.join(r.root,'staging');return fs.existsSync(dir)?fs.readdirSync(dir):[];};
 function fixture(t){const root=fs.mkdtempSync(path.join(os.tmpdir(),'runtime-packs-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));const src=path.join(root,'bootstrap');fs.mkdirSync(src);const bytes=Buffer.from('verified runtime bytes'),file={path:'runtime/plugin.dll',size:bytes.length,sha256:sha(bytes)},p={id:'test',name:'Test',component:'test',version:'1',bundled:true,files:[file],contentId:sha('test')};fs.mkdirSync(path.join(src,'runtime'));fs.writeFileSync(path.join(src,file.path),bytes);return{root,src,bytes,p,manifest:{schema:1,repository:'owner/repo',packs:[p]}};}
+test('packaged notices retain the complete Lucide and Feather license and catalog notice paths', () => {
+  const read = file => fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8').replace(/\r\n/g, '\n');
+  const notices = read('THIRD_PARTY_NOTICES.md');
+  assert.ok(require('../package.json').build.files.includes('THIRD_PARTY_NOTICES.md'));
+  assert.ok(notices.includes(read('node_modules/lucide-react/LICENSE').trim()));
+  const {packs} = require('../src/core/runtime-catalog.json');
+  for (const id of ['feeder', 'renodx-nr', 'renodx-multipass', 'mfg-renodx', 'mfg-license']) {
+    const pack = packs.find(p => p.id === id);
+    assert.equal(pack.bundled, id === 'mfg-license');
+    const paths = pack.files.filter(f => id.startsWith('renodx-')
+      ? f.path.endsWith('/THIRD_PARTY_NOTICES.md') : f.path.includes('/licenses/'));
+    assert.ok(paths.length, id);
+    for (const file of paths) assert.ok(notices.includes('`' + file.path + '`'), file.path);
+  }
+});
+
 test('runtime status rechecks missing files and redirected parents on the next listing', async t => {
   const f = fixture(t);
   const pack = {...f.p, bundled:false, size:4, sha256:sha('good'), url:'https://github.com/owner/repo/releases/download/1/a.zip'};

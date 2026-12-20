@@ -227,3 +227,246 @@ test('details binds read-only draft preflight to the scanned executable, indepen
   assert.equal(info.calls,0);
   assert.deepEqual(info.opened,[]);
 });
+
+test('install IPC preserves structured rollback diagnostics across Feeder+F8 config writes, base/F8 controls, preflight and rollback failure', async t => {
+  const previewFs = require('../src/core/preview-fs');
+  const replaceFile = require('../src/core/replace-file');
+  const apply = require('../src/core/apply');
+  const realOverlays = require('../src/overlays');
+  const realScan = require('../src/core/scan.js');
+  const realBackends = require('../src/core/backend-manager');
+
+  async function runInstallScenario({ route, withSelection = false, inject }) {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'nf-install-diag-'));
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    const game = path.join(base, 'Game');
+    const user = path.join(base, 'profile');
+    fs.mkdirSync(game, { recursive: true });
+    fs.mkdirSync(user, { recursive: true });
+    const exe = writePe(path.join(game, 'Game.exe'), { text: 'D3D12CreateDevice' });
+    const dlss = writePe(path.join(game, 'nvngx_dlss.dll'), { version: '2.0.0.0', text: 'nvngx_dlss.pdb' });
+    const origDlss = fs.readFileSync(dlss);
+    const srcDlss = writePe(path.join(base, 'src', 'nvngx_dlss.dll'), { version: '3.0.0.0', text: 'nvngx_dlss.pdb' });
+    const srcNr = writePe(path.join(base, 'src', 'nvngx_dlssnr.dll'), { version: '310.8.0.0', text: 'nvngx_dlssnr.pdb' });
+    const builtinAddon = writePe(path.join(base, 'overlay', 'dlss5-lab-overlay.addon64'), { dll: true, text: 'overlay' });
+
+    const library = new ComponentLibrary(user);
+    if (withSelection) {
+      const pkg = await library.importPackage({
+        component: 'dlss-sr',
+        files: { 'nvngx_dlss.dll': writePe(path.join(base, 'pkg', 'nvngx_dlss.dll'), { version: '3.1.0.0', text: 'nvngx_dlss.pdb' }) },
+      });
+      await library.select(game, { 'dlss-sr': pkg.id });
+    }
+    const review = new ComponentReview(user, undefined, undefined, { waitForFiles: async () => {} });
+    const handlers = new Map();
+    const main = path.resolve(__dirname, '../main.js');
+    const realRequire = createRequire(main);
+    const electron = {
+      app: { setAppUserModelId() {}, whenReady: () => ({ then() {} }), on() {}, getPath: () => user },
+      ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
+    };
+    const stubs = {
+      electron,
+      './src/core/payload-root': { resolvePayloadDir: () => path.join(base, 'src') },
+      './src/core/install-guards': { assertGameClosed: async () => {} },
+      './src/overlays': {
+        ...realOverlays,
+        createOverlayLibrary: (root, _builtin, forbidden) => realOverlays.createOverlayLibrary(root, builtinAddon, forbidden),
+      },
+      './src/core/scan.js': {
+        ...realScan,
+        scanSource: () => ({
+          ok: true,
+          hasNeuralRendering: true,
+          payload: [
+            { name: 'nvngx_dlss.dll', path: srcDlss, version: '3.0.0.0' },
+            { name: 'nvngx_dlssnr.dll', path: srcNr, version: '310.8.0.0' },
+          ],
+          addon: null,
+          feeder: { ok64: true },
+        }),
+      },
+      './src/core/runtime-components.js': {
+        ...require('../src/core/runtime-components.js'),
+        ensureLumenite: async () => null,
+        ensureDgVoodoo: async () => null,
+      },
+      './src/core/backend-manager': {
+        ...realBackends,
+        install: async config => journal.transaction(config.gameDir, async () => {
+          const m = apply.beginManifest(config.gameDir, config.exePath, config.api);
+          m.route = config.route;
+          await apply.copyTracked(m, config.gameDir, srcDlss, path.join(config.gameDir, 'nvngx_dlss.dll'), { kind: 'dlss' });
+          await apply.copyTracked(m, config.gameDir, srcNr, path.join(config.gameDir, 'nvngx_dlssnr.dll'), { kind: 'dlss-nr' });
+          if (config.route === 'feeder') {
+            await apply.writeTracked(m, config.gameDir, path.join(config.gameDir, 'dlss5-feed.cfg'), 'enabled=1\n', { kind: 'config' });
+          }
+          await apply.saveActiveManifest(config.gameDir, m);
+          return m;
+        }),
+      },
+    };
+    const vmProcess = Object.assign(require('./fixtures/offline-process')(), { on() {}, once() {} });
+    const loadMain = vm.compileFunction(
+      fs.readFileSync(main, 'utf8') + '\nunifiedComponents=library; componentReview=review;',
+      ['library', 'review', 'process', '__dirname', 'require'],
+      { filename: main }
+    );
+    loadMain(library, review, vmProcess, path.dirname(main), name => stubs[name] || realRequire(name));
+    const sender = { send() {} };
+    const install = token => handlers.get('install')({ sender }, game, exe, route, 'dxgi', token);
+
+    const preview = await install();
+    assert.equal(preview.ok, true, JSON.stringify(preview));
+    assert.ok(preview.preview?.token);
+
+    const restoreMocks = inject({ game, dlss, replaceFile });
+    let result;
+    try {
+      result = await install(preview.preview.token);
+    } finally {
+      restoreMocks();
+    }
+    return {
+      game,
+      dlss,
+      origDlss,
+      result,
+      failure: review.lastFailure(game) || null,
+      pending: fs.existsSync(journal.pendingPath(game)),
+      restored: Buffer.compare(fs.readFileSync(dlss), origDlss) === 0,
+      nrPresent: fs.existsSync(path.join(game, 'nvngx_dlssnr.dll')),
+      cfgPresent: fs.existsSync(path.join(game, 'dlss5-feed.cfg')),
+    };
+  }
+
+  // 1) Feeder + F8: 1st and 2nd dlss5-feed.cfg write EACCES must both roll back and keep structured diagnostics without leaking absolute paths
+  for (const targetWrite of [1, 2]) {
+    let writes = 0;
+    const run = await runInstallScenario({
+      route: 'feeder',
+      inject({ replaceFile: rf }) {
+        const orig = rf.writeText;
+        const mock = t.mock.method(rf, 'writeText', async (file, text) => {
+          if (!previewFs.active() && path.basename(file).toLowerCase() === 'dlss5-feed.cfg' && ++writes === targetWrite) {
+            throw Object.assign(new Error(`EACCES: simulated write failure ${file}`), {
+              code: 'EACCES', syscall: 'open', path: file,
+            });
+          }
+          return orig(file, text);
+        });
+        return () => mock.mock.restore();
+      },
+    });
+    assert.equal(writes, targetWrite);
+    assert.equal(run.result.ok, false);
+    assert.equal(run.result.outcome, 'rolledBack', `Feeder write #${targetWrite} must report outcome rolledBack`);
+    assert.deepEqual(run.result.issues, [{ rel: 'dlss5-feed.cfg', phase: 'beforeCommit', kind: 'notWritable' }]);
+    assert.equal(run.result.message.includes(run.game), false, 'absolute game path must never leak to UI');
+    assert.deepEqual(run.failure?.issues, [{ rel: 'dlss5-feed.cfg', phase: 'beforeCommit', kind: 'notWritable' }]);
+    assert.equal(run.failure?.outcome, 'rolledBack');
+    assert.equal(run.restored, true);
+    assert.equal(run.nrPresent, false);
+    assert.equal(run.cfgPresent, false);
+    assert.equal(run.pending, false);
+  }
+
+  // 2) Normal native install + F8 controls (base write vs F8 overlay write x selection off/on)
+  for (const stage of ['base', 'overlay']) {
+    for (const withSelection of [false, true]) {
+      const run = await runInstallScenario({
+        route: 'native',
+        withSelection,
+        inject({ replaceFile: rf }) {
+          if (stage === 'base') {
+            const orig = rf.copyFile;
+            const mock = t.mock.method(rf, 'copyFile', async (src, dst, opts) => {
+              if (!previewFs.active() && path.basename(dst).toLowerCase() === 'nvngx_dlssnr.dll') {
+                throw Object.assign(new Error(`EACCES: copy failed ${dst}`), {
+                  code: 'EACCES', syscall: 'copyfile', dest: dst,
+                });
+              }
+              return orig(src, dst, opts);
+            });
+            return () => mock.mock.restore();
+          }
+          const orig = fs.writeFileSync;
+          const mock = t.mock.method(fs, 'writeFileSync', (file, data, opts) => {
+            if (!previewFs.active() && /dlss5-lab-overlay-.*\.addon64$/i.test(String(file))) {
+              throw Object.assign(new Error(`EACCES: overlay write failed ${file}`), {
+                code: 'EACCES', syscall: 'open', path: String(file),
+              });
+            }
+            return orig.call(fs, file, data, opts);
+          });
+          return () => mock.mock.restore();
+        },
+      });
+      assert.equal(run.result.ok, false);
+      assert.equal(run.result.outcome, 'rolledBack', `${stage} (selection=${withSelection}) must report rolledBack`);
+      assert.equal(run.result.issues?.length, 1);
+      assert.equal(run.result.issues[0].kind, 'notWritable');
+      assert.equal(run.result.issues[0].phase, 'beforeCommit');
+      assert.equal(run.result.message.includes(run.game), false);
+      assert.equal(run.failure?.outcome, 'rolledBack');
+      assert.equal(run.restored, true);
+      assert.equal(run.nrPresent, false);
+      assert.equal(run.pending, false);
+    }
+  }
+
+  // 3) Preflight write failure must report notStarted (never rolledBack)
+  const preflightRun = await runInstallScenario({
+    route: 'native',
+    inject() {
+      const origOpenSync = fs.openSync;
+      const mock = t.mock.method(fs, 'openSync', (file, flags, ...rest) => {
+        if (!previewFs.active() && path.basename(String(file)).startsWith('.dlss5_write_test_')) {
+          throw Object.assign(new Error(`EACCES: probe denied ${file}`), {
+            code: 'EACCES', syscall: 'open', path: String(file),
+          });
+        }
+        return origOpenSync.call(fs, file, flags, ...rest);
+      });
+      return () => mock.mock.restore();
+    },
+  });
+  assert.equal(preflightRun.result.ok, false);
+  assert.equal(preflightRun.result.outcome, 'notStarted');
+  assert.notEqual(preflightRun.result.outcome, 'rolledBack');
+  assert.equal(preflightRun.restored, true);
+  assert.equal(preflightRun.pending, false);
+
+  // 4) Rollback failure after Feeder 2nd write failure must report recoveryPending (never rolledBack)
+  let cfgWrites = 0;
+  const rollbackFailRun = await runInstallScenario({
+    route: 'feeder',
+    inject({ replaceFile: rf }) {
+      const origWrite = rf.writeText;
+      const origCopy = rf.copyFile;
+      const m1 = t.mock.method(rf, 'writeText', async (file, text) => {
+        if (!previewFs.active() && path.basename(file).toLowerCase() === 'dlss5-feed.cfg' && ++cfgWrites === 2) {
+          throw Object.assign(new Error(`EACCES: simulated write failure ${file}`), {
+            code: 'EACCES', syscall: 'open', path: file,
+          });
+        }
+        return origWrite(file, text);
+      });
+      const m2 = t.mock.method(rf, 'copyFile', async (src, dst, opts) => {
+        if (!previewFs.active() && opts?.clearReadOnly && path.basename(dst).toLowerCase() === 'nvngx_dlss.dll') {
+          throw Object.assign(new Error(`EBUSY: rollback locked ${dst}`), {
+            code: 'EBUSY', syscall: 'copyfile', dest: dst,
+          });
+        }
+        return origCopy(src, dst, opts);
+      });
+      return () => { m1.mock.restore(); m2.mock.restore(); };
+    },
+  });
+  assert.equal(rollbackFailRun.result.ok, false);
+  assert.equal(rollbackFailRun.result.code, 'errBackendRecovery');
+  assert.equal(rollbackFailRun.result.outcome, 'recoveryPending');
+  assert.notEqual(rollbackFailRun.result.outcome, 'rolledBack');
+  assert.equal(rollbackFailRun.pending, true, 'failed rollback must preserve pending journal');
+});

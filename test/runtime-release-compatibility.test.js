@@ -63,7 +63,7 @@ test('new official runtime releases require matching family, tag, asset, checksu
     assert.equal(componentCompatibility(release(id,'FG-V.B21',name.replace('B20','B21'),pack.sha256,pack.size)).assessment,'unsupported');
   }
 });
-test('verified RR download is reusable after restart and updates only matching native files on confirmation',async t=>{
+test('payload: verified RR download is reusable after restart and updates only matching native files on confirmation',async t=>{
   const f=fixture(t),name='nvngx_dlssd.dll', source=path.join(payloadDir,'enhanced/rr-310.9.16',name);
   const target=path.join(f.gameDir,name),oldSource=path.join(payloadDir,'streamline',name);
   fs.copyFileSync(oldSource,target);
@@ -97,7 +97,7 @@ test('verified RR download is reusable after restart and updates only matching n
   assert.ok(!restarted.compatibility(bad.package).ready);
   await assert.rejects(restarted.validateSelection({'dlss-rr':bad.package.id}),/适配/);
 });
-test('an FG patch with changed bytes must pass publisher and PE version checks and cannot feed classic MFG',async t=>{
+test('payload: an FG patch with changed bytes must pass publisher and PE version checks and cannot feed classic MFG',async t=>{
   const f=fixture(t),name='nvngx_dlssg.dll';
   const bytes=fs.readFileSync(path.join(payloadDir,'enhanced/streamline-2.14.16',name));
   const fixed=Buffer.from([0xbd,4,0xef,0xfe]);let at=-1;
@@ -119,7 +119,7 @@ test('an FG patch with changed bytes must pass publisher and PE version checks a
   bytes.writeUInt16LE(18,at+14);fs.writeFileSync(path.join(root,name),bytes);
   assert.equal((await policy.assess(plan,root,undefined,async()=>true)).issue,'binary');
 });
-test('a published archive under a different NGX version must pass its own check and cannot invalidate the original',async t=>{
+test('payload: a published archive under a different NGX version must pass its own check and cannot invalidate the original',async t=>{
   const f=fixture(t),name='nvngx_dlssd.dll';
   const archive=zip([[name,fs.readFileSync(path.join(payloadDir,'enhanced/rr-310.9.16',name))]]);
   const add=version=>f.add('rhi-rr','dlssd-'+version,'nvngx_dlssd_'+version+'.zip',archive);
@@ -156,7 +156,7 @@ test('older model caches recover architectures from matching local bytes',async 
 for (const [provider,component,folder,pin,tagPrefix,filePrefix,nextVersion] of [
   ['renodx','renodx-nr','',require('../src/core/renodx-release').CONSUMER,'renodx-dlss5-','renodx-dlss5_','8.5.1'],
   ['multipass','renodx-multipass','feeder/host64',require('../src/core/renodx-release').MULTIPASS,'renodx-dlss-SF-','renodx-dlss_SF_','26.1004.2350']
-]) test(component+' accepts a reviewed add-on repack but retains changed add-ons and new companion files for review',async t=>{
+]) test('payload: '+component+' accepts a reviewed add-on repack but retains changed add-ons and new companion files for review',async t=>{
   const f=fixture(t), file=path.join(payloadDir,folder,pin.file), bytes=fs.readFileSync(file);
   const bundled=await f.library.importPackage({component,version:pin.version,files:{[pin.file]:file}});
   const name=filePrefix+nextVersion+'.zip', tag=tagPrefix+nextVersion;
@@ -185,7 +185,7 @@ for (const [provider,component,folder,pin,tagPrefix,filePrefix,nextVersion] of [
   assert.deepEqual(f.updates.status().candidates.map(c=>c.compatibility.assessment),['supported','supported','unsupported','unsupported']);
   assert.deepEqual(fs.readdirSync(f.gameDir),['game.exe']);
 });
-test('Feeder repacks inherit an exact stack only when the full functional bundle matches',async t=>{
+test('payload: Feeder repacks inherit an exact stack only when the full functional bundle matches',async t=>{
   const f=fixture(t), base=path.join(payloadDir,'enhanced/feeder-1.19.0');
   const members=['dlss5-feed.addon32','dlss5-feed.addon64','host64/dlss5-feed-host64.exe','reshade-shaders/Shaders/DLSS5_Feed.fx',
     'dlss5-feed-helper.addon64','Verify-DLSS5Feeder.ps1',...Object.keys(require('../src/core/feeder-release').hashes).filter(rel=>rel.startsWith('layer-'))];
@@ -244,7 +244,7 @@ test('the real Intel SDK and an equivalent follow-up pass; changed headers, extr
   assert.equal((await policy.assess(plan,root)).issue,'files');fs.writeFileSync(header,original);
   fs.appendFileSync(path.join(root,'LICENSE.txt'),'change');assert.equal((await policy.assess(plan,root)).issue,'files');
 });
-test('standalone XeMFG retains a checked Intel pair, preserves external files and rejects partial packages',async t=>{
+test('payload: standalone XeMFG retains a checked Intel pair, preserves external files and rejects partial packages',async t=>{
   const f=fixture(t),files=Object.fromEntries(sdk.files.map(x=>[path.basename(x.path),path.join(payloadDir,x.path)]));
   const pkg=await f.library.importPackage({component:sdk.component,version:sdk.version,files});
   assert.equal(f.library.compatibility(pkg).gameSelectable,true);assert.equal(f.library.compatibility(pkg).ready,false);

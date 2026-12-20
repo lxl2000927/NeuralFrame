@@ -7,7 +7,7 @@ import { SlidingPill } from "../SlidingPill";
 import { locale, t } from "../i18n";
 import type { Game, GameExecutable } from "../types";
 import type { Run } from "./Games";
-import { useGameDetails } from "./useGameInspection";
+import { useGameDetails, useInspectionRevision } from "./useGameInspection";
 import { effective } from "../../../src/shared/rendering-api.js";
 import { platformAllowsRoute, supportsPerformanceMonitor } from "../../../src/shared/install-routes.js";
 import "./PerformanceMonitor.css";
@@ -44,7 +44,8 @@ export function PerformanceMonitor({games,dir,onGame,target,onTarget,active,refr
   const [exportBits,setExportBits] = useState("");
   const [saving,setSaving] = useState(false);
   const [fileMessage,setFileMessage] = useState<{text:string;tone:"ok"|"error"} | null>(null);
-  const read = useGameDetails(dir,active,retry,refreshToken);
+  const revision = useInspectionRevision(dir);
+  const read = useGameDetails(dir,active,retry + revision,refreshToken);
   const details = read?.value;
   const exes = details?.exes || [];
   const explicit = target?.dir === dir ? target.path : undefined;

@@ -129,14 +129,20 @@ async function configureAsi(gameDir, manifest, file, multiplier) {
   if (next !== text) await apply.writeTracked(manifest, gameDir, file, encode(next), { kind });
 }
 
-async function restoreExternal(gameDir, manifest, item) {
+function isExternalConfig(gameDir, manifest, item) {
   if (path.basename(item.rel).toLowerCase() !== 'optiscaler.ini') return false;
-  const shared = manifest.performanceMonitor?.shared?.[item.rel] || manifest.graphicsRoute?.shared?.[item.rel];
   // OptiScaler/ANR deployments also own host settings beyond these add-ons.
   if (manifest.optiscaler || manifest.route === 'anr') return false;
   const asi = manifest.mfgOptiConfigs?.[item.rel] ?? legacyReceipt(gameDir, manifest, item.rel);
   const neural = manifest.neuralOptiConfigs?.[item.rel] ?? legacyNeural(gameDir, manifest, item.rel);
-  if (!asi && !neural && item.kind !== kind) return false;
+  return !!(asi || neural || item.kind === kind);
+}
+
+async function restoreExternal(gameDir, manifest, item) {
+  if (!isExternalConfig(gameDir, manifest, item)) return false;
+  const shared = manifest.performanceMonitor?.shared?.[item.rel] || manifest.graphicsRoute?.shared?.[item.rel];
+  const asi = manifest.mfgOptiConfigs?.[item.rel] ?? legacyReceipt(gameDir, manifest, item.rel);
+  const neural = manifest.neuralOptiConfigs?.[item.rel] ?? legacyNeural(gameDir, manifest, item.rel);
   const records = [asi, neural, shared].filter(Boolean);
   const file = journal.safePath(gameDir, item.rel);
   if (records.length && fs.existsSync(file)) {
@@ -148,4 +154,4 @@ async function restoreExternal(gameDir, manifest, item) {
   return true;
 }
 
-module.exports = { configureAsi, configureNeural, restoreExternal, recoverLegacyConfig };
+module.exports = { configureAsi, configureNeural, isExternalConfig, restoreExternal, recoverLegacyConfig };

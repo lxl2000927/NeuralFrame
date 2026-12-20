@@ -116,7 +116,7 @@ test('unsafe paths cannot escape the selected game during backup or recovery', a
   await assert.rejects(core.writeTracked(manifest, root, path.join(root, '_DLSS5_Backup', 'owned.json'), 'bad'), { code: 'errUnsafeTarget' });
 });
 
-test('switching native MFG to ANR releases the managed MFG add-on and preserves the original settings', async t => {
+test('payload: switching native MFG to ANR releases the managed MFG add-on and preserves the original settings', async t => {
   const {writePe} = require('./fixtures/pe');
   const backends = require('../src/core/backend-manager');
   const root = temp(t), gameDir = path.join(root,'game');
@@ -141,4 +141,66 @@ test('switching native MFG to ANR releases the managed MFG add-on and preserves 
   assert.equal(fs.existsSync(mfg),false);
   assert.ok(await backends.restore(gameDir));
   assert.equal(fs.readFileSync(ini,'utf8'),original);
+});
+
+for (const drift of ['damaged backup', 'same-version replacement']) {
+  test('disabling legacy SR rejects a ' + drift + ' and allows retry after repair', async t => {
+    const dir = temp(t);
+    const exe = path.join(dir, 'Game.exe');
+    fs.writeFileSync(exe, 'test');
+    const rel = 'nvngx_dlss.dll';
+    const target = path.join(dir, rel);
+    fs.writeFileSync(target, 'original');
+    const manifest = core.beginManifest(dir, exe, 'dxgi');
+    const {writePe} = require('./fixtures/pe');
+    const src = writePe(path.join(dir, 'source', rel), {bitness:64, version:[3,0,0,0],text:'nvngx_dlss.pdb'});
+    await core.copyTracked(manifest, dir, src, target, {kind:'runtime', newVersion:'3.0.0.0'});
+    manifest.neuralRendering = {mode:'latest_compatible'};
+    const saved = core.originalPath(dir, manifest, rel);
+    const installed = fs.readFileSync(target);
+    const before = JSON.stringify(manifest);
+    const replacement = Buffer.from(installed);
+    replacement[replacement.length - 1] ^= 1;
+    if (drift === 'damaged backup') fs.writeFileSync(saved, 'damaged!');
+    else fs.writeFileSync(target, replacement);
+    const ownership = require('../src/core/neural-file-ownership');
+    const files = ownership.srFiles(dir, manifest);
+    assert.ok(files[rel]);
+    await assert.rejects(ownership.sr.release(dir, manifest, files, rel), /备份|更改/);
+    assert.deepEqual(fs.readFileSync(target), drift === 'damaged backup' ? installed : replacement);
+    assert.equal(fs.readFileSync(saved,'utf8'), drift === 'damaged backup' ? 'damaged!' : 'original');
+    assert.equal(manifest.replaced.length, 1);
+    fs.writeFileSync(saved, 'original');
+    fs.writeFileSync(target, installed);
+    const retry = JSON.parse(before);
+    await ownership.sr.release(dir, retry, ownership.srFiles(dir, retry), rel);
+    assert.equal(fs.readFileSync(target, 'utf8'), 'original');
+    assert.equal(retry.replaced.length, 0);
+    assert.equal(retry.installedFileHashes[rel], undefined);
+  });
+}
+
+for (const previous of ['added','replaced']) test('disabling a component returns the installed hash to the previous layer / '+previous, async t=>{
+  const dir = temp(t);
+  const exe = path.join(dir,'Game.exe');
+  fs.writeFileSync(exe,'synthetic');
+  const rel = 'layer.asi', target = path.join(dir,rel);
+  if (previous === 'replaced') fs.writeFileSync(target,'first original');
+  const manifest = core.beginManifest(dir,exe,'dxgi');
+  await core.writeTracked(manifest,dir,target,'lower layer');
+  const digest = require('../src/core/runtime-components').digest;
+  const lower = digest(target);
+  const src = path.join(dir,'source.asi');
+  fs.writeFileSync(src,'upper layer');
+  const layer = require('../src/core/runtime-file-layer').fileLayer('component','.prior');
+  const files = {};
+  await layer.install(dir,manifest,files,src,target,{kind:'addon'});
+  assert.equal(manifest.installedFileHashes[rel],digest(src));
+  await layer.release(dir,manifest,files,rel);
+  assert.equal(digest(target),lower);
+  assert.equal(manifest.installedFileHashes[rel],lower);
+  await core.saveActiveManifest(dir,manifest);
+  await core.restore(dir);
+  if(previous==='added') assert.ok(!fs.existsSync(target));
+  else assert.equal(fs.readFileSync(target,'utf8'),'first original');
 });

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { getBridge } from "./bridge";
-import { gamePathKey } from "./domain";
-import { locale, t } from "./i18n";
+import { getBridge } from "./bridge.ts";
+import { gamePathKey } from "./domain.ts";
+import { locale, t } from "./i18n.ts";
 
 const labels: Record<string, string> = {
   wuwaProxyConfigured: "已配置鸣潮独立加载器",
@@ -51,13 +51,73 @@ const labels: Record<string, string> = {
   optiDownloading: "正在下载并校验 OptiScaler",
   optiVerified: "OptiScaler 已通过校验",
   restoreRecovered: "正在使用保留的备份记录恢复文件",
+  neuralModelInstalled: "已部署神经渲染模型",
+  neuralModelDisabled: "已停用神经渲染模型",
+  neuralModelRestoredOriginal: "已还原原始神经渲染模型",
+  mfgDlssgPrepared: "已准备补帧运行库",
+  mfgConfigured: "已配置多帧生成",
 };
 
 export const JOB_LOG_LIMIT = 200;
-type JobEntry = { id: number; time: number; code: string; value: unknown };
+export type JobEntry = { id: number; time: number; code: string; value: unknown };
 export type JobRow = JobEntry & { clock: string; title: string };
+export type JobEventInput = { dir?: string; code: string; params?: unknown; data?: unknown };
 
 const emptyLog: JobEntry[] = [];
+const clockFormats = new Map<string, Intl.DateTimeFormat>();
+
+function clockFormat(language: string) {
+  let formatter = clockFormats.get(language);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(language, {
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+    });
+    clockFormats.set(language, formatter);
+  }
+  return formatter;
+}
+
+export function appendJobEvent(
+  byGame: Map<string, JobEntry[]>,
+  event: JobEventInput,
+  id: number,
+  time = Date.now(),
+) {
+  if (!event.dir) return byGame;
+  const key = gamePathKey(event.dir);
+  const value = event.params ?? event.data;
+  const entry: JobEntry = { id, time, code: event.code, value };
+  return new Map(byGame).set(key, [...(byGame.get(key) ?? emptyLog).slice(1 - JOB_LOG_LIMIT), entry]);
+}
+
+export function presentJobLog(entries: JobEntry[], language: string) {
+  const clock = clockFormat(language);
+  const rows: JobRow[] = entries.map(entry => ({
+    ...entry,
+    clock: clock.format(entry.time),
+    title: Object.hasOwn(labels, entry.code) ? t(labels[entry.code]) : entry.code,
+  }));
+  // Keep the technical payload available to the home activity feed and diagnostic export.
+  const lines = rows.map(({ clock: stamp, title, value }) => {
+    const detail = typeof value === "string" ? value : value == null ? "" : JSON.stringify(value);
+    return `[${stamp}] ${title} ${detail}`.trimEnd();
+  });
+  return { rows, lines };
+}
+
+export function createJobEventHandler(
+  setByGame: (updater: (previous: Map<string, JobEntry[]>) => Map<string, JobEntry[]>) => void,
+  nextId: () => number,
+  now: () => number = () => Date.now(),
+) {
+  return (event: JobEventInput) => {
+    if (!event.dir) return;
+    const id = nextId();
+    const time = now();
+    setByGame(previous => appendJobEvent(previous, event, id, time));
+  };
+}
+
 export function useJobLog(gameDir: string) {
   const [byGame, setByGame] = useState(() => new Map<string, JobEntry[]>());
   const sequence = useRef(0);
@@ -66,26 +126,12 @@ export function useJobLog(gameDir: string) {
   const entries = byGame.get(target) ?? emptyLog;
   useEffect(
     () =>
-      getBridge().onJob((event) => {
-        if (!event.dir) return;
-        const key = gamePathKey(event.dir);
-        const value = event.params ?? event.data;
-        const entry = { id: ++sequence.current, time: Date.now(), code: event.code, value };
-        setByGame(previous => new Map(previous).set(key, [...(previous.get(key) ?? emptyLog).slice(1 - JOB_LOG_LIMIT), entry]));
-      }),
+      getBridge().onJob(
+        createJobEventHandler(setByGame, () => ++sequence.current, () => Date.now()),
+      ),
     [],
   );
-  const clock = useMemo(() => new Intl.DateTimeFormat(language, {
-    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
-  }), [language]);
-  const rows: JobRow[] = useMemo(() => entries.map(entry => ({
-    ...entry, clock: clock.format(entry.time), title: Object.hasOwn(labels, entry.code) ? t(labels[entry.code]) : entry.code,
-  })), [entries, clock]);
-  // Keep the technical payload available to the home activity feed and diagnostic export.
-  const lines = useMemo(() => rows.map(({ clock, title, value }) => {
-    const detail = typeof value === "string" ? value : value == null ? "" : JSON.stringify(value);
-    return `[${clock}] ${title} ${detail}`.trimEnd();
-  }), [rows]);
+  const { rows, lines } = useMemo(() => presentJobLog(entries, language), [entries, language]);
   return { rows, lines, clear: () => setByGame(previous => {
     const next = new Map(previous);
     next.delete(target);

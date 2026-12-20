@@ -1,7 +1,7 @@
 <p align="center"><img src="assets/neuralframe/mark-ui.png" width="68" height="68" alt=""></p>
 <h1 align="center">NeuralFrame</h1>
 <p align="center"><strong>Windows 游戏的超分辨率、神经渲染与帧生成管理器</strong></p>
-<p align="center"><a href="https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.8/NeuralFrame-0.1.8-Setup-x64.exe"><strong>下载安装版</strong></a> · <a href="https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.8/NeuralFrame-0.1.8-Portable-x64.exe">下载便携版</a> · <a href="https://github.com/lxl2000927/NeuralFrame/releases/tag/v0.1.8">0.1.8 发行页</a></p>
+<p align="center"><a href="https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.9/NeuralFrame-0.1.9-Setup-x64.exe"><strong>下载安装版</strong></a> · <a href="https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.9/NeuralFrame-0.1.9-Portable-x64.exe">下载便携版</a> · <a href="https://github.com/lxl2000927/NeuralFrame/releases/tag/v0.1.9">0.1.9 发行页</a></p>
 
 NeuralFrame 根据每款游戏的可执行文件、图形 API 和显卡列出可用组件。你可以比较模型和补帧引擎，先预览将要改动的文件，再按游戏应用配置。当前发行包适用于 **Windows x64**，附带简体中文与英文界面。
 
@@ -17,12 +17,12 @@ NeuralFrame 根据每款游戏的可执行文件、图形 API 和显卡列出可
 
 | 组件库 · 核对作者与适配版本 | 叠加层 · 为目标程序配置监控 |
 | --- | --- |
-| [![NeuralFrame 0.1.3 组件库，右侧列出 MFG 插件的来源和测试环境](docs/screenshots/neuralframe-013-components.png)](docs/README.md#组件来源与用途) | [![NeuralFrame 0.1.3 叠加层，可为所选游戏设置 F7 显示模式和浮窗位置](docs/screenshots/neuralframe-013-overlay.png)](docs/README.md#游戏内面板) |
+| [![NeuralFrame 0.1.8 组件库，右侧列出 MFG 插件的来源、依赖与支持状态](docs/screenshots/neuralframe-018-components.png)](docs/README.md#组件来源与用途) | [![NeuralFrame 0.1.8 叠加层，以《赛博朋克 2077》示例数据展示 F7 性能监控与 F8 内置控制面板](docs/screenshots/neuralframe-018-overlay.png)](docs/README.md#游戏内面板) |
 
 ## 源码与项目来源
 
-想运行或重新打包桌面应用，可下载含原生启动组件和 F8 桥接的源码包。安装版、便携版和源码包共用一份 SHA-256 清单。[源码包](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.8/NeuralFrame-0.1.8-Source.zip) · [校验清单](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.8/SHA256SUMS.txt) · [开发与构建](docs/README.md#开发与构建)
+想运行或重新打包桌面应用，可下载含原生启动组件和 F8 桥接的源码包。安装版、便携版和源码包共用一份 SHA-256 清单。[源码包](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.9/NeuralFrame-0.1.9-Source.zip) · [校验清单](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.9/SHA256SUMS.txt) · [开发与构建](docs/development.md)
 
 NeuralFrame 基于 skyi7943-cmd 的 DLSS5-Swapper-Enhanced 2.3.0，继承 Rakan Alkhaldi 的 DLSS 5 Swapper（截至 v2.2.9）的 MIT 代码。桌面布局参考 NVIDIA App。管理器使用 MIT 许可，模型、运行库与插件遵循各自许可。[Enhanced 上游](https://github.com/skyi7943-cmd/DLSS5-Swapper-Enhanced) · [MIT 许可](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md)
 
-[使用与开发手册](docs/README.md) · [版本记录](docs/README.md#版本记录) · [待实机验证](docs/README.md#待实机验证) · [社区行为准则](.github/CODE_OF_CONDUCT.md)
+[使用手册](docs/README.md) · [开发与构建](docs/development.md) · [版本记录](docs/README.md#版本记录) · [待实机验证](docs/README.md#待实机验证) · [社区行为准则](.github/CODE_OF_CONDUCT.md)

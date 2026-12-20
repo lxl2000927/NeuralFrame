@@ -101,3 +101,39 @@ test('a second install preserves the originals for restore', async (t) => {
   assert.equal(fs.existsSync(fgPath), false);
   assert.equal(fs.existsSync(addonDest), false);
 });
+
+for (const kind of ['proxy','asi']) test(`ReShade ${kind} upgrade refreshes ownership and preserves the first original`, async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'reshade-upgrade-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const gameDir = path.join(root,'game');
+  const exePath = writePe(path.join(gameDir,'game.exe'), {text:'D3D12CreateDevice'});
+  const name = kind === 'proxy' ? 'dxgi.dll' : 'ReShade.asi';
+  const target = path.join(gameDir,name);
+  const setup = path.join(root,'ReShade_Setup_6.8.0_Addon.exe');
+  fs.writeFileSync(setup,'fixture');
+  fs.writeFileSync(target,'original');
+  const scan = require('../src/core/scan');
+  t.mock.method(scan, 'inspectReShade', () => ({installed:true,file:name,kind,version:'6.7.0',addonSupport:true}));
+  const applyPath = require.resolve('../src/core/apply');
+  delete require.cache[applyPath];
+  const apply = require(applyPath);
+  t.after(() => { delete require.cache[applyPath]; });
+  const manifest = apply.beginManifest(gameDir,exePath,'dxgi');
+  await apply.writeTracked(manifest,gameDir,target,'previous build');
+  const config = {gameDir,exePath,api:'dxgi',bitness:64,source:{hasNeuralRendering:true,payload:[]},
+    upgradeReShade:true,reshadeSetup:setup,setupRunner:async () => {
+      fs.writeFileSync(path.join(gameDir,'dxgi.dll'),'new build');
+      return {code:0};
+    }};
+  if (kind === 'asi') {
+    const other = path.join(gameDir,'dxgi.dll');
+    fs.writeFileSync(other,'other tool');
+    await assert.rejects(apply.applySwap(config), {code:'errLoaderConflict'});
+    assert.equal(fs.readFileSync(other,'utf8'),'other tool');
+    fs.unlinkSync(other);
+  }
+  await apply.applySwap(config);
+  assert.equal(fs.readFileSync(target,'utf8'),'new build');
+  await apply.restore(gameDir);
+  assert.equal(fs.readFileSync(target,'utf8'),'original');
+});

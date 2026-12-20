@@ -263,31 +263,32 @@ test('applying MFG alone preserves tuning and restores the chosen stack on the n
 });
 
 test('Phase 5 UI：前端包含三大功能区域与明确区分的四级状态徽章', () => {
-  const html = fs.readFileSync(path.join(ROOT, 'src', 'renderer', 'index.html'), 'utf8');
-  const uiJs = fs.readFileSync(path.join(ROOT, 'src', 'renderer', 'enhanced-ui.js'), 'utf8');
-  const uiCss = fs.readFileSync(path.join(ROOT, 'src', 'renderer', 'enhanced-ui.css'), 'utf8');
-
-  assert.match(html, /href="enhanced-ui\.css"/);
-  assert.match(html, /src="enhanced-ui\.js"/);
-  assert.match(html, /data-view="enhanced"/);
-  assert.match(html, /id="view-enhanced"/);
+  const panels = fs.readFileSync(path.join(ROOT, 'ui', 'src', 'features', 'GraphicsPanels.tsx'), 'utf8');
+  const helpers = fs.readFileSync(path.join(ROOT, 'ui', 'src', 'features', 'graphicsPanelHelpers.ts'), 'utf8');
+  const reports = fs.readFileSync(path.join(ROOT, 'ui', 'src', 'features', 'GameReports.tsx'), 'utf8');
+  const domain = fs.readFileSync(path.join(ROOT, 'ui', 'src', 'domain.ts'), 'utf8');
+  const enLocale = JSON.parse(fs.readFileSync(path.join(ROOT, 'ui', 'src', 'locales', 'en.json'), 'utf8'));
 
   // 三大核心功能区域标题与无障碍标签
-  assert.match(uiJs, /神经渲染管理/);
-  assert.match(uiJs, /多帧生成管理/);
-  assert.match(uiJs, /兼容性与诊断/);
+  assert.match(panels, /神经渲染配置/);
+  assert.match(panels, /多帧生成配置/);
+  assert.match(reports, /兼容性与诊断/);
 
-  // 四级状态徽章样式与文案
-  for (const cls of ['enh-badge-verified', 'enh-badge-experimental', 'enh-badge-incompatible', 'enh-badge-untested']) {
-    assert.ok(uiCss.includes(cls), `CSS 包含 ${cls}`);
-    assert.ok(uiJs.includes(cls), `JS 包含 ${cls}`);
+  // 四级状态文案、判断分支与英文映射
+  for (const status of ['verified', 'experimental', 'incompatible']) {
+    assert.ok(reports.includes(`"${status}"`), `GameReports 区分状态：${status}`);
   }
   for (const label of ['已验证可用', '实验性支持', '不兼容', '尚未测试']) {
-    assert.ok(uiJs.includes(label), `UI 明确区分状态：${label}`);
+    assert.ok(helpers.includes(label), `UI 辅助逻辑明确区分状态：${label}`);
+    assert.equal(typeof enLocale[label], 'string', `en.json 包含状态译文：${label}`);
   }
-  // 中文三档硬件选择菜单
-  for (const profileLabel of ['笔记本 40 系列', '40 系桌面卡', '50 系列桌面卡']) {
-    assert.ok(uiJs.includes(profileLabel), `UI 包含中文硬件档位：${profileLabel}`);
+  // 中文三档硬件定义
+  for (const [id, profileLabel] of [
+    ['rtx40_laptop', 'RTX 40 笔记本'],
+    ['rtx40_desktop', 'RTX 40 桌面显卡'],
+    ['rtx50_desktop', 'RTX 50 系列'],
+  ]) {
+    assert.ok(domain.includes(id) && domain.includes(profileLabel), `UI 包含中文硬件档位：${id} / ${profileLabel}`);
   }
 });
 

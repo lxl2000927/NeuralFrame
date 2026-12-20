@@ -1,4 +1,4 @@
-import { type CSSProperties, useEffect, useId, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Check, ChevronDown, Info } from "lucide-react";
 import { t } from "../i18n";
 import { getBridge } from "../bridge";
@@ -92,6 +92,12 @@ export function GameSetup({ dir, details, status, busy, selection, summaryContex
   const [prefSaved, setPrefSaved] = useState(false);
   const [builds, setBuilds] = useState<{ builds: { version: string; label: string }[]; current: string } | null>(null);
   const lock = useRef(false);
+  // 旧保存仍要使缓存失效，但不能将发起时的选择写回新草稿。
+  const currentSelection = useRef<SetupSelection | null | undefined>(selection);
+  useLayoutEffect(() => {
+    currentSelection.current = selection;
+    return () => { currentSelection.current = undefined; };
+  }, [selection]);
   useEffect(() => { setPrefSaved(false); }, [dir, exe?.path]);
   useEffect(() => {
     if (route !== "optiscaler" || protectedGame) return;
@@ -105,8 +111,10 @@ export function GameSetup({ dir, details, status, busy, selection, summaryContex
     lock.current = true; setSaving(true);
     try {
       await fn();
-      setPrefSaved(true);
-      message(t("偏好已保存，游戏文件将在应用时更新。"), "ok");
+      if (currentSelection.current === selection) {
+        setPrefSaved(true);
+        message(t("偏好已保存，游戏文件将在应用时更新。"), "ok");
+      }
       onUpdated();
     } catch (e) { message(errorText(e), "error"); }
     finally { lock.current = false; setSaving(false); }
@@ -235,7 +243,7 @@ export function GameSetup({ dir, details, status, busy, selection, summaryContex
               if (!exe) return;
               const result = await getBridge().setApiOverride(dir, exe.path, value);
               if (!result.ok) throw Error(result.message || result.code || t("保存失败"));
-              if (installed && details.installedApi && !protectedGame)
+              if (currentSelection.current === selection && installed && details.installedApi && !protectedGame)
                 onChange({...selection,exePath:exe.path,route:selection?.route || "",previousApi:selection?.previousApi || exe.apiOverride || "auto"});
             })} />
         </label>
@@ -329,6 +337,7 @@ export function GameSetup({ dir, details, status, busy, selection, summaryContex
               onChange={value => void save(async () => {
                 const current = await getBridge().setOptiscalerBuild(dir, value);
                 if (!current) throw Error(t("保存失败"));
+                if (currentSelection.current !== selection) return;
                 if (selection?.optiSettings && selection.optiSettings.version!==current)
                   onChange({...selection,optiSettings:undefined});
                 setBuilds(previous => previous ? { ...previous, current } : previous);

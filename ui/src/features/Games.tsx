@@ -1,9 +1,8 @@
-import { t, locale, dateTime } from "../i18n";
+import { t, locale } from "../i18n";
 import sm86Modes from "../../../src/shared/sm86-modes.js";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
-  Camera,
   Play,
   FolderOpen,
   Package,
@@ -11,10 +10,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   ChevronRight,
-  LockKeyhole,
   Copy,
-  Check,
-  RefreshCw,
   Star,
 } from "lucide-react";
 import { getBridge } from "../bridge";
@@ -22,20 +18,17 @@ import { animateMotion } from "../motion";
 import { updateCoverTint } from "../coverTint";
 import { useWindowReturn } from "../useWindowReturn";
 import { windowHidden } from "../windowVisibility";
-import { useRuntimeProbe } from "./useRuntimeProbe";
 import type { useJobLog } from "../useJobLog";
 import { SessionLog } from "./SessionLog";
-import { Artwork, Empty, Loading, Row, Switch } from "../components";
-import { LibrarySearch } from "../GlassControls";
+import { Artwork, Empty } from "../components";
 import { SlidingPill } from "../SlidingPill";
-import { baseName, buildPipelineGroups } from "./pipelineFiles";
-import { fileDrift } from "./fileTargets";
+import { baseName } from "./pipelineFiles";
 import { DeploymentVerification } from "./DeploymentVerification";
-import { GRAPHICS_MODULE_RE, inventoryPath, newestRuntime, runtimeModuleIndex, runtimeProcess, runtimeReadings, runtimeSnapshot, type RuntimeSnapshot } from "./runtimeReadings";
-import { RuntimeComparison, sampleTime } from "./RuntimeComparison";
-import { RuntimeOverlayEvidence, RuntimeTelemetry } from "./RuntimeTelemetry";
-import { Facts, targetArchitecture } from "./TechnicalFacts";
-import { GameComponentVersions, canPreviewComponentSelection, packageVersionLabel } from "./GameComponentVersions";
+import { newestRuntime, runtimeProcess, type RuntimeSnapshot } from "./runtimeReadings";
+import "./RuntimeTelemetry.css";
+import { targetArchitecture } from "./TechnicalFacts";
+import { packageVersionLabel } from "./GameComponentVersions";
+import { GameComponents, GamePanelLoading, type ComponentActionState } from "./GameComponents";
 import { GameBrowser, type GameLibraryActions } from "./GameBrowser";
 import type { GameMenuHandler } from "../GameCard";
 import { GameSetup, resolveSetup, type SetupSelection } from "./GameSetup";
@@ -51,7 +44,6 @@ import { GraphicsPanels } from "./GraphicsPanels";
 import { GameComponentScope } from "./ComponentLink";
 import { EncorePanel, encoreSettingsIssue } from "./EncorePanel";
 import { selected as encoreRuntimeFiles } from "../../../src/shared/encore-runtimes.js";
-import { FrameSettingsReadout } from "./FrameGenerationPanel";
 import { EngineVersion, selectableEngines, selectedEngine, useEngineLibrary } from "./EngineVersion";
 import { FrameRouteSection, UNAVAILABLE_COMPONENT_CHOICE, buildAlternativeRouteView } from "./RouteGraphicsControls";
 import { DiagnosticsExportModal } from "./DiagnosticsExportModal";
@@ -94,8 +86,8 @@ import {
 import { StandaloneTuning } from "./StandaloneTuning";
 import {PresetManager} from "./PresetManager";
 import "./GameGraphics.css";
-import { StandaloneRuntimeFacts } from "./StandaloneStatus";
-import { invalidateGameInspection, useGameDetails, useGameStatus } from "./useGameInspection";
+import { RuntimePanel } from "./RuntimePanel";
+import { invalidateGameInspection, useGameDetails, useGameStatus, useInspectionRevision } from "./useGameInspection";
 import { useRestoreStatus } from "./useRestoreStatus";
 import {
   displayGameName,
@@ -115,7 +107,6 @@ import type {
   Draft,
   Game,
   Inventory,
-  Library,
   MessageFn,
   PreflightCheck,
   Result,
@@ -125,7 +116,7 @@ import type {
 export type Run = (
   operation: (token?: string) => Promise<Result>,
 ) => Promise<boolean>;
-type DeploymentOperation = Parameters<Run>[0];
+export type DeploymentOperation = Parameters<Run>[0];
 type Props = {
   gameLog: ReturnType<typeof useJobLog>;
   browserRevision: number;
@@ -266,16 +257,6 @@ export function Games(props: Props) {
     </div>
   );
 }
-// A quick cache miss should not flash placeholder rows between games. The
-// container exposes busy state immediately and unmount cancels the timer.
-function GamePanelLoading({ text }: { text: string }) {
-  const [visible, setVisible] = useState(false);
-  useEffect(() => {
-    const timer = window.setTimeout(() => setVisible(true), 120);
-    return () => window.clearTimeout(timer);
-  }, []);
-  return visible ? <Loading text={text} skeleton="table" /> : null;
-}
 
 function GameEditor({
   updateTint,
@@ -335,7 +316,7 @@ function GameEditor({
     [presetOpen, setPresetOpen] = useState(false),
     [diagnosticsOpen, setDiagnosticsOpen] = useState(false),
     [undoing, setUndoing] = useState(false),
-    [revision, setRevision] = useState(0),
+    revision = useInspectionRevision(game.dir),
     [runtime, setRuntime] = useState<Runtime | null>(null),
     [savedSelection, setSavedSelection] = useState<Record<string, string> | null>(null);
   useEffect(() => {
@@ -418,7 +399,7 @@ function GameEditor({
     if (failedRead) previous.current = undefined;
     else if (freshDetails && freshStatus) previous.current = {details:freshDetails, status:freshStatus};
   }, [freshDetails, freshStatus, failedRead]);
-  const retained = !failedRead && (!freshDetails || !freshStatus) ? previous.current : undefined;
+  const retained = !failedRead && !cancelledRead && (!freshDetails || !freshStatus) ? previous.current : undefined;
   const details = retained?.details || freshDetails;
   // A status arriving ahead of details can describe a different route than
   // the selected executable. Do not build the editing panels twice.
@@ -766,10 +747,7 @@ function GameEditor({
     }
     onEdit(restored.editorPatch);
   };
-  const refresh = () => {
-    invalidateGameInspection(game.dir);
-    setRevision((v) => v + 1);
-  };
+  const refresh = () => invalidateGameInspection(game.dir);
   const runDeployment = async (operation: DeploymentOperation, exe?: string, appliedRoute?: string) => {
     let changesFiles = false;
     const ok = await run(async token => {
@@ -1095,13 +1073,17 @@ function GameEditor({
     void inspect(true);
     return () => { alive = false; window.clearTimeout(retry); };
   }, [active, appliedAt, game.dir, tab, returnRevision, receiveInventory, receiveRuntime]);
+  // 仅在没有明确选择时允许使用默认程序，不能替用户启动其他目标。
+  const launchTarget = selectedSetup?.exe?.path || (!setupSelection ? details?.exePath : undefined);
+  const launchDisabled = !details?.exePath || !launchTarget || busy || launching;
   async function launchSelectedGame() {
-    if (launching) return false;
+    if (launchDisabled) return false;
     setLaunching(true);
     const bridge = getBridge();
     try {
-      const targetExe = selectedSetup?.exe?.path || details?.exePath;
-      const result = await (bridge.launchGameExe ? bridge.launchGameExe(game.dir, targetExe) : bridge.launchGame(game.dir));
+      const result = await (bridge.launchGameExe ? bridge.launchGameExe(game.dir, launchTarget) : bridge.launchGame(game.dir));
+      // 编辑器随游戏切换卸载，旧启动结果不得切换新游戏的共享页签。
+      if (!panelRef.current) return false;
       if (result.ok) {
         setLaunchRevision(v => v + 1);
         return true;
@@ -1118,7 +1100,7 @@ function GameEditor({
   };
   const launchButton = (verifyAfterLaunch: boolean) => (
     <button className="launch-button" data-secondary={previewIsPrimary || undefined}
-      disabled={!details?.exePath || busy || launching}
+      disabled={launchDisabled}
       onClick={async () => { if (await launchSelectedGame() && verifyAfterLaunch) openVerification("output"); }}>
       <Play size={14} className="launch-play-icon" fill="currentColor" strokeWidth={0} aria-hidden="true" />
       {t("启动游戏")}
@@ -1725,602 +1707,12 @@ function useRuntimeSummary(runtime: Runtime | null, active: boolean, target: str
   return {running, label: t(!runtime ? "运行状态未检测" : !probe.fresh ? "运行记录已过期"
     : running ? "游戏运行中" : probe.running ? "目标进程未匹配" : runtime.nr.label)};
 }
-type ComponentActionState = {
-  canPreview: boolean;
-  blockedReason?: string;
-  hasRollback: boolean;
-  overrides: number;
-  preview: () => void;
-  rollback?: () => void;
-};
-function GameComponents({
-  onInventory,
-  target,
-  deployedRoute,
-  pendingStack,
-  combination, gpuSm, nvidiaPresent, manageNeuralInGraphics = false, focusFixedModel, onOpenGraphics, onBrowse,
-  refreshToken,
-  active,
-  recovery,
-  onRefresh,
-  onRestore,
-  applyReviewed,
-  dir,
-  run,
-  busy,
-  message,
-  pending,
-  presetName,
-  onChange,
-  onActionState,
-}: {
-  active: boolean;
-  combination: string[];
-  target: string;
-  deployedRoute?: string;
-  pendingStack?: string;
-  gpuSm?: string | null;
-  nvidiaPresent?: boolean | null;
-  manageNeuralInGraphics?: boolean;
-  focusFixedModel?: boolean;
-  onOpenGraphics?: () => void;
-  onBrowse: () => void;
-  refreshToken: number;
-  recovery: ReturnType<typeof useRestoreStatus>;
-  onRefresh: () => void;
-  onRestore: () => void;
-  applyReviewed: (operation: DeploymentOperation, exe?: string) => Promise<boolean>;
-  dir: string;
-  run: Run;
-  busy: boolean;
-  message: MessageFn;
-  pending: Record<string, string>;
-  presetName?: string;
-  onChange: (pending: Record<string, string>) => void;
-  onActionState?: (state: ComponentActionState) => void;
-  onInventory: (value: Inventory | null) => void;
-}) {
-  const [rev, setRev] = useState(0);
-  const [locking, setLocking] = useState(false);
-  const request = useMemo(() => ({ dir, rev, active, refreshToken }), [dir, rev, active, refreshToken]);
-  const [read, setRead] = useState<{ request: typeof request; library?: Library; error?: string }>();
-  const library = read?.library;
-  const current = active && read?.request === request;
-  const error = current && read?.error;
-  useEffect(() => {
-    if (!request.active) return;
-    let alive = true;
-    getBridge().libraryComponents(request.dir)
-      .then((l) => {
-        if (alive) {
-          if (!l.ok || !l.inventory?.ok)
-            throw Error(l.message || l.inventory?.message || t("组件读取失败"));
-          setRead({ request, library: l });
-          onInventory(l.inventory);
-        }
-      })
-      .catch((e) => {
-        if (alive) {
-          setRead({ request, error: errorText(e) });
-          onInventory(null);
-        }
-      });
-    return () => {
-      alive = false;
-    };
-  }, [request, onInventory]);
-  const inventory = library?.inventory;
-  const saved = library?.profile?.selected || {};
-  const selection = useMemo(
-    () => Object.fromEntries(Object.entries({ ...saved, ...pending }).filter(([, value]) => value)),
-    [saved, pending],
-  );
-  const refresh = useCallback(() => setRev((v) => v + 1), []);
-  const refreshAll = () => {
-    onRefresh();
-    refresh();
-  };
-  const previewSelection = useMemo(
-    () => (presetName ? Object.fromEntries(Object.entries(pending).filter(([, id]) => id)) : selection),
-    [presetName, pending, selection],
-  );
-  const canPreview = useMemo(
-    () => current && canPreviewComponentSelection(library, inventory?.rows, previewSelection, gpuSm, nvidiaPresent),
-    [current, library, inventory?.rows, previewSelection, gpuSm, nvidiaPresent],
-  );
-  const previewBlockedReason = useMemo(() => {
-    if (!current || canPreview) return undefined;
-    if (!Object.keys(pending).length && !Object.keys(saved).length) return t("当前没有可预览的版本变更");
-    return t("存在不可用的组件版本选择（对应文件未部署或包不在组件库），请先改回「跟随推荐组合」");
-  }, [current, canPreview, pending, saved]);
-  const triggerPreview = useCallback(() => {
-    if (!canPreview) return;
-    void applyReviewed(token => getBridge().libraryApply(dir, token, pending, "patch", presetName), inventory?.exePath).then(ok => {
-      if (ok) onChange({});
-    });
-  }, [canPreview, dir, pending, presetName, onChange, inventory, applyReviewed]);
-  const rollbackId = current ? library?.rollback?.id : undefined;
-  const triggerRollback = useMemo(
-    () =>
-      rollbackId
-        ? () => {
-            void applyReviewed(token => getBridge().libraryRollback(dir, rollbackId, token), inventory?.exePath).then(ok => {
-              if (ok) onChange({});
-            });
-          }
-        : undefined,
-    [dir, rollbackId, onChange, inventory, applyReviewed],
-  );
-  const overrides = Object.keys(saved).length;
-  useLayoutEffect(() => {
-    onActionState?.({
-      canPreview,
-      blockedReason: previewBlockedReason,
-      hasRollback: Boolean(rollbackId),
-      overrides,
-      preview: triggerPreview,
-      rollback: triggerRollback,
-    });
-  }, [onActionState, canPreview, previewBlockedReason, rollbackId, overrides, triggerPreview, triggerRollback]);
-  const restoreRow = (
-    <div className="restore-row" data-has-backup={recovery?.canRestore || undefined}>
-      {recovery?.error ? <span className="error" role="alert">
-        {t("无法读取备份状态")} · {t(recovery.error)} <button onClick={onRefresh}>{t("重试")}</button>
-      </span> : <span className="muted">
-        {!recovery ? t("正在检查备份…") : recovery.canRestore
-          ? t("使用游戏目录中的原始备份恢复文件。") : t("未检测到可恢复的原始备份文件。")}
-      </span>}
-      <button
-        className="danger"
-        disabled={busy || !recovery?.canRestore}
-        onClick={() => {
-          void run((token) => getBridge().restoreGame(dir, token)).then((ok) => {
-            if (ok) onRestore();
-          });
-        }}
-      >
-        {t("恢复原始文件")}
-      </button>
-    </div>
-  );
-  if (error || !inventory || !library) {
-    const state = error ? (
-      <div className="error">
-        {t(error)}
-        <button onClick={refreshAll}>{t("重试")}</button>
-      </div>
-    ) : <GamePanelLoading text={t("读取组件与版本记录…")} />;
-    return <>{state}{restoreRow}</>;
-  }
-  const lockIssues = inventory.rows.filter(row => row.lockState === "drift").length;
-  const changedFiles = inventory.rows.filter(fileDrift).length;
-  const sharedFiles = inventory.rows.filter(row => row.scope === "shared").length;
-  const executable = inventory.exePath || target;
-  const presentCount = inventory.rows.filter(row => row.present).length;
-  const missingCount = inventory.rows.length - presentCount;
-  const pendingUpdates = Object.keys(pending).length;
-  const nativeNeuralRows = inventory.rows.filter(row => row.present && row.nativeNeural);
-  return (
-    <div className="tab-panel-body">
-      <div className="section-toolbar">
-        <h2 data-verification-target="files">{t("已安装组件与文件")}</h2>
-        <ActionMenu><button disabled={busy} onClick={refreshAll}>{t("重新检测文件")}</button></ActionMenu>
-      </div>
-      {inventory.rows.length > 0 && (
-        <div className="component-summary-strip">
-          <span className="diag-context-chip" title={t("包含运行库、宿主、插件和配置文件")}>{t("已检测文件")} · <strong>{presentCount}</strong></span>
-          {pendingUpdates > 0 && (
-            <span className="diag-context-chip" data-tone="warn">{t("待应用版本变更")} · <strong>{pendingUpdates}</strong></span>
-          )}
-          {changedFiles > 0 && <span className="diag-context-chip" data-tone="warn">{t("指纹已变化")} · <strong>{changedFiles}</strong></span>}
-          {lockIssues > 0 && (
-            <span className="diag-context-chip" data-tone="warn">{t("偏离锁定")} · <strong>{lockIssues}</strong></span>
-          )}
-          {missingCount > 0 && (
-            <span className="diag-context-chip" data-tone="danger">{t("缺失文件")} · <strong>{missingCount}</strong></span>
-          )}
-        </div>
-      )}
-      <Facts className="diag-specs file-context" rows={[
-        ["目标程序", executable && <span title={executable} data-copyable>{baseName({rel:executable})}</span>],
-        ["已部署方案", deployedRoute ? t(gameRouteLabels[deployedRoute] || deployedRoute) : t("未记录")],
-        ["文件范围", sharedFiles ? t("游戏目录 · 跨游戏共享 {0} 项", [sharedFiles]) : t("本游戏目录")],
-        ["回滚记录", t(!current ? "正在读取" : rollbackId ? "有可回滚记录" : "暂无记录")],
-      ]} />
-      {pendingStack && <p className="component-stack-pending">
-        <strong>{t("画质页草稿 · 共享运行库")}</strong> <span data-copyable>{pendingStack}</span>
-      </p>}
-      {nativeNeuralRows.length > 0 && (
-        <details className="advanced">
-          <summary><ChevronRight size={16} />{t("检测到游戏原生神经渲染组件")}</summary>
-          <div className="native-neural-list">
-            {nativeNeuralRows.map(row => <div className="path" key={row.rel}>{row.rel}</div>)}
-          </div>
-        </details>
-      )}
-      <div className="settings-table version-lock">
-        <Row
-          label={
-            inventory.lock
-              ? inventory.lock.at
-                ? t("当前组合已锁定 · {0}", [dateTime(inventory.lock.at)])
-                : t("当前组合已锁定")
-              : t("版本未锁定")
-          }
-          hint={
-            lockIssues
-              ? t("检测到 {0} 项文件偏离锁定或缺失，建议核对下方状态", [lockIssues])
-              : t("锁定后，管理器会阻止组件文件被替换")
-          }
-        >
-          <button
-            disabled={busy || locking || (!inventory.lock && !inventory.rows.some(row => row.present))}
-            onClick={() => {
-              if (locking) return;
-              setLocking(true);
-              void getBridge()
-                .componentLock(dir, !inventory.lock)
-                .then((r) => {
-                  if (!r.ok) throw Error(r.message);
-                  refresh();
-                })
-                .catch((e) => message(errorText(e), "error"))
-                .finally(() => setLocking(false));
-            }}
-          >
-            <LockKeyhole size={16} />
-            {inventory.lock ? t("解除锁定") : t("锁定当前组合")}
-          </button>
-        </Row>
-      </div>
-      <GameComponentVersions dir={dir} message={message} library={library} rows={inventory.rows} selection={selection} pending={pending}
-        combination={combination} gpuSm={gpuSm} nvidiaPresent={nvidiaPresent} manageNeuralInGraphics={manageNeuralInGraphics}
-        focusFixedModel={focusFixedModel} onOpenGraphics={onOpenGraphics} busy={busy || !current} onChange={onChange}
-        onBrowse={onBrowse}/>
-      {restoreRow}
-    </div>
-  );
-}
-const frameDiskInfo:Record<keyof typeof frameRouteLabels, [string,string]> = {
-  optifg:["OptiFG 磁盘配置","这些值来自 OptiScaler 配置文件。实际补帧效果请在游戏内查看。"],
-  xemfg:["XeMFG 磁盘配置","这些值来自 XeMFG 配置文件。当前没有 XeMFG 专用的实时帧率或倍率读数。"],
-  "xemfg-optiscaler":["XeMFG 磁盘配置","插件和宿主来自游戏目录。实际补帧倍率请在游戏内的 OptiScaler 菜单中查看。"],
-};
 
 function executableLabels(running:string, draft:string, dir:string) {
   const paths = [running,draft];
-  const names = paths.map(file=>splitModulePath(file)[1]);
+  const names = paths.map(file=>baseName({rel:file}));
   if (!sameExecutable(names[0],names[1],dir)) return names;
   const base = gamePathKey(dir);
   const prefix = base.endsWith("/") ? base : base + "/";
   return paths.map(file=>gamePathKey(file,dir).startsWith(prefix) ? file.slice(prefix.length) : file);
-}
-
-function splitModulePath(fullPath: string): [string, string] {
-  const index = Math.max(fullPath.lastIndexOf("\\"), fullPath.lastIndexOf("/"));
-  if (index < 0) return ["", fullPath];
-  return [fullPath.slice(0, index + 1), fullPath.slice(index + 1)];
-}
-
-function RuntimePanel({
-  result,
-  inv,
-  appliedAt,
-  target,
-  architecture,
-  frozen,
-  pendingMode,
-  onSnapshot,
-  onInventory,
-  refreshToken,
-  dir,
-  status,
-  routeLabel,
-  pendingRouteLabel,
-  launchRevision,
-  auto,
-  onAutoChange,
-  onRuntime,
-  message,
-  active,
-}: {
-  dir: string;
-  refreshToken: number;
-  status?: Status;
-  target: string;
-  architecture: string;
-  frozen?: RuntimeSnapshot;
-  pendingMode?: string | number;
-  onSnapshot: (value: RuntimeSnapshot | null) => void;
-  routeLabel?: string;
-  pendingRouteLabel?: string;
-  launchRevision: number;
-  auto: boolean;
-  onAutoChange: (auto: boolean) => void;
-  result: Runtime | null;
-  inv: Inventory | null;
-  appliedAt?: number;
-  onRuntime: (r: Runtime) => void;
-  onInventory: (value: Inventory | null) => void;
-  message: MessageFn;
-  active: boolean;
-}) {
-  const [moduleQuery, setModuleQuery] = useState(""),
-    [graphicsOnly, setGraphicsOnly] = useState(false),
-    [copiedKey, setCopiedKey] = useState("");
-
-  const moduleSearchRef = useRef<HTMLInputElement>(null);
-  const copyTimer = useRef<number | undefined>(undefined);
-  useEffect(() => () => { if (copyTimer.current) window.clearTimeout(copyTimer.current); }, []);
-  const copySnippet = (key: string, text: string, okMsg: string) => {
-    void getBridge()
-      .copyText(text)
-      .then((done) => {
-        if (done) {
-          setCopiedKey(key);
-          if (copyTimer.current) window.clearTimeout(copyTimer.current);
-          copyTimer.current = window.setTimeout(() => setCopiedKey(""), 1600);
-        }
-        message(done ? okMsg : t("复制失败"), done ? "ok" : "error");
-      })
-      .catch((e) => message(errorText(e), "error"));
-  };
-  useEffect(() => {
-    if (!active) return;
-    let alive = true;
-    if (windowHidden()) return;
-    getBridge()
-      .componentInventory(dir)
-      .then((i) => {
-        if (alive) onInventory(i.ok ? i : null);
-      })
-      .catch(() => {
-        if (alive) onInventory(null);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [dir, active, refreshToken, onInventory]);
-  const pollDelay = result?.processState === "stopped" ? 20000 : 5000;
-  const { busy, settled, error: probeError, refresh } = useRuntimeProbe({ dir, active, target,
-    revision:refreshToken, launch:launchRevision, autoDelay:auto ? pollDelay : undefined, onRuntime });
-  const now = useVerificationClock(active, [
-    result?.checkedAt, result?.nr.at, result?.mfg.at, result?.mfg.fpsAt, result?.standalone?.at,
-  ], result?.processState === "running" ? 5000 : undefined);
-  const pipelineGroups = useMemo(
-    () => (inv?.rows?.length ? buildPipelineGroups(inv.rows, status) : []),
-    [inv?.rows, status],
-  );
-  const presentPipelineCount = useMemo(
-    () => (inv?.rows ? inv.rows.filter((r) => r.present).length : 0),
-    [inv?.rows],
-  );
-  const readings = runtimeReadings(result, target, now, {appliedAt, inventory:inv});
-  const liveProcess = readings.matched;
-  const moduleIndex = useMemo(() => runtimeModuleIndex(liveProcess ? result?.modules : undefined, dir, inv, target),
-    [liveProcess, result?.modules, dir, inv, target]);
-  const capture = (at: number) => runtimeSnapshot({runtime:result, target, now:at, modules:moduleIndex.files, status, appliedAt, inventory:inv});
-  const current = readings.matched ? capture(now) : null;
-  function freeze() {
-    const next = capture(Date.now());
-    if (next) onSnapshot(next);
-  }
-  function isLoadedFile(row: Inventory["rows"][number]) {
-    return moduleIndex.paths.has(inventoryPath(dir, row));
-  }
-  const filteredModules = useMemo(() => {
-    const list = result?.modules || [];
-    const q = moduleQuery.trim().toLowerCase();
-    return list.filter((m) => {
-      if (graphicsOnly && !GRAPHICS_MODULE_RE.test(m.name || baseName({rel: m.path}))) return false;
-      if (q && !(m.path || "").toLowerCase().includes(q) && !(m.name || "").toLowerCase().includes(q)) return false;
-      return true;
-    });
-  }, [result?.modules, moduleQuery, graphicsOnly]);
-  const mfgHeading = t(usesFramePanel(status?.graphicsRoute?.route) ? "DLSS-G 运行诊断" : "DLSS-G / 多帧生成");
-  const isFilteringModules = Boolean(moduleQuery.trim() || graphicsOnly);
-  const modulesCopied = copiedKey === "modules";
-  return (
-    <div className="tab-panel-body" data-runtime-ready={settled || undefined}>
-      <div className="section-toolbar">
-        <h2>{t("运行时检测")}</h2>
-        <div className="inline-actions">
-          <button type="button" onClick={freeze} disabled={!current || busy}
-            title={t(current ? "保存当前检测值，刷新时继续对比" : "等待目标游戏运行后再冻结快照")}>
-            <Camera size={15} aria-hidden="true" />{t(frozen ? "更新快照" : "冻结快照")}
-          </button>
-          {frozen && <button type="button" onClick={() => onSnapshot(null)}>{t("解除快照")}</button>}
-          <button disabled={busy} onClick={refresh}>
-            <RefreshCw size={16} className={busy ? "refresh-spinning" : undefined} />
-            {t(busy ? "检测中…" : "立即检测")}
-          </button>
-          <label className="check-label">
-            <Switch
-              checked={auto}
-              onChange={onAutoChange}
-            />
-            {t("自动刷新")}
-          </label>
-          {auto && (
-            <span className="runtime-poll-pill" data-running={liveProcess || undefined}>
-              <i aria-hidden="true" />
-              {result?.processState === "stopped" ? t("待机 · 每 20 秒") : t("每 5 秒")}
-            </span>
-          )}
-        </div>
-      </div>
-      {probeError && <p className="error" role="status">{probeError}</p>}
-      {result && (
-        <>
-          {result.process?.exe && <p className="runtime-exe-banner">{t(liveProcess ? "运行中的程序" : "可执行文件")} · <span className="path">{result.process.exe}</span></p>}
-          {readings.other && <p className="runtime-exe-banner">{t("检测目标")} · <span className="path">{target}</span></p>}
-          {result.processState === "running" && (
-            <Facts className="diag-specs runtime-process" rows={[
-              ["进程 ID", result.process?.pid ?? "—", true],
-              ["目标架构", architecture],
-              ["检测时间", sampleTime(result.checkedAt)],
-              ["进程匹配", t(!readings.fresh ? "运行记录已过期" : readings.matched ? "目标进程匹配" : "目标进程未匹配"), false, readings.matched ? "ok" : "muted"],
-            ]} />
-          )}
-          {result.processState === "stopped" ? (
-            <section data-verification-target="output" className="runtime-offline-card" aria-label={t("运行时检测")}>
-              <div className="runtime-offline-head">
-                <strong className="runtime-state-pill" data-tone="muted">{t("游戏未运行")}</strong>
-                <span className="runtime-offline-targets">{t("DLSS 神经渲染")} · {mfgHeading}</span>
-                {routeLabel && <span className="diag-context-chip">{t("当前路线")} · <strong>{routeLabel}</strong></span>}
-                {pendingRouteLabel && <span className="diag-context-chip">{t("待应用方案")} · <strong>{pendingRouteLabel}</strong></span>}
-              </div>
-              <p>{t("启动游戏并进入实际渲染场景后，此处将实时采集 DLSS 神经渲染与多帧生成遥测。")}</p>
-            </section>
-          ) : (
-            <RuntimeTelemetry result={result} mfgHeading={mfgHeading} readings={readings} current={current}
-              now={now} status={status} pendingMode={pendingMode} copiedKey={copiedKey} copySnippet={copySnippet} />
-          )}
-          {readings.matched && result.standalone && <section className="runtime-block"><h2>{t("独立加载实际参数")}</h2><StandaloneRuntimeFacts runtime={result} readings={readings} /></section>}
-          {readings.matched && readings.overlays && <RuntimeOverlayEvidence overlays={readings.overlays} />}
-          <p className="muted runtime-checked-note">
-            <span>
-              {t("检测于 {0}", [new Date(result.checkedAt).toLocaleTimeString(locale())])}
-            </span>
-            {" · "}
-            {t("DLL 加载不代表渲染已生效。")}
-            {readings.fps && <span>{t("输出比取自插件帧率采样，未测量显示器呈现帧率或输入延迟。")}</span>}
-          </p>
-        </>
-      )}
-      {frozen && <RuntimeComparison frozen={frozen} current={current} pendingMode={pendingMode} />}
-      {status?.graphicsRoute && usesFramePanel(status.graphicsRoute.route) && <section className="runtime-block" aria-label={t(frameDiskInfo[status.graphicsRoute.route][0])}>
-        <h2>{t(frameDiskInfo[status.graphicsRoute.route][0])}</h2>
-        <FrameSettingsReadout installed={status.graphicsRoute}/>
-        <p className="footnote">{t(frameDiskInfo[status.graphicsRoute.route][1])}</p>
-      </section>}
-      {result ? (
-        <>
-          {pipelineGroups.length ? (
-            <details className="advanced">
-              <summary>
-                <ChevronRight size={16} />
-                <span>{t("管线组件")}</span>
-                <small>
-                  {t("已检测 {0} 个文件", [presentPipelineCount])}
-                  {moduleIndex.paths.size > 0 && ` · ${t("实载联动已启用")}`}
-                </small>
-              </summary>
-              <div className="pipeline-grid">
-                {pipelineGroups.map(({ label, present }) => {
-                  const loadedCount = present.filter(isLoadedFile).length;
-                  return (
-                    <div className="pipeline-row" key={label} data-empty={!present.length || undefined}>
-                      <div className="pipeline-head">
-                        <strong>{t(label)}</strong>
-                        <span className={present.length ? "positive" : "muted"}>
-                          {t("已检测 {0} 个文件", [present.length])}
-                          {loadedCount > 0 ? ` · ${t("已加载 {0}", [loadedCount])}` : ""}
-                        </span>
-                      </div>
-                      {present.length ? (
-                        <div className="pipeline-chips">
-                          {present.map((r) => {
-                            const name = baseName(r);
-                            const isLoaded = isLoadedFile(r);
-                            return (
-                              <span
-                                className="pipeline-file-chip"
-                                key={r.rel || name}
-                                data-loaded={isLoaded || undefined}
-                                title={isLoaded ? t("已加载到当前游戏进程") : r.rel || name}
-                              >
-                                {isLoaded && <i aria-hidden="true" />}
-                                <span data-copyable>{name}</span>
-                                {!isLoaded && moduleIndex.unverifiedNames.has(gamePathKey(name, dir)) && <small>{t("同名模块 · 路径未确认")}</small>}
-                                {r.version && <small data-copyable>{r.version}</small>}
-                              </span>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        <small>{t("未部署")}</small>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-              <p className="footnote">
-                {t(
-                  "这里反映磁盘上的文件；游戏运行时会与进程已加载模块交叉标记。Streamline 由游戏自带时以游戏目录版本为准。",
-                )}
-              </p>
-            </details>
-          ) : null}
-          {!!result.modules?.length && (
-            <details data-verification-target="modules" className="advanced runtime-modules-details">
-              <summary>
-                <ChevronRight size={16} />
-                <span>{t("已加载模块")}</span>
-                <small>
-                  {!liveProcess && <>{t(readings.fresh ? "目标进程未匹配" : "运行记录已过期")} · </>}
-                  {isFilteringModules
-                    ? t("命中 {0} / {1} 个模块", [filteredModules.length, result.modules.length])
-                    : t("{0} 个模块", [result.modules.length])}
-                </small>
-              </summary>
-              <div className="runtime-modules-toolbar">
-                <LibrarySearch
-                  input={moduleSearchRef}
-                  size="sm"
-                  label={t("筛选已加载模块")}
-                  placeholder={t("筛选模块名称或路径…")}
-                  value={moduleQuery}
-                  change={setModuleQuery}
-                />
-                <button
-                  type="button"
-                  aria-pressed={graphicsOnly}
-                  onClick={() => setGraphicsOnly((v) => !v)}
-                >
-                  {t("仅看图形与注入模块")}
-                </button>
-                <button
-                  type="button"
-                  disabled={!filteredModules.length}
-                  data-copied={modulesCopied || undefined}
-                  onClick={() =>
-                    copySnippet(
-                      "modules",
-                      filteredModules.map((m) => m.path || m.name).join("\n"),
-                      t("已复制模块列表"),
-                    )
-                  }
-                >
-                  {modulesCopied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
-                  {t(modulesCopied ? "已复制" : "复制列表")}
-                </button>
-              </div>
-              <div className="runtime-modules-list">
-                {filteredModules.length ? (
-                  filteredModules.map((m) => {
-                    const [dirPart, filePart] = splitModulePath(m.path || m.name);
-                    return (
-                      <p className="path" key={m.path || m.name}>
-                        {dirPart && <span className="module-dir">{dirPart}</span>}
-                        <strong className="module-name">{filePart}</strong>
-                      </p>
-                    );
-                  })
-                ) : (
-                  <p className="muted">{t("没有匹配的已加载模块。")}</p>
-                )}
-              </div>
-            </details>
-          )}
-        </>
-      ) : (
-        <Empty>
-          {busy
-            ? t("正在检查游戏进程和运行日志…")
-            : <>{t("暂无本次检测结果，请重试。")} <button onClick={refresh}>{t("重试")}</button></>}
-        </Empty>
-      )}
-    </div>
-  );
 }

@@ -85,7 +85,17 @@ function fileLayer(label, beforeFolder) {
     if (!record) return;
     const target = journal.safePath(dir, rel);
     const current = await readHash(target);
-    if (current !== record.installed && current !== record.original) throw changed(rel);
+    // Legacy layers infer both hashes from the files currently on disk.
+    // Independent deployment and first-backup receipts take precedence.
+    const installed = Object.entries(manifest.installedFileHashes || {}).find(([key]) => sameRel(key, rel))?.[1];
+    if (current !== record.original && (current !== record.installed ||
+        (installed !== undefined && current !== installed))) throw changed(rel);
+    if (!record.priorAdded && !record.priorReplacement) {
+      const first = manifest.replaced.find(item => sameRel(item.rel, rel));
+      if (first?.originalSha256 !== undefined && first.originalSha256 !== record.original) {
+        throw Error(label + '原件备份与首次备份记录不一致：' + rel);
+      }
+    }
     const backup = snapshot(dir, manifest, rel, record.priorAdded || !!record.priorReplacement);
     if (record.original && await readHash(backup) !== record.original) throw Error(label + '原件备份缺失或已变化：' + rel);
     if (current !== record.original) {
@@ -103,6 +113,8 @@ function fileLayer(label, beforeFolder) {
     manifest.replaced = manifest.replaced.filter(item => !sameRel(item.rel, rel));
     if (record.priorAdded) manifest.added.push(rel);
     if (record.priorReplacement) manifest.replaced.push({...record.priorReplacement, rel});
+    // 恢复上一层归属时同步已验证的文件指纹，不能继续使用已停用组件的指纹。
+    apply.setInstalledHash(manifest, rel, record.priorAdded || record.priorReplacement ? record.original : null);
     if (record.original) {
       await journal.capture(dir, backup);
       await replace.makeWritable(backup);

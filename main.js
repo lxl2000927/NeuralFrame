@@ -395,7 +395,7 @@ function readState() {
     if (error.code === 'ENOENT') return defaults;
     throw error;
   }
-  const value = JSON.parse(contents);
+  const value = JSON.parse(contents.replace(/^\uFEFF/, ''));
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw Error('Invalid library.json: expected a settings object.');
   }
@@ -778,14 +778,8 @@ app.on('before-quit', event => {
 
 ipcMain.handle('bundled-dlss-version', () => inspections().run('bundled-dlss-version', null, {payloadDir:resolvePayloadRoot()}));
 
-// The renderer needs a URL for the logo, and it falls back to a drawn mark if
-// the file is not there.
 ipcMain.handle('boot', () => {
   const state = loadState();
-  const asUrl = (name) => {
-    const file = path.join(__dirname, 'assets', name);
-    return fs.existsSync(file) ? pathToFileURL(file).href : null;
-  };
   return {
     version: applicationVersion,
     distribution: require('./package.json').distribution || null,
@@ -805,9 +799,7 @@ ipcMain.handle('boot', () => {
     lang: desktopLanguage(),
     safeGraphics: safeGraphicsAtStartup || state.safeGraphics === true,
     maximized: !!(win && !win.isDestroyed() && win.isMaximized()),
-    groupGamesByStore: state.groupGamesByStore !== false,
-    logo: asUrl('logo.png'),
-    logoDark: asUrl('logo-dark.png')
+    groupGamesByStore: state.groupGamesByStore !== false
   };
 });
 
@@ -2362,8 +2354,8 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi, re
       if (route === 'feeder') {
         const cfg = path.join(exeDir, 'dlss5-feed.cfg');
         if (fs.existsSync(cfg)) {
-          await writeTracked(manifest, dir, cfg,
-            gameOverlay.completeFeederConfig(fs.readFileSync(cfg, 'utf8')), { kind: 'config' });
+          await journal.transaction(dir, () => writeTracked(manifest, dir, cfg,
+            gameOverlay.completeFeederConfig(fs.readFileSync(cfg, 'utf8')), { kind: 'config' }));
         }
       }
       await gameOverlay.attach({
@@ -2387,14 +2379,15 @@ async function restoreGameFiles(event, dir) {
   try {
     let old = null;
     const pending = fs.existsSync(journal.pendingPath(dir));
-    try { old = backends.readManifest(dir); } catch (error) { if (!pending) throw error; }
-    if (!old && !pending) old = recoverableManifest(dir)?.manifest;
+    const hasCheckpoint = require('./src/core/journal-recovery').hasRestoreCheckpoint(dir);
+    try { old = backends.readManifest(dir); } catch (error) { if (!pending && !hasCheckpoint) throw error; }
+    if (!old && !pending && !hasCheckpoint) old = recoverableManifest(dir)?.manifest;
     // Recovery belongs to the manifest/journal, not the graphics scanner.
     // A missing/updated/unrecognised executable must not strand our hooks.
-    if (!old && !pending) return { ok: false, code: 'errNoBackup' };
+    if (!old && !pending && !hasCheckpoint) return { ok: false, code: 'errNoBackup' };
     let exe = null;
     if (old) {
-      try { exe = journal.safePath(dir, old.game?.exe); } catch (error) { if (!pending) throw error; }
+      try { exe = journal.safePath(dir, old.game?.exe); } catch (error) { if (!pending && !hasCheckpoint) throw error; }
     }
     await guards.assertGameClosed(dir, exe);
     if (!previewFs.active()) history().list([{ dir, name: gameName(dir) }], error => send({ code: 'historySaveWarning', params: { error: error.message } }));

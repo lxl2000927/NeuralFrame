@@ -2,7 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { matches, versions, hasDlss, canInstall, isInstalled, apiKey } = require('../src/renderer/game-filters');
+const { matches, versions, hasDlss, canInstall, isInstalled, apiKey } = require('../src/shared/game-filters');
 
 const game = (name, scan = {}) => ({ name, cached: { ok: true, api: 'DirectX 12', dlss: null, addon: false, ...scan } });
 
@@ -29,7 +29,7 @@ test('offline store identifiers are reproducible, unique and independent of a ma
 
 test('bilingual search resolves exact store IDs without renaming games or confusing other stores', () => {
   const {searchAliases} = require('../src/core/game-search-aliases');
-  const {matchesQuery} = require('../src/renderer/game-filters');
+  const {matchesQuery} = require('../src/shared/game-filters');
   const factory = {...game('Satisfactory'), launcher:'Steam', id:'526870'};
   factory.searchAliases = searchAliases(factory);
   assert.ok(matches(factory, {query:'幸福工厂'}));
@@ -162,7 +162,7 @@ test('filtering never mutates the library, cache or active filters', () => {
 });
 
 test('EXE filename search matches cached exe and candidate exes without matching parent directories or breaking Steam alias guards', () => {
-  const { matchesQuery, exeNamesFor } = require('../src/renderer/game-filters');
+  const { matchesQuery, exeNamesFor } = require('../src/shared/game-filters');
   const ueGame = {
     name: 'Satisfactory',
     launcher: 'Steam',
@@ -207,7 +207,7 @@ test('EXE filename search matches cached exe and candidate exes without matching
   assert.deepEqual(exeNamesFor(nonExe), ['ValidGame.exe']);
   assert.equal(matches(nonExe, { query: 'readme.txt' }), false);
   assert.equal(matches(nonExe, { query: 'validgame' }), true);
-  const {matchedExecutable} = require('../src/renderer/game-filters');
+  const {matchedExecutable} = require('../src/shared/game-filters');
   assert.equal(matchedExecutable(ueGame,'ＦａｃｔｏｒｙＧａｍｅＤＸ'), 'FactoryGameDX11.exe');
   assert.equal(matchedExecutable(ueGame,'幸福工厂'), undefined);
   assert.equal(matchedExecutable({dir:'/games/A',cached:{dir:'/games/a',exe:'other.exe'}},'other'),undefined);

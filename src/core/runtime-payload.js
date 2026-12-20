@@ -234,7 +234,7 @@ class RuntimePayload {
         try { add(f.sha256,safe(path.join(root,'packages',p.id),f.rel)); } catch { /* ignore invalid migration records */ }
       }
     } catch { /* An empty profile has no component catalogue. */ }
-    try { const old=JSON.parse(await fs.promises.readFile(path.join(this.userData,'neural-models/index.json'),'utf8'));
+    try { const old=JSON.parse((await fs.promises.readFile(path.join(this.userData,'neural-models/index.json'),'utf8')).replace(/^\uFEFF/,''));
       for(const f of old) if(/^[a-f0-9]{64}$/.test(f.sha256)&&path.isAbsolute(f.filePath||'')) add(f.sha256,f.filePath);
     } catch {}
     const original=this.packs.get('nr-3108')?.files.find(f=>/nvngx_dlssnr\.dll$/.test(f.path));

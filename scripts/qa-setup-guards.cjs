@@ -3,7 +3,7 @@ const { expect } = require('@playwright/test');
 const assert=require('node:assert/strict');
 (async()=>{
  const failures=[];
- for(const scenario of ['pending executable','pending route','resolved target','no native DLSS','installed OptiScaler','installed DX11 proxy','DX11 proxy to DX12','install recommended route','missing installed executable','reselect installed route','new executable recommendation','Proton prefix absent','installed DX9 to DX11']){
+ for(const scenario of ['late API save','cancelled rescan','removed target','pending executable','pending route','resolved target','no native DLSS','installed OptiScaler','installed DX11 proxy','DX11 proxy to DX12','install recommended route','missing installed executable','reselect installed route','new executable recommendation','Proton prefix absent','installed DX9 to DX11']){
   const { app, close } = await launchFixture();
   try{
    const p=await app.firstWindow();p.setDefaultTimeout(10000);
@@ -16,7 +16,7 @@ const assert=require('node:assert/strict');
     await window.lab.install(dir,dir+'\\game.exe','feeder','auto','route-plan');
    });
    if(scenario==='no native DLSS') await p.evaluate(()=>window.qa.setGraphicsEvidence('D:\\QA\\Game',{hasNativeDlss:false,hasNativeDlssFg:false,hasNativeFg:false}));
-   if(scenario==='installed DX11 proxy' || scenario==='DX11 proxy to DX12') await p.evaluate(async(scenario)=>{
+   if(scenario==='late API save' || scenario==='installed DX11 proxy' || scenario==='DX11 proxy to DX12') await p.evaluate(async(scenario)=>{
     const dir='D:\\QA\\Game';
     window.qa.setGraphicsEvidence(dir,{api:'dxgi',apiLabel:'DirectX 11'});
     window.qa.setReceiptExe('game.exe');
@@ -39,6 +39,58 @@ const assert=require('node:assert/strict');
    await p.getByRole('navigation').getByRole('button',{name:'游戏',exact:true}).click();
    const setup=p.getByRole('region',{name:'安装与运行环境',exact:true});
    await setup.waitFor();
+   if(scenario==='late API save'){
+    const field=setup.getByRole('combobox',{name:'渲染 API',exact:true});
+    const select=name=>p.locator('.game-list').getByRole('button',{name}).click();
+    await p.evaluate(()=>window.qa.holdGameRead('apiSave'));
+    await field.click();await p.getByRole('option',{name:'DirectX 12',exact:true}).click();
+    await expect.poll(()=>p.evaluate(()=>window.qa.audit().apiPending)).toBe(true);
+    await select(/Unconfigured game/);await expect(field).toHaveAttribute('data-value','auto');
+    await select(/Workflow test/);
+    const feeder=setup.locator('[data-route="feeder"]');
+    await feeder.click();await expect(feeder).toBeChecked();
+    const before=await p.evaluate(()=>window.qa.audit());
+    await p.evaluate(()=>window.qa.finishGameRead('apiSave'));
+    await expect(field).toHaveAttribute('data-value','d3d12');
+    await expect(feeder).toBeChecked();await expect(field).toBeEnabled();
+    await expect(p.locator('.game-tab-content')).not.toHaveAttribute('inert','');
+    const after=await p.evaluate(()=>window.qa.audit());
+    assert.equal(after.detailReads,before.detailReads+1);assert.equal(after.statusReads,before.statusReads+1);
+    await select(/Unconfigured game/);await expect(field).toHaveAttribute('data-value','auto');
+    console.log('PASS:',scenario);continue;
+   }
+   if(scenario==='cancelled rescan' || scenario==='removed target'){
+    const launch=p.getByRole('button',{name:'启动游戏',exact:true});
+    const target=setup.getByRole('combobox',{name:'可执行文件',exact:true});
+    const bar=p.locator('.apply-bar'),refresh=bar.getByRole('button',{name:'重新检测文件',exact:true});
+    if(scenario==='removed target'){
+     await p.locator('.game-list').getByRole('button',{name:/Unconfigured game/}).click();
+     await target.click();await p.getByRole('option',{name:/^Alt\\game.exe/}).click();
+     await p.evaluate(()=>window.qa.setEncoreScenario({hideAlternate:true}));
+    }else{
+     await p.evaluate(()=>{window.qa.holdGameRead('details');window.qa.cancelDetails(2);});
+    }
+    const before=await p.evaluate(()=>window.qa.audit().detailReads);
+    if(!await refresh.isVisible())await bar.getByRole('button',{name:'更多操作',exact:true}).click();
+    await refresh.click();
+    if(scenario==='removed target'){
+     await expect(setup).toContainText('所选游戏程序已不在扫描列表中');
+     await expect(launch).toBeDisabled();
+     await target.click();await p.getByRole('option',{name:/^game\.exe /}).click();
+     await expect(launch).toBeEnabled();await launch.click();
+     await expect.poll(()=>p.evaluate(()=>window.qa.audit().launchTarget?.exe)).toBe('D:\\QA\\New\\game.exe');
+    }else{
+     await expect(p.locator('.game-tab-content')).toHaveAttribute('inert','');
+     await expect(launch).toBeDisabled();
+     await p.evaluate(()=>window.qa.finishGameRead('details'));
+     const retry=p.getByRole('button',{name:'重新读取',exact:true});
+     await expect(retry).toBeVisible();
+     assert.equal(await p.evaluate(()=>window.qa.audit().detailReads),before+2);
+     await retry.click();await expect(target).toBeEnabled();await expect(launch).toBeEnabled();
+     assert.equal(await p.evaluate(()=>window.qa.audit().detailReads),before+3);
+    }
+    console.log('PASS:',scenario);continue;
+   }
    if(scenario==='installed DX9 to DX11'){
     const field=setup.getByRole('combobox',{name:'渲染 API',exact:true}),bar=p.locator('.apply-bar');
     const install=bar.getByRole('button',{name:'预览并应用安装方式',exact:true});

@@ -228,6 +228,29 @@ function inspect(gameDir, manifest, userDataDir) {
   } catch (error) { return { ...state, error: error.message }; }
 }
 
+function isSharedConfig(gameDir, manifest, rel) {
+  if (manifest?.route !== 'xemfg' || !manifest.graphicsRoute?.control) return false;
+  const file = localPath(gameDir, journal.safePath(gameDir, manifest.game.exe), CONTROL);
+  if (path.relative(gameDir, file) !== rel) return false;
+  const saved = manifest.graphicsRoute.control;
+  let current;
+  try { current = readControl(file); }
+  catch (error) {
+    if (error.code === 'errGraphicsRoute') return true;
+    throw error;
+  }
+  if (!current) return true;
+  if (!saved.edited && saved.installed === current.sha) return false;
+  const data = { ...current.data };
+  for (const [key, field] of Object.entries(saved.fields)) {
+    if (data[key] !== field.value) continue;
+    if (Object.hasOwn(field, 'before')) data[key] = field.before;
+    else delete data[key];
+  }
+  if (saved.created && !Object.keys(data).length) return false;
+  return true;
+}
+
 async function restoreSharedConfig(gameDir, manifest, rel) {
   if (manifest?.route !== 'xemfg' || !manifest.graphicsRoute?.control) return false;
   const file = localPath(gameDir, journal.safePath(gameDir, manifest.game.exe), CONTROL);
@@ -261,4 +284,4 @@ async function restoreSharedConfig(gameDir, manifest, rel) {
   return true;
 }
 
-module.exports = { install, inspect, restoreSharedConfig };
+module.exports = { install, inspect, isSharedConfig, restoreSharedConfig };

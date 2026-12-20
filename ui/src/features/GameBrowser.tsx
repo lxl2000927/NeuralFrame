@@ -11,7 +11,7 @@ import { locale, t } from "../i18n";
 import { onWindowVisibility, windowHidden } from "../windowVisibility";
 import type { Game } from "../types";
 import { gameMenuEvents, type GameMenuHandler } from "../GameCard";
-import * as filters from "../../../src/renderer/game-filters.js";
+import * as filters from "../../../src/shared/game-filters.js";
 
 const all = { api: "all", dlss: "all", addon: "all", favorite: "all" };
 const widthKey = "neuralframe.gameListWidth";

@@ -681,6 +681,14 @@ async function install(options) {
   return manifest;
 }
 // Preserve unrelated edits to a shared host INI made after the last deployment.
+function isSharedConfig(gameDir, manifest, rel) {
+  if (manifest.route === 'xemfg' && require('./xemfg').isSharedConfig(gameDir, manifest, rel)) return true;
+  const record = manifest.performanceMonitor?.shared?.[rel] || manifest.graphicsRoute?.shared?.[rel];
+  if (!record) return false;
+  const target = journal.safePath(gameDir, rel);
+  return fs.existsSync(target) && (!!record.edited || digest(target) !== record.installed);
+}
+
 async function restoreSharedConfig(gameDir, manifest, rel) {
   if (manifest.route === 'xemfg' && await require('./xemfg').restoreSharedConfig(gameDir, manifest, rel)) return true;
   const record = manifest.performanceMonitor?.shared?.[rel] || manifest.graphicsRoute?.shared?.[rel];
@@ -795,4 +803,4 @@ function inspect(gameDir, manifest, userDataDir) {
     engine: ['DLSS','XeSS'].includes(engine) ? engine : undefined,
   };
 }
-module.exports = { isRoute, install, inspect, inspectPerformanceMonitor, monitorSettings, checkOwned, validateTarget, restoreSharedConfig, addonProxy, prepareReShadeHost };
+module.exports = { isRoute, install, inspect, inspectPerformanceMonitor, monitorSettings, checkOwned, validateTarget, isSharedConfig, restoreSharedConfig, addonProxy, prepareReShadeHost };

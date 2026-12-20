@@ -10,9 +10,7 @@ import hashlib, json, sys, zipfile
 source = Path(__file__).resolve().parents[1]
 payload = source / 'payload'
 out = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else source / 'build-output/runtime-packs'
-out.mkdir(parents=True, exist_ok=True)
 bootstrap = source / 'dist/runtime-bootstrap'
-bootstrap.mkdir(parents=True, exist_ok=True)
 release = 'runtime-components-2026.11.06'
 repo = json.loads((source / 'package.json').read_text(encoding='utf-8'))['distribution']['releaseRepository']
 # Engine releases remain the authors' immutable original archives. Rebuilding
@@ -48,7 +46,8 @@ add('renodx-nr','RenoDX 神经渲染插件','renodx-nr','8.5.0-rc10',['renodx-dl
 add('renodx-multipass','RenoDX 多通道插件','renodx-multipass','SF 26.1003.2350',['feeder/host64/renodx-dlss.addon64'])
 add('feeder','Feeder 加载链与着色器','feeder','1.17 + 1.19',
     [p for p in under('feeder') if not p.startswith('feeder/host64/')] + under('enhanced/feeder-1.19.0'))
-add('reshade','ReShade 加载器','reshade','6.8.0',under('reshade-vulkan')+['ReShade_Setup_6.8.0_Addon.exe'])
+add('reshade','ReShade 加载器','reshade','6.8.0',under('reshade-vulkan')+
+    [p.name for p in payload.glob('ReShade_Setup_*_Addon.exe') if p.is_file()])
 for key, component, file, license, version in [('mfg-renodx','mfg-renodx','renodx-mfgunlock.addon64','MFGAdaUnlock-RenoDx-LICENSE.txt','1.5.5')]:
     add(key,'MFG 解锁 '+version,component,version,['enhanced/mfg/'+file,'enhanced/mfg/licenses/'+license])
 add('mfg-license','MFG Unlocker 开源许可','mfg-universal','1.7.2',['enhanced/mfg/licenses/MFG-Unlocker-LICENSE.txt'],True)
@@ -57,26 +56,49 @@ add('localization','中文适配与预加载桥接','localization','zh1.12',
 
 def sha(data): return hashlib.sha256(data).hexdigest()
 
+# 用重建前的清单作为白名单，不能给旧版、残缺或夹带其他文件的组件重新签发指纹。
+pins = {p['id']: p for p in current_catalog['packs']}
+
+def verified_files(key, group):
+    pinned = pins[key]
+    if pinned['version'] != group['version']:
+        raise ValueError(f'Version mismatch: {key} {group["version"]}')
+    expected = {f['path']: f for f in pinned['files'] if not f['path'].startswith('licenses/')}
+    changed = set(group['paths']) ^ expected.keys()
+    if changed or not expected:
+        raise ValueError(f'Missing or unexpected inputs for {key}: {sorted(changed)}')
+    for rel, item in expected.items():
+        candidates = [payload / rel]
+        if key == 'localization':
+            candidates.insert(0, bootstrap / rel)
+        elif key == 'mfg-license':
+            candidates = [source / 'assets/licenses/MFG-Unlocker-LICENSE.txt']
+        for path in candidates:
+            if not path.is_file():
+                continue
+            blob = path.read_bytes()
+            if rel == 'feeder/licenses/THIRD-PARTY-SOURCES.txt' or (len(blob) == item['size'] and sha(blob) == item['sha256']):
+                yield rel, blob
+                break
+        else:
+            raise ValueError(f'Missing or SHA-256 mismatch: {key} {group["version"]} {rel}')
+
+# 所有输入通过后才写产物；打包时再次校验实际读取的字节，避免长时间持有全部模型。
+for key, group in groups.items():
+    for _ in verified_files(key, group):
+        pass
+# 原版 DLL 不重新打包；本地如有副本，同样不能将两条加载路线混用。
+for key in ('mfg-universal', 'mfg-optiscaler-170'):
+    for item in pins[key]['files']:
+        path = payload / item['path']
+        if path.exists() and (path.stat().st_size != item['size'] or sha(path.read_bytes()) != item['sha256']):
+            raise ValueError(f'SHA-256 mismatch: {key} {item["path"]}')
+out.mkdir(parents=True, exist_ok=True)
+bootstrap.mkdir(parents=True, exist_ok=True)
 packs=[]
 for key, group in groups.items():
-    paths = group.pop('paths')
-    if key == 'localization':
-        # The F7 add-ons and legacy bridge are built from this tree. A full
-        # upstream payload can contain older binaries at these same paths.
-        pinned = next(p for p in current_catalog['packs'] if p['id'] == key)
-        data = {}
-        for item in pinned['files']:
-            rel = item['path']
-            for path in (bootstrap / rel, payload / rel):
-                if path.is_file():
-                    blob = path.read_bytes()
-                    if sha(blob) == item['sha256']:
-                        data[rel] = blob
-                        break
-            else:
-                raise ValueError('Missing verified bootstrap file: ' + rel)
-    else:
-        data = {p: ((source/'assets/licenses/MFG-Unlocker-LICENSE.txt') if key == 'mfg-license' else (payload/p)).read_bytes() for p in paths}
+    data = dict(verified_files(key, group))
+    del group['paths']
     if key=='mfg-license' and any(sha(blob)!='433da96087fd9b91afd44c6350ca92da53167c9636a0a71e428f71036d8c372f' for blob in data.values()):
         raise ValueError('MFG Unlocker licence fingerprint mismatch')
     if not group['bundled']:

@@ -12,6 +12,15 @@ const fieldLabels: Record<string, string> = {
   from: "变更前", to: "变更后", ours: "配套版本", error: "错误信息", message: "消息",
   date: "备份日期", route: "渲染路线", game: "游戏", replaced: "备份中的替换项", added: "备份中的新增项",
   content: "内容",
+  id: "模型标识", why: "原因", api: "渲染 API", bitness: "架构位数", dlss: "原生 DLSS",
+  provider: "提供程序", gpu: "显卡", backend: "渲染后端", mode: "运行模式",
+  multiplier: "补帧倍率", hardwareProfile: "硬件档位",
+};
+const overlayReasons: Record<string, string> = {
+  bits: "仅支持 64 位程序",
+  multipass: "多遍渲染路线不支持",
+  optiscaler: "OptiScaler 路线不支持",
+  api: "当前渲染 API 不支持",
 };
 const fileActions = new Set(["restored", "deleted", "added", "replaced"]);
 const warnings = new Set(["historySaveWarning", "driverNeuralFault", "oldShaderCompiler", "overlaySkipped",
@@ -30,6 +39,14 @@ function fieldsOf(value: unknown): [string, string][] {
 
 function fieldLabel(key: string) {
   return Object.hasOwn(fieldLabels, key) ? t(fieldLabels[key]) : key;
+}
+
+function fieldDisplay(key: string, text: string) {
+  if (key === "kind" && text === "runtime") return t("运行库");
+  if (key === "why" && Object.hasOwn(overlayReasons, text)) return t(overlayReasons[text]);
+  if (key === "dlss" && (text === "yes" || text === "no")) return t(text === "yes" ? "已检测到" : "未检测到");
+  if (key === "bitness" && (text === "32" || text === "64")) return `${text}-bit`;
+  return text;
 }
 
 function LogItem({ row }: { row: JobRow }) {
@@ -62,7 +79,7 @@ function LogItem({ row }: { row: JobRow }) {
     <details className="session-log-record">
       <RecordSummary className="session-log-row">{body}</RecordSummary>
       <dl className="session-log-fields">{fields.map(([key, text]) =>
-        <div key={key}><dt>{fieldLabel(key)}</dt><dd>{key === "kind" && text === "runtime" ? t("运行库") : text}</dd></div>
+        <div key={key}><dt>{fieldLabel(key)}</dt><dd>{fieldDisplay(key, text)}</dd></div>
       )}</dl>
     </details>
   ) : <div className="session-log-row">{body}</div>}</li>;
@@ -88,7 +105,7 @@ export function SessionLog({ rows, clear }: { rows: JobRow[]; clear: () => void 
   }, [feedback]);
   async function copy() {
     const text = rows.map(row => {
-      const fields = fieldsOf(row.value).map(([key, value]) => `${fieldLabel(key)}: ${value}`);
+      const fields = fieldsOf(row.value).map(([key, value]) => `${fieldLabel(key)}: ${fieldDisplay(key, value)}`);
       return [`[${row.clock}] ${row.title}`, ...fields].join(" · ");
     }).join("\n");
     try {

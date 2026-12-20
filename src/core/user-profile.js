@@ -55,11 +55,19 @@ function existingUserDataPath(appData = defaultAppData()) {
 function migrationInfo(dir) {
   const file = path.join(dir, migrationFile);
   const stat = fs.lstatSync(file, {throwIfNoEntry:false});
-  if (!stat?.isFile() || stat.size > 512) return null;
+  if (!stat?.isFile() || stat.size > 1024) return null;
   try {
     const info = JSON.parse(fs.readFileSync(file, 'utf8'));
     return info?.from === legacyName && typeof info.pinnedVulkan === 'boolean' ? info : null;
   } catch { return null; }
+}
+
+function migrationWarnings(profile) {
+  const info = migrationInfo(profile);
+  if (!Array.isArray(info?.skippedIndexes)) return [];
+  return info.skippedIndexes
+    .filter(item => item && typeof item.file === 'string' && typeof item.backup === 'string')
+    .map(item => `旧索引 ${item.file} 格式损坏，迁移时已无损备份为 ${item.backup}，可从原 DLL 重新导入。`);
 }
 
 function migratedLegacyDir(profile) {
@@ -82,26 +90,55 @@ function vulkanDirectory(profile) {
   return current;
 }
 
-function relocateIndex(file, source, target, pinnedVulkan) {
-  if (!fs.existsSync(file)) return;
-  const contents = fs.readFileSync(file, 'utf8');
-  let changed = false;
-  const index = JSON.parse(contents.replace(/^\uFEFF/, ''), (_key, value) => {
-    if (typeof value !== 'string') return value;
-    let url;
-    let original = value;
-    if (/^file:/i.test(value)) {
-      try { url = new URL(value); original = fileURLToPath(url); } catch { return value; }
+function copyCorruptIndexBackup(stage, file) {
+  for (let n = 0; n < 16; n++) {
+    const candidate = `${file}.corrupt-backup${n ? '-' + n : ''}`;
+    if (fs.lstatSync(candidate, {throwIfNoEntry:false})) continue;
+    fs.copyFileSync(file, candidate, fs.constants.COPYFILE_EXCL);
+    return path.relative(stage, candidate).replace(/\\/g, '/');
+  }
+  throw Error('Cannot create backup for damaged index: ' + path.basename(file));
+}
+
+function relocateIndex(file, source, target, pinnedVulkan, { optional = false, expectArray = false, rel = path.basename(file), stage = path.dirname(file) } = {}) {
+  let contents;
+  try { contents = fs.readFileSync(file, 'utf8'); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  let changed = contents.startsWith('\uFEFF');
+  let index;
+  try {
+    index = JSON.parse(contents.replace(/^\uFEFF/, ''), (_key, value) => {
+      if (typeof value !== 'string') return value;
+      let url;
+      let original = value;
+      if (/^file:/i.test(value)) {
+        try { url = new URL(value); original = fileURLToPath(url); } catch { return value; }
+      }
+      if (!path.isAbsolute(original)) return value;
+      const relative = path.relative(source, original);
+      if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return value;
+      if (pinnedVulkan && relative.split(path.sep)[0].toLowerCase() === 'reshade-vulkan') return value;
+      changed = true;
+      const relocated = path.join(target, relative);
+      return url ? pathToFileURL(relocated).href + url.search + url.hash : relocated;
+    });
+    const validType = expectArray ? Array.isArray(index) : Boolean(index && typeof index === 'object' && !Array.isArray(index));
+    if (!validType) throw new SyntaxError('Unexpected JSON root type');
+  } catch (cause) {
+    if (!(cause instanceof SyntaxError)) throw cause;
+    if (!optional) {
+      throw Object.assign(
+        new Error(`旧配置文件 ${rel} 格式损坏，已保留原目录未覆盖，请检查或修复后重试。`, { cause }),
+        { code: 'errProfileCorrupt', file: rel }
+      );
     }
-    if (!path.isAbsolute(original)) return value;
-    const rel = path.relative(source, original);
-    if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel)) return value;
-    if (pinnedVulkan && rel.split(path.sep)[0].toLowerCase() === 'reshade-vulkan') return value;
-    changed = true;
-    const relocated = path.join(target, rel);
-    return url ? pathToFileURL(relocated).href + url.search + url.hash : relocated;
-  });
+    const backup = copyCorruptIndexBackup(stage, file);
+    // 仅在暂存目录备份成功后重建活动索引，后续导入仍严格检查当前文件。
+    fs.writeFileSync(file, expectArray ? '[]' : '{}', 'utf8');
+    return { file: rel, backup, reason: 'invalid-json' };
+  }
   if (changed) fs.writeFileSync(file, JSON.stringify(index, null, 2), 'utf8');
+  return null;
 }
 
 // The caller holds the old Electron singleton while taking the snapshot.
@@ -113,7 +150,7 @@ function migrateProfile(appData) {
   const existing = directoryEntries(target);
   if (hasAppData(existing)) return;
   const entries = directoryEntries(source);
-  if (!entries?.some(name => !ignored.has(name))) return;
+  if (!hasAppData(entries)) return;
   const stage = path.join(appData, '.' + userDataDirectory + '-profile-staging');
   const staged = directoryEntries(stage);
   if (staged) {
@@ -142,8 +179,13 @@ function migrateProfile(appData) {
         },
       });
     }
-    relocateIndex(path.join(stage, 'library.json'), source, target, pinnedVulkan);
-    relocateIndex(path.join(stage, 'neural-models', 'index.json'), source, target, pinnedVulkan);
+    relocateIndex(path.join(stage, 'library.json'), source, target, pinnedVulkan, { rel: 'library.json', stage });
+    const skippedModel = relocateIndex(path.join(stage, 'neural-models', 'index.json'), source, target, pinnedVulkan, {
+      optional: true, expectArray: true, rel: 'neural-models/index.json', stage,
+    });
+    if (skippedModel) {
+      fs.writeFileSync(path.join(stage, migrationFile), JSON.stringify({ from: legacyName, pinnedVulkan, skippedIndexes: [skippedModel] }));
+    }
     const atPublish = directoryEntries(target);
     if (hasAppData(atPublish)) throw Error('The destination profile changed during migration: ' + target);
     if (atPublish?.length) {
@@ -166,7 +208,7 @@ function claimApplicationProfile(app, data, handoff = false) {
   if (!app.setPath) return claim();
   const appData = app.getPath('appData');
   const target = userDataPath(appData), old = path.join(appData, legacyName);
-  if (!preview && !process.env.NEURALFRAME_USER_DATA && !hasAppData(directoryEntries(target)) && directoryEntries(old)) {
+  if (!preview && !process.env.NEURALFRAME_USER_DATA && !hasAppData(directoryEntries(target)) && hasAppData(directoryEntries(old))) {
     app.setPath('userData', old);
     if (!claim()) return false;
     try {
@@ -179,4 +221,4 @@ function claimApplicationProfile(app, data, handoff = false) {
   return claim();
 }
 
-module.exports = {userDataPath, defaultAppData, existingUserDataPath, legacyName, migrateProfile, claimApplicationProfile, migratedLegacyDir, relocateIndex, vulkanDirectory};
+module.exports = {userDataPath, defaultAppData, existingUserDataPath, legacyName, migrateProfile, claimApplicationProfile, migratedLegacyDir, migrationWarnings, relocateIndex, vulkanDirectory};

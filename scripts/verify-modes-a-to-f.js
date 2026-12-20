@@ -22,7 +22,9 @@ const backends = require('../src/core/backend-manager');
 const ini = require('../src/core/feeder-config');
 
 const ROOT = path.resolve(__dirname, '..');
-const PAYLOAD_DIR = path.join(ROOT, 'payload');
+const PAYLOAD_DIR = path.resolve(process.env.NEURALFRAME_TEST_PAYLOAD_DIR || path.join(ROOT, 'payload'));
+const {packs} = require('../src/core/runtime-catalog.json');
+const pin = (id, name) => packs.find(p => p.id === id).files.find(f => path.basename(f.path) === name).sha256;
 const RESULTS_DIR = path.join(ROOT, 'test-results');
 const HARNESS_DIR = path.join(RESULTS_DIR, 'dx12-controlled-harness');
 const USER_DATA_DIR = path.join(RESULTS_DIR, 'user-data-sandbox');
@@ -59,6 +61,37 @@ function sha256File(filePath) {
   return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
 }
 
+function snapshot(root, relative = '', files = Object.create(null)) {
+  for (const entry of fs.readdirSync(path.join(root,relative),{withFileTypes:true})) {
+    if (!relative && entry.name === '_DLSS5_Backup' && entry.isDirectory()) continue;
+    const rel = path.join(relative,entry.name);
+    if (entry.isDirectory()) snapshot(root,rel,files);
+    else if (entry.isFile()) files[rel] = sha256File(path.join(root,rel));
+    else throw Error(`发现非普通文件：${rel}`);
+  }
+  return files;
+}
+
+function modeFailures(result, mode, artifacts) {
+  const {neural,mfg,diagnostics} = result.status;
+  const checks = diagnostics.coExecution;
+  const nr = mode.neuralMode !== 'off', fg = mode.mfgMode !== 'off';
+  const errors = [];
+  if (!result.ok || result.neuralResult?.ok === false || result.mfgResult?.ok === false || result.mfgResult?.skipped) errors.push('配置应用失败或跳过');
+  if (!checks.backupCheck.ok || (fg && !checks.backupCheck.hasManifest)) errors.push('备份异常');
+  if (diagnostics.dllConflicts.some(c => c.severity === 'error') || diagnostics.combinedStatus === 'incompatible') errors.push('存在不兼容或 DLL 冲突');
+  // 原生 DLSS-G 不要求独立 Reflex 或 Streamline 文件，未启用的模块也不要求其运行时诊断通过。
+  if (neural.mode !== mode.neuralMode || artifacts.dlssnrPresent !== nr || artifacts.renodxDlss5AddonPresent !== nr ||
+      (nr && (!neural.installed || artifacts.dlssnrModelId !== '310.8.SF-v2' ||
+        artifacts.dlssnrSha256 !== pin('nr-3108','nvngx_dlssnr.dll') || !checks.bothActive))) errors.push('神经渲染状态或模型不符');
+  if (mfg.currentConfig.mode !== mode.mfgMode || artifacts.renodxMfgAddonPresent !== fg ||
+      (fg && (!mfg.currentConfig.installed || !mfg.currentConfig.recognizedBuild || !artifacts.dlssgValidNvidia ||
+        artifacts.dlssgSha256 !== pin('fg-modern','nvngx_dlssg.dll') || !checks.slChainCheck.ok ||
+        artifacts.iniForceMultiplier !== mode.mfgMode.slice(1) || artifacts.iniRuntimeSelectionMode !== '1' ||
+        diagnostics.dllConflicts.some(c => c.code === 'MFG_CONFIGURATION_UNVERIFIED')))) errors.push('补帧配置或运行库不符');
+  return errors;
+}
+
 async function runVerification() {
   fs.mkdirSync(RESULTS_DIR, { recursive: true });
   fs.rmSync(HARNESS_DIR, { recursive: true, force: true });
@@ -68,14 +101,13 @@ async function runVerification() {
 
   // 1. 创建可控的 64-bit DirectX 12 单机测试程序环境
   const exePath = path.join(HARNESS_DIR, 'RenderTestDX12.exe');
-  writePe(exePath, { bitness: 64, imports: ['d3d12.dll', 'dxgi.dll'] });
+  writePe(exePath, { bitness: 64, text: 'D3D12CreateDevice', size: 131072 });
   const stockDlssPath = path.join(HARNESS_DIR, 'nvngx_dlss.dll');
-  writePe(stockDlssPath, {
-    bitness: 64,
-    version: [3, 7, 20, 0],
-    versionStrings: { FileVersion: '3.7.20.0', ProductName: 'NVIDIA DLSS' }
-  });
-  const stockDlssSha = sha256File(stockDlssPath);
+  fs.copyFileSync(path.join(PAYLOAD_DIR,'streamline/nvngx_dlss.dll'),stockDlssPath);
+  // 原生路线要求游戏先有可用的 DLSS-G 输入，关闭补帧并不意味着删除原始 DLL。
+  fs.copyFileSync(path.join(PAYLOAD_DIR,'streamline/nvngx_dlssg.dll'),path.join(HARNESS_DIR,'nvngx_dlssg.dll'));
+  const original = snapshot(HARNESS_DIR);
+  const stockDlssSha = original['nvngx_dlss.dll'];
 
   const hw = await combinedManager.detectHardwareEnvironment(true);
   const initialSmi = queryNvidiaSmiRealtime();
@@ -215,6 +247,7 @@ async function runVerification() {
   for (const m of modeConfigs) {
     const t0 = Date.now();
     const applyRes = await combinedManager.applyCombinedConfiguration(HARNESS_DIR, {
+      apiOverride: 'd3d12',
       neuralMode: m.neuralMode,
       mfgMode: m.mfgMode,
       runtimeStack: m.runtimeStack,
@@ -279,12 +312,15 @@ async function runVerification() {
       realtimeGpuTelemetry: smi,
       pipelinePerformanceAnalysis: m.pipelineAnalysis
     });
+    const row = modeResults.at(-1);
+    row.failures = modeFailures(applyRes,m,row.deployedArtifacts);
   }
 
   // 测试一键还原并校验字节级完整性
-  const restored = await backends.restore(HARNESS_DIR);
-  const postRestoreFiles = fs.readdirSync(HARNESS_DIR).sort();
-  const postRestoreDlssSha = sha256File(stockDlssPath);
+  const restored = await backends.restore(HARNESS_DIR,undefined,undefined,{userDataDir:USER_DATA_DIR});
+  const after = snapshot(HARNESS_DIR);
+  const changed = [...new Set([...Object.keys(original),...Object.keys(after)])].filter(rel => original[rel] !== after[rel]);
+  const activeDeployment = !!backends.readManifest(HARNESS_DIR) || require('../src/core/file-journal').hasPendingRecovery(HARNESS_DIR);
 
   const report = {
     generatedAt: new Date().toISOString(),
@@ -294,12 +330,11 @@ async function runVerification() {
     modes: modeResults,
     rollbackVerification: {
       restored,
-      remainingFiles: postRestoreFiles,
+      remainingFiles: Object.keys(after).sort(),
+      changed, activeDeployment,
       stockDlssSha256Before: stockDlssSha,
-      stockDlssSha256After: postRestoreDlssSha,
-      byteIdentical: stockDlssSha === postRestoreDlssSha &&
-        !fs.existsSync(path.join(HARNESS_DIR, 'nvngx_dlssnr.dll')) &&
-        !fs.existsSync(path.join(HARNESS_DIR, 'renodx-mfgunlock.addon64'))
+      stockDlssSha256After: after['nvngx_dlss.dll'] || null,
+      byteIdentical: changed.length === 0
     }
   };
 
@@ -307,9 +342,12 @@ async function runVerification() {
   fs.writeFileSync(jsonPath, JSON.stringify(report, null, 2), 'utf8');
   console.log(`Verification report written to ${jsonPath}`);
   console.log(`Rollback byte-identical: ${report.rollbackVerification.byteIdentical}`);
+  const failures = modeResults.flatMap(row => row.failures.map(message => `${row.modeId}: ${message}`));
+  if (restored !== true || activeDeployment || changed.length) failures.push(`回滚失败或残留：${changed.join(', ')}`);
+  if (failures.length) throw Error(failures.join('\n'));
 }
 
-runVerification().catch((err) => {
+if (require.main === module) runVerification().catch((err) => {
   console.error(err);
   process.exit(1);
 });

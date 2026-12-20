@@ -1192,7 +1192,7 @@ async function scanGame(gameDir, preferredExe) {
     install,
     // A retired manifest whose files are still in the game counts: the button
     // used to go dead in exactly the case where it is needed most (#325).
-    hasBackup: fs.existsSync(activeManifest) || Boolean(recoverable)
+    hasBackup: fs.existsSync(activeManifest) || require('./file-journal').hasPendingRecovery(gameDir) || Boolean(recoverable)
   };
 }
 
