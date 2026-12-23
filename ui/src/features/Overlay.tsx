@@ -274,8 +274,11 @@ export function Overlay({
     if (hotkey) capture.current?.focus();
   }, [Boolean(hotkey)]);
   useEffect(() => {
-    if (!active) setPreviewOpen(false);
-  }, [active]);
+    if (!active && !busy) {
+      setPreviewOpen(false);
+      setHotkey(null);
+    }
+  }, [active, busy]);
 
   const save = async (patch: Partial<OverlayPrefs>, scope: SaveScope) => {
     if (locked.current) return false;
@@ -870,7 +873,7 @@ export function Overlay({
           </>
         )}
       </section>
-      {previewOpen && prefs && currentAppearance && (
+      {active && previewOpen && prefs && currentAppearance && (
         <Modal
           title={t("外观预览")}
           className="overlay-preview-modal"
@@ -980,7 +983,7 @@ export function Overlay({
           </div>
         </Modal>
       )}
-      {hotkey && (
+      {active && hotkey && (
         <Modal
           title={t("更改面板快捷键")}
           closeDisabled={busy}

@@ -6,7 +6,7 @@
 const fs = require('./preview-fs').fs;
 const path = require('path');
 const { resolvePayloadDir } = require('./payload-root');
-const { PROVIDERS, RANKFTW_NR_SFV2, RANKFTW_NR_310916 } = require('./component-definitions');
+const { RANKFTW_NR_SFV2, RANKFTW_NR_310916 } = require('./component-definitions');
 const crypto = require('crypto');
 const pe = require('./pe');
 const journal = require('./file-journal');
@@ -149,8 +149,8 @@ const MODEL_DATABASE = Object.freeze([
   Object.freeze({
     id: '310.8.SF-v2',
     catalogDate: '2026-09-25',
-    name: '310.8.SF-v2 · SmarterGamers',
-    upstreamRepo: PROVIDERS['smartergamers-nr'].repo,
+    name: '310.8.SF-v2 · NeuralFrame',
+    upstreamRepo: require('./runtime-catalog.json').packs.find(p=>p.id==='nr-3108').upstreams[0].name,
     role: 'latest_compatible',
     version: '310.8.0.0',
     sha256: '8270b350cd82de5ce89806872cdd6b6a9249b80836b91bbeb3573470744cc206',

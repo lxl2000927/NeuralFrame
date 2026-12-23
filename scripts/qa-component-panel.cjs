@@ -41,8 +41,8 @@ const snapshot = {
   packages: components.map((id) => ({
     id: id + "-old",
     component: id,
-    version: "QA previous",
-    source: "QA",
+    version: id === "mfg-renodx" ? "1.12.0" : "QA previous",
+    source: id === "mfg-renodx" ? "mavismmg/MFGAdaUnlock-RenoDx" : "QA",
     present: true,
     compatibility: available,
   })),
@@ -71,7 +71,7 @@ const snapshot = {
         component: "reshade",
         provider: "reshade",
         repo: "crosire/reshade",
-        tag: "QA-history-" + i,
+        tag: "QA-history-1.0." + i,
         releaseOnly: true,
         downloadable: false,
       })),
@@ -143,6 +143,39 @@ const snapshot = {
     const first = catalog.locator('[data-component="mfg-renodx"]'),
       toggle = first.locator(".component-history-toggle");
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(toggle).toContainText("其他版本");
+    await expect(catalog.getByText("自动匹配")).toHaveCount(0);
+    const labels = first.locator(".component-version-label strong");
+    const sorted = ["1.12.0", "1.9.0", "1.5.5"];
+    await expect(labels).toHaveText(["1.12.0"]);
+    await toggle.click();
+    await expect(labels).toHaveText(sorted);
+    await first.locator(".component-name").first().click();
+    const detailVersion = drawer.locator(".component-essentials strong");
+    await expect(detailVersion).toHaveText("1.12.0");
+    await p.keyboard.press("Alt+ArrowDown");
+    await expect(detailVersion).toHaveText("1.9.0");
+    await p.keyboard.press("Alt+ArrowDown");
+    await expect(detailVersion).toHaveText("1.5.5");
+    await p.keyboard.press("Escape");
+    await expect(drawer).toHaveCount(0);
+    await toggle.click();
+    await expect(labels).toHaveText(["1.12.0"]);
+    const search = catalog.getByRole("searchbox", { name: "搜索组件" });
+    await search.fill("mfg-renodx");
+    await expect(labels).toHaveText(sorted);
+    await search.fill("");
+    await expect(labels).toHaveText(["1.12.0"]);
+    const filters = catalog.getByRole("button", {name:"筛选", exact:true});
+    await filters.click();
+    const source = catalog.getByRole("combobox", {name:"来源筛选"});
+    await source.click();
+    await p.getByRole("option", {name:"mavismmg/MFGAdaUnlock-RenoDx", exact:true}).click();
+    await expect(labels).toHaveText(sorted.slice(0,2));
+    await source.click();
+    await p.locator('.select-popup [role="option"][data-value="all"]').click();
+    await filters.click();
+    await expect(labels).toHaveText(["1.12.0"]);
     const aligned = await catalog
       .locator(".component-history-toggle")
       .evaluateAll((items) =>
@@ -171,7 +204,6 @@ const snapshot = {
     await expect(history.nth(initialCount).locator(".component-history-name")).toBeFocused();
     // Searching must see versions that have never been rendered.
     await reshadeToggle.click();
-    const search = catalog.getByRole("searchbox", { name: "搜索组件" });
     await search.fill("abcde");
     await search.scrollIntoViewIfNeeded();
     const field = catalog.locator(".library-search");
@@ -200,9 +232,9 @@ const snapshot = {
     await expect(catalog.locator(".component-list")).toHaveAttribute("aria-busy", "false");
     assert.ok(await original.evaluate(el => el.isConnected), "Refining the same matches keeps the existing history row");
     await original.dispose();
-    await search.fill("QA-history-114");
+    await search.fill("QA-history-1.0.57");
     await expect(history).toHaveCount(1);
-    await expect(history).toContainText("QA-history-114");
+    await expect(history).toContainText("QA-history-1.0.57");
     await search.fill("");
     await expect(reshadeToggle).toHaveAttribute("aria-expanded", "false");
     await reshadeToggle.click();
@@ -212,6 +244,9 @@ const snapshot = {
       await expect.poll(() => history.count()).toBeGreaterThan(previous);
     }
     await expect(history).toHaveCount(117);
+    await expect(reshade.locator(".component-version-label strong")).toHaveText([
+      "QA 1", ...Array.from({length:115}, (_,i) => "QA-history-1.0." + (114 - i)), "QA previous",
+    ]);
     await p.emulateMedia({reducedMotion:"no-preference"});
     const closing = await reshade.evaluate(async group => {
       const trigger = group.querySelector(".component-history-toggle");
@@ -271,7 +306,8 @@ const snapshot = {
     assert.ok(await p.evaluate(() => document.querySelector(".component-drawer")?.contains(document.activeElement)), "Shift+Tab remains inside the drawer");
     await p.keyboard.press("Tab");
     assert.ok(await closeDetails.evaluate(el => el === document.activeElement), "Tab wraps back to the first drawer control");
-    await expect(drawer.locator('.component-support-badge[data-state="unsupported"]')).toHaveText("待适配");
+    await expect(drawer.locator('.component-support-badge[data-state="unsupported"]')).toHaveText("未验证");
+    await expect(drawer.locator(".component-verdict")).toContainText("仅指 NeuralFrame");
     await expect(drawer.locator(".component-project-evidence")).toContainText(
       "RTX 30",
     );

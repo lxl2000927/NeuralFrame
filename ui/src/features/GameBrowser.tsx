@@ -9,6 +9,7 @@ import { getBridge } from "../bridge";
 import { displayGameName, groupByLauncher, launcherLabel } from "../domain";
 import { locale, t } from "../i18n";
 import { onWindowVisibility, windowHidden } from "../windowVisibility";
+import { readStorage, writeStorage } from "../storage.ts";
 import type { Game } from "../types";
 import { gameMenuEvents, type GameMenuHandler } from "../GameCard";
 import * as filters from "../../../src/shared/game-filters.js";
@@ -208,7 +209,7 @@ export function GameBrowser({
       : clampWidth(current.startWidth + clientX - current.startX, current);
     if (width !== current.startWidth) {
       displayWidth(width);
-      localStorage.setItem(widthKey, String(width));
+      writeStorage(widthKey, String(width));
     } else {
       // A cancelled first drag must leave the responsive default intact.
       asideRef.current?.style.setProperty("--game-list-width", current.initialStyle);
@@ -218,7 +219,7 @@ export function GameBrowser({
   useLayoutEffect(() => {
     const list = asideRef.current!;
     const searchBar = searchBarRef.current!;
-    const saved = Number(localStorage.getItem(widthKey));
+    const saved = Number(readStorage(widthKey));
     if (Number.isFinite(saved) && saved >= 150 && saved <= 520) displayWidth(saved);
     const sync = () => {
       if (!list.offsetWidth) return;
@@ -580,7 +581,7 @@ export function GameBrowser({
         event.preventDefault();
         const width = clampWidth(asideRef.current.offsetWidth + (event.key === "ArrowRight" ? 16 : -16), widthLimits(asideRef.current));
         displayWidth(width);
-        localStorage.setItem(widthKey, String(width));
+        writeStorage(widthKey, String(width));
       }} />
     </>
   );

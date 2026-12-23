@@ -5,6 +5,7 @@ import type { RuntimeOverlayReading, runtimeReadings, RuntimeSnapshot } from "./
 import { frameModeLabel } from "./PendingSetting";
 import { Facts, type Fact } from "./TechnicalFacts";
 import { sampleTime } from "./RuntimeComparison";
+import { formatStandaloneValue } from "./standaloneProfile";
 import "./RuntimeTelemetry.css";
 
 export function RuntimeTelemetry({
@@ -47,19 +48,60 @@ export function RuntimeTelemetry({
     const hasKpi = requested || fps;
     const freshnessText = ageMs == null ? null
       : ageMs < 5000 ? t("刚刚更新") : t("{0} 秒前更新", [Math.floor(ageMs / 1000)]);
+    const isStandalone = Boolean(status?.launcherProtected || result.standalone);
+    const liveStandalone = readings.standalone;
+    const standaloneActual = keyId === "nr" && sample.output && liveStandalone?.actual ? liveStandalone.actual : null;
+    const standaloneStack = keyId === "mfg" ? liveStandalone?.stack : null;
+    const presentations = keyId === "mfg" && sample.timed && data.providerPresentations != null
+      ? data.providerPresentations : null;
+    const dynamicSupport = keyId === "mfg" && sample.timed && data.requestedMode === "dynamic"
+      ? (data.dynamicSupported == null ? "等待运行库确认" : data.dynamicSupported ? "运行库支持" : "当前运行库不支持，未作为动态生效")
+      : null;
+    const loaderModule = isStandalone ? loaded(/^version\.dll$/i) : undefined;
+    const nrPlugins = loaded(/^renodx-dlss5?\.|^dlss5-feed\./i);
+    const nrHosts = loaded(/^reshade\d*\.dll$|^optiscaler\.dll$/i);
+    const mfgPlugins = loaded(/^renodx-mfg|^(?:rtxmfg|mfgunlocker|dlssg_for_sm86)\./i);
     const facts: Fact[] = keyId === "nr" ? [
       ["磁盘模型", current?.model, true],
       ["模型模块", loaded(/^nvngx_dlssnr\.dll$/i)],
-      ["渲染插件", loaded(/^renodx-dlss5?\.|^dlss5-feed\./i)],
-      ["插件宿主", loaded(/^reshade\d*\.dll$|^optiscaler\.dll$/i)],
+      ...(isStandalone
+        ? [
+            ["独立加载器", loaderModule] as Fact,
+            ...(nrPlugins ? [["渲染插件", nrPlugins] as Fact] : []),
+            ...(nrHosts ? [["插件宿主", nrHosts] as Fact] : []),
+          ]
+        : [
+            ["渲染插件", nrPlugins] as Fact,
+            ["插件宿主", nrHosts] as Fact,
+          ]),
       ["CUDA 架构", status?.hardware?.gpu?.architecture?.sm && "sm_" + status.hardware.gpu.architecture.sm],
       ["推理输出", sample.output ? t("已观察到神经渲染输出") : t("暂无有效采样"), false, sample.output ? "ok" : "muted"],
+      ...(standaloneActual ? [[
+        "实际工作参数",
+        `${formatStandaloneValue("dlss5HookStage", standaloneActual.stage, t)} · ${standaloneActual.scale}% · ${standaloneActual.extentWidth}×${standaloneActual.extentHeight} · ${t("推理 {0} 次", [standaloneActual.passes])}${standaloneActual.gpuMs >= 0 ? ` · GPU ${standaloneActual.gpuMs.toFixed(2)} ms` : ""}`,
+        true,
+        "ok",
+      ] as Fact] : []),
+      ...(isStandalone && liveStandalone?.pending ? [["参数状态", t("参数等待应用 · 回读值尚未生效"), false, "warn"] as Fact] : []),
     ] : [
       ["补帧模块", loaded(/^nvngx_dlssg\.dll$|^libxess_fg\.dll$/i)],
-      ["补帧插件", loaded(/^renodx-mfg|^(?:rtxmfg|mfgunlocker|dlssg_for_sm86)\./i)],
+      ...(isStandalone
+        ? [
+            ["独立加载器", loaderModule] as Fact,
+            ...(mfgPlugins ? [["补帧插件", mfgPlugins] as Fact] : []),
+          ]
+        : [["补帧插件", mfgPlugins] as Fact]),
       ["已保存倍率", current?.savedMode && frameModeLabel(current.savedMode)],
       ["待应用倍率", pendingMode != null ? frameModeLabel(pendingMode) : undefined, false, "warn"],
       ["插件接受", !requested && current?.applied ? frameModeLabel(current.applied) : undefined],
+      ...(presentations != null ? [["实际呈现", t("{0} 帧", [presentations]), false, "ok"] as Fact] : []),
+      ...(dynamicSupport ? [["动态补帧支持", t(dynamicSupport), false,
+        dynamicSupport === "运行库支持" ? "ok" : dynamicSupport.includes("不支持") ? "warn" : "muted"] as Fact] : []),
+      ...(standaloneStack ? [[
+        "实际加载运行库",
+        <>DLSS FG <span data-copyable={!!standaloneStack.fg}>{standaloneStack.fg || "—"}</span> / Streamline <span data-copyable={!!standaloneStack.streamline}>{standaloneStack.streamline || "—"}</span>{standaloneStack.ota && <> · NVIDIA OTA</>}</>,
+        false,
+      ] as Fact] : []),
       ["帧率采样", fps ? sampleTime(fps.at) : t(readings.fpsPending || (readings.fpsExpired ? "帧率采样已过期" : "暂无有效采样")), false, fps ? "accent" : "muted"],
     ];
     const evidenceCopied = copiedKey === `ev:${keyId}`;
@@ -132,7 +174,7 @@ export function RuntimeTelemetry({
         <div className="runtime-card-foot">
           {freshnessText && <small className="runtime-freshness" data-aging={aging || undefined}>{freshnessText}</small>}
         </div>
-        {!unmatched && data.evidence && (
+        {!unmatched && !stale && !sample.pending && !missingTime && data.evidence && (
           <details className="runtime-evidence-details">
             <summary>
               <ChevronRight size={12} aria-hidden="true" />

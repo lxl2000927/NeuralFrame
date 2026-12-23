@@ -2,12 +2,13 @@ import { t, dateTime } from "../i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FileUp, HardDrive, Trash2, Globe, GitBranch, ChevronDown, ChevronRight, History, RefreshCw, TriangleAlert, Info } from "lucide-react";
 import { getBridge } from "../bridge";
+import { readDownloadSources, saveDownloadSources, subscribeDownloadSources } from "../downloadSources.ts";
 import { useWindowReturn } from "../useWindowReturn";
 import { Checkbox, Empty, Loading, Modal, Select } from "../components";
 import { errorText, size } from "../domain";
 import { LibraryComponents } from "./LibraryComponents";
 import { ComponentAccess, VersionSource, useTimeLeft } from "./ComponentAccess";
-import { catalogAdditionResolver, groupLibrary, latestSourceAdditions, updateReadiness } from "./libraryCatalog";
+import { buildLabel, catalogAdditionResolver, groupLibrary, latestSourceAdditions, updateReadiness } from "./libraryCatalog";
 import {
   INVALID_TOKEN_ERROR,
   RATE_LIMIT_ERROR,
@@ -21,7 +22,13 @@ import type { Run } from "./Games";
 
 function additionReadiness(resolve:ReturnType<typeof catalogAdditionResolver>, item:ComponentAddition, gpu:{sm?:string|null;nvidiaPresent?:boolean|null}) {
   const match = resolve(item);
-  return t(match ? updateReadiness(match.row,gpu.sm || null,gpu.nvidiaPresent) : "待核验");
+  return t(match ? updateReadiness(match.row,gpu.sm || null,gpu.nvidiaPresent) : "未验证");
+}
+
+function additionBuildTag(resolve:ReturnType<typeof catalogAdditionResolver>, item:ComponentAddition) {
+  const match = resolve(item);
+  const label = match ? buildLabel(match.row) : "";
+  return label ? t(label) : "";
 }
 
 const noCandidates: Updates["candidates"] = [];
@@ -106,6 +113,7 @@ export function Library({
     [rev, setRev] = useState(0);
   const [checking, setChecking] = useState(false),
     [updates, setUpdates] = useState<Updates | null>(null);
+  const checkingRef = useRef(false);
   const [importComponent, setImportComponent] = useState("");
   const [importOpen, setImportOpen] = useState(false);
   const [viewingAdditions, setViewingAdditions] = useState<(ComponentAdditions & {sourceSummary?:boolean}) | null>(null);
@@ -137,7 +145,7 @@ export function Library({
   const [importError, setImportError] = useState("");
   const [gpu, setGpu] = useState<{sm?: string | null; nvidiaPresent?: boolean | null}>({});
   const showVersions=!!viewingAdditions;
-  const resolveRecent = useMemo(()=>catalogAdditionResolver(showVersions && data ? groupLibrary(data,updates?.candidates || noCandidates) : []),[showVersions,data,updates]);
+  const resolveRecent = useMemo(()=>catalogAdditionResolver(showVersions && data ? groupLibrary(data,updates?.candidates || noCandidates,false,updates?.withdrawn) : []),[showVersions,data,updates]);
   const importing = active && importOpen;
   const returnRevision = useWindowReturn(active, busy || importing || checking);
   const closeImport = () => {
@@ -235,6 +243,8 @@ export function Library({
   const cacheComponents = [...new Set(cache?.packages.map(row=>row.component)||[])];
   const checkUpdates = useCallback(
     async (notify = true, definitions?: LibraryData["definitions"]) => {
+      if (checkingRef.current) return;
+      checkingRef.current = true;
       setChecking(true);
       try {
         const r = await getBridge().libraryCheck(notify);
@@ -252,12 +262,12 @@ export function Library({
           const fresh = r.freshAdditions || [];
           let actions: NoticeAction[] | undefined;
           if (fresh.length) {
-            const resolve = catalogAdditionResolver(groupLibrary(data || {packages:[],runtimePacks:[]},r.candidates));
+            const resolve = catalogAdditionResolver(groupLibrary(data || {packages:[],runtimePacks:[]},r.candidates,false,r.withdrawn));
             const single = fresh.length === 1;
             releaseNotice = single ? t("发现新版本 · {0}", [additionLabel(fresh[0], definitions)]) : additionsSummary(fresh);
             actions = fresh.slice(0, 3).map(item => ({
               label: single ? item.assetName || t("查看版本") : additionLabel(item, definitions),
-              detail: [additionReadiness(resolve,item,gpu),single ? item.repo : item.assetName || item.repo].join(" · "),
+              detail: [additionReadiness(resolve,item,gpu),additionBuildTag(resolve,item),single ? item.repo : item.assetName || item.repo].filter(Boolean).join(" · "),
               onClick: () => locate(item),
             }));
             if (fresh.length > 3) {
@@ -277,7 +287,7 @@ export function Library({
           const summary = [releaseNotice, sourceNotice].filter(Boolean).join(" ");
           if (!fresh.length && r.candidates.length) {
             const items=latestSourceAdditions(r.candidates);
-            if (items.length) actions=[{label:t("查看版本适配状态"),onClick:()=>{
+            if (items.length) actions=[{label:t("查看验证状态"),onClick:()=>{
               navigate("library");
               setViewingAdditions({checkedAt:r.checkedAt || "",items,sourceSummary:true});
             }}];
@@ -287,6 +297,7 @@ export function Library({
       } catch (e) {
         message(errorText(e), "error");
       } finally {
+        checkingRef.current = false;
         setChecking(false);
       }
     },
@@ -372,7 +383,7 @@ export function Library({
       </DownloadSources>
       {!data && toolbar}
       {active && viewingAdditions && (
-        <Modal title={viewingAdditions.sourceSummary ? "版本适配状态" : "最近新增"} onClose={() => setViewingAdditions(null)}>
+        <Modal title={viewingAdditions.sourceSummary ? "组件版本验证状态" : "最近新增"} onClose={() => setViewingAdditions(null)}>
           {viewingAdditions.items.length ? <>
             <p className="recent-additions-summary">
               {viewingAdditions.sourceSummary ? t("各发布源最近收录的版本") : additionsSummary(viewingAdditions.items)} <small>{viewingAdditions.checkedAt && dateTime(viewingAdditions.checkedAt)}</small>
@@ -381,7 +392,7 @@ export function Library({
               <li key={JSON.stringify([item.component, item.repo, item.tag, item.version, item.assetName])}>
                 <button type="button" onClick={() => locate(item)}>
                   <span><strong>{additionLabel(item, data?.definitions)}</strong>
-                    <small>{additionReadiness(resolveRecent,item,gpu)}</small>
+                    <small>{[additionReadiness(resolveRecent,item,gpu), additionBuildTag(resolveRecent,item)].filter(Boolean).join(" · ")}</small>
                     <small>{[item.repo, item.tag !== item.version && item.tag, item.assetName].filter(Boolean).join(" · ")}</small>
                   </span><ChevronRight size={16} aria-hidden="true" />
                 </button>
@@ -476,6 +487,7 @@ export function Library({
               active={active}
               data={data}
               candidates={updates?.candidates || noCandidates}
+              withdrawn={updates?.withdrawn}
               recentAdditions={recent?.items}
               locateAddition={location}
               busy={busy}
@@ -509,7 +521,9 @@ function VersionRemoval({onClose, onRemoved}: {onClose:()=>void; onRemoved:(coun
   const [selected, setSelected] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState(false);
-  const [error, setError] = useState("");
+  const deletingRef = useRef(false);
+  const [loadError, setLoadError] = useState("");
+  const [removeError, setRemoveError] = useState("");
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     let active = true;
@@ -517,53 +531,81 @@ function VersionRemoval({onClose, onRemoved}: {onClose:()=>void; onRemoved:(coun
     getBridge().libraryRemovalVersions().then(result => {
       if (!active) return;
       if (!result.ok) throw Error(libraryError(result, t("无法读取本地版本")));
-      setVersions(result.versions || []);
-    }).catch(cause => { if (active) setError(errorText(cause)); })
+      const nextVersions = result.versions || [];
+      const removable = new Set(nextVersions.filter(v => !v.reason).map(v => v.id));
+      setVersions(nextVersions);
+      setSelected(current => current.filter(id => removable.has(id)));
+      setLoadError("");
+    }).catch(cause => { if (active) setLoadError(errorText(cause)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [revision]);
+  const listStale = loading || Boolean(loadError);
+  const removableIds = useMemo(() => new Set(versions.filter(v => !v.reason).map(v => v.id)), [versions]);
+  const validSelected = useMemo(() => selected.filter(id => removableIds.has(id)), [selected, removableIds]);
+  const canSubmit = !deleting && !listStale && validSelected.length > 0;
   const remove = async () => {
+    const targets = versions.filter(v => !v.reason && selected.includes(v.id)).map(v => v.id);
+    if (deletingRef.current || deleting || listStale || !targets.length) return;
+    deletingRef.current = true;
     setDeleting(true);
+    setRemoveError("");
     try {
-      const result = await getBridge().libraryRemoveVersions(selected);
+      const result = await getBridge().libraryRemoveVersions(targets);
       if (!result.ok) throw Error(libraryError(result, t("删除版本失败")));
       onRemoved(result.removedVersions || 0, result.warning);
     } catch (cause) {
       setSelected([]);
-      setError(errorText(cause));
-      setVersions([]);
+      setRemoveError(errorText(cause));
       setRevision(old => old + 1);
-    } finally { setDeleting(false); }
+    } finally {
+      deletingRef.current = false;
+      setDeleting(false);
+    }
   };
   return <Modal title="删除版本" closeDisabled={deleting} onClose={() => !deleting && onClose()} footer={<>
     <button type="button" disabled={deleting} onClick={onClose}>{t("取消")}</button>
-    <button type="button" className="danger" disabled={loading || deleting || !selected.length} onClick={() => void remove()}>
-      {t("删除所选版本（{0}）", [selected.length])}
+    <button type="button" className="danger" disabled={!canSubmit} onClick={() => void remove()}>
+      {t("删除所选版本（{0}）", [listStale ? 0 : validSelected.length])}
     </button>
   </>}>
     <p>{t("勾选要从本机删除的组件版本。游戏或回滚记录引用的版本会受到保护。")}</p>
-    {error && <p className="error" role="alert">{error}</p>}
-    {loading ? <Loading/> : versions.length ? <div className="cache-table"><table>
+    {removeError && <p className="error" role="alert">{removeError}</p>}
+    {loadError && (
+      <p className="error" role="alert">
+        {loadError}
+        {!loading && (
+          <>{" "}<button type="button" onClick={() => setRevision(old => old + 1)}>{t("重试")}</button></>
+        )}
+      </p>
+    )}
+    {loading && !versions.length ? <Loading/> : versions.length ? <div className="cache-table"><table>
       <thead><tr><th>{t("组件 / 版本")}</th><th>{t("处理方式")}</th></tr></thead>
       <tbody>{versions.map(v => <tr key={v.id}>
-        <td><label><Checkbox disabled={deleting || !!v.reason}
-          checked={selected.includes(v.id)} onChange={on => { setSelected(current => on ? [...current,v.id] : current.filter(id => id !== v.id)); }}/>
+        <td><label><Checkbox disabled={deleting || listStale || !!v.reason}
+          checked={!listStale && validSelected.includes(v.id)} onChange={on => {
+            if (deleting || listStale || v.reason) return;
+            setSelected(current => on ? (current.includes(v.id) ? current : [...current, v.id]) : current.filter(id => id !== v.id));
+          }}/>
           <span>{t(v.name)} · {v.version}</span></label>
           {v.source && <small className="version-removal-source">{t(v.source)}</small>}</td>
         <td>{t(v.reason || "可删除")}</td>
       </tr>)}</tbody>
-    </table></div> : !error && <p>{t("暂无本地版本。")}</p>}
+    </table></div> : !loadError && <p>{t("暂无本地版本。")}</p>}
   </Modal>;
 }
 
 function DownloadSources({ message, children }: { message: MessageFn; children: React.ReactNode }) {
   const [open,setOpen] = useState(false);
-  const [saved,setSaved] = useState(()=>({
-    mirror:localStorage.getItem("neuralframe.githubMirror") || "",
-    priority:localStorage.getItem("neuralframe.downloadSourcePriority") === "official" ? "official" : "mirror"
-  }));
+  const [saved,setSaved] = useState(readDownloadSources);
   const [draft,setDraft] = useState(saved);
   const [error,setError] = useState("");
+  useEffect(() => subscribeDownloadSources(() => {
+    const next = readDownloadSources();
+    setSaved(next);
+    setDraft(next);
+    setError("");
+  }), []);
   const prefix = draft.mirror.trim();
   const changed = prefix !== saved.mirror || draft.priority !== saved.priority;
   const save = (event: React.FormEvent<HTMLFormElement>) => {
@@ -577,11 +619,14 @@ function DownloadSources({ message, children }: { message: MessageFn; children: 
         return;
       }
     }
-    const next = {...draft,mirror:prefix};
-    if (prefix) localStorage.setItem("neuralframe.githubMirror",prefix);
-    else localStorage.removeItem("neuralframe.githubMirror");
-    localStorage.setItem("neuralframe.downloadSourcePriority",next.priority);
-    setSaved(next);setDraft(next);setError("");
+    const result = saveDownloadSources({ mirror: prefix, priority: draft.priority });
+    setSaved(result.active);
+    if (!result.ok) {
+      setError(t("无法保存下载设置，当前仍沿用已生效配置。请检查本机存储空间或权限后重试。"));
+      return;
+    }
+    setDraft(result.active);
+    setError("");
     message(t("下载设置已保存。"), "ok");
   };
   return <details className="source-settings" onToggle={e=>setOpen(e.currentTarget.open)}>
@@ -593,7 +638,7 @@ function DownloadSources({ message, children }: { message: MessageFn; children: 
           onChange={e=>{setDraft({...draft,mirror:e.target.value});setError("");}}/></label>
       {error && <p className="error" id="mirror-input-error" role="alert">{error}</p>}
       <fieldset className="source-options" disabled={!prefix}><legend>{t("下载源优先级")}</legend>
-        {[["official","GitHub 优先","失败时使用镜像"],["mirror","镜像优先","失败时使用 GitHub"]].map(([id,title,hint])=>
+        {([["official","GitHub 优先","失败时使用镜像"],["mirror","镜像优先","失败时使用 GitHub"]] as const).map(([id,title,hint])=>
           <label key={id}><input type="radio" name="download-source" value={id} checked={(prefix ? draft.priority : "official")===id}
             onChange={()=>setDraft({...draft,priority:id})}/><span><strong>{t(title)}</strong><small>{t(hint)}</small></span></label>)}
       </fieldset>

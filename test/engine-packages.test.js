@@ -68,7 +68,7 @@ test('payload: new recommended payloads and explicit library versions resolve on
     const selected=await engines.resolve({component,packageId:pkg.id,userDataDir:f.library.userData,payloadDir:payload.root});
     assert.equal(selected.version,engines.recommended(component).version);assert.equal(selected.packageId,pkg.id);
     assert.ok(selected.noticePath);assert.equal(fs.existsSync(path.join(f.root,'game')),false);
-    await assert.rejects(engines.resolve({component:component==='encore'?'mfg-universal':'encore',packageId:pkg.id,userDataDir:f.library.userData}),/尚未适配/);
+    await assert.rejects(engines.resolve({component:component==='encore'?'mfg-universal':'encore',packageId:pkg.id,userDataDir:f.library.userData}),/所选包与目标组件不匹配/);
     const local=path.join(f.library.directory(pkg),name);const fd=fs.openSync(local,'r+');fs.writeSync(fd,Buffer.from([0]),0,1,0);fs.closeSync(fd);
     await assert.rejects(engines.resolve({component,packageId:pkg.id,userDataDir:f.library.userData}),/变化|缺失/);
   }
@@ -81,7 +81,7 @@ test('an engine notice is preserved without changing existing DLL package identi
   const second=await f.library.importPackage({component:'encore',files:{'rtx-encore.dll':dll,'THIRD-PARTY-NOTICES.md':notice}});
   assert.equal(first.id,second.id);assert.equal(second.files.length,2);assert.equal(f.library.catalog().packages.length,1);
   assert.equal(componentCompatibility(second).kind,'pending');
-  await assert.rejects(engines.resolve({component:'encore',packageId:second.id,userDataDir:f.library.userData}),/尚未适配/);
+  await assert.rejects(engines.resolve({component:'encore',packageId:second.id,userDataDir:f.library.userData}),/所选引擎版本未验证/);
   const mapped=await mapFiles(f.root,'encore');assert.equal(fs.readFileSync(mapped['THIRD-PARTY-NOTICES.md'],'utf8'),'test notice');
 });
 

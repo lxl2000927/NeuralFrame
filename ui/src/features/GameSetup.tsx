@@ -74,7 +74,7 @@ export function resolveSetup(details: Details, selection: SetupSelection | null,
   }
   const route = available.includes(wanted) ? wanted : recommended;
   const graphicsIssue = routeIssues.get(route);
-  const afmf = !selectable.length && available.includes("feeder") && !exe?.installIssue && !deploymentIssue && installRoutes.afmfDriverMode(target,hardware);
+  const afmf = !selectable.some(id => id !== "mfg-scene-feed") && available.includes("feeder") && !exe?.installIssue && !deploymentIssue && installRoutes.afmfDriverMode(target,hardware);
   return { exe, target, available, selectable, routeIssues, route, encoreIssue, graphicsIssue, afmf, protectedGame, recommended, recommendationReason, installed, ownsInstall, deploymentIssue };
 }
 
@@ -90,7 +90,7 @@ export function GameSetup({ dir, details, status, busy, selection, summaryContex
   const commonIssue = exe?.installIssue || deploymentIssue;
   const [saving, setSaving] = useState(false);
   const [prefSaved, setPrefSaved] = useState(false);
-  const [builds, setBuilds] = useState<{ builds: { version: string; label: string }[]; current: string } | null>(null);
+  const [builds, setBuilds] = useState<{ builds: { version: string; label: string; cached?: boolean }[]; current: string } | null>(null);
   const lock = useRef(false);
   // 旧保存仍要使缓存失效，但不能将发起时的选择写回新草稿。
   const currentSelection = useRef<SetupSelection | null | undefined>(selection);
@@ -128,7 +128,7 @@ export function GameSetup({ dir, details, status, busy, selection, summaryContex
   const classicGpuIssue = gpu?.nvidiaPresent === false && !protectedGame && ["native","feeder","renodx","optiscaler"].includes(route);
   const frameRoute = classicGpuIssue && recommended;
   const preferredRecommended = protectedGame ? undefined : recommended;
-  const routeOrder = ["native", "feeder", "optiscaler", "renodx", "anr", "anr-addon", "sm86", "sm86-delta", "xemfg", "xemfg-optiscaler", "optifg", "encore"];
+  const routeOrder = ["native", "feeder", "optiscaler", "renodx", "anr", "anr-addon", "sm86", "sm86-delta", "xemfg", "xemfg-optiscaler", "optifg", "mfg-scene-feed", "encore"];
   const orderedRoutes = protectedGame ? ["wuwa-proxy"] : [...new Set(available)].sort((a, b) => {
     const aRec = a === preferredRecommended ? 0 : a === installed ? 1 : 2;
     const bRec = b === preferredRecommended ? 0 : b === installed ? 1 : 2;
@@ -333,7 +333,7 @@ export function GameSetup({ dir, details, status, busy, selection, summaryContex
         {!protectedGame && route === "optiscaler" &&
           <label className="setup-field setup-wide"><span>{t("OptiScaler 构建版本")}</span>
             <Select label={t("OptiScaler 构建版本")} value={builds?.current || ""} disabled={!builds}
-              options={(builds?.builds || []).map(item => [item.version, t(item.label)])}
+              options={(builds?.builds || []).map(item => [item.version, item.cached === false ? t("{0} · 按需下载", [t(item.label)]) : t(item.label)])}
               onChange={value => void save(async () => {
                 const current = await getBridge().setOptiscalerBuild(dir, value);
                 if (!current) throw Error(t("保存失败"));

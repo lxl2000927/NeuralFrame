@@ -3,6 +3,9 @@ import { useListMotion } from "./useListMotion";
 import { useJobLog } from "./useJobLog";
 import { installDesktopGlass } from "./liquid-glass/desktop";
 import { applyMotionQuality, installBackgroundMotion, transitionTheme } from "./motion";
+import { readStorage, removeStorage, writeStorage } from "./storage.ts";
+import { resetDownloadSources } from "./downloadSources.ts";
+import { onWindowVisibility, windowHidden } from "./windowVisibility";
 import { readMotionQuality } from "./motionPreferences";
 import { t, useLanguage, setLanguage } from "./i18n";
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentType } from "react";
@@ -79,6 +82,26 @@ const noticeTone = (text: string): NoticeTone =>
       ? "ok"
       : "info";
 const noticeDuration = (tone: NoticeTone) => (tone === "error" ? 9000 : tone === "ok" ? 4000 : 5200);
+const TOAST_MIN_RESUME_MS = 1500;
+let toastWindowBlurred = false;
+let toastBlurWatcherInstalled = false;
+const toastBlurListeners = new Set<() => void>();
+function installToastBlurWatcher() {
+  if (toastBlurWatcherInstalled || typeof window === "undefined") return;
+  toastBlurWatcherInstalled = true;
+  const setBlurred = (next: boolean) => {
+    if (toastWindowBlurred === next) return;
+    toastWindowBlurred = next;
+    toastBlurListeners.forEach((fn) => fn());
+  };
+  window.addEventListener("blur", () => setBlurred(true));
+  window.addEventListener("focus", () => setBlurred(false));
+  document.addEventListener("pointerdown", () => setBlurred(false), true);
+  document.addEventListener("keydown", () => setBlurred(false), true);
+}
+function isToastWindowPaused() {
+  return windowHidden() || toastWindowBlurred;
+}
 function ToastItem({
   item,
   inModal,
@@ -91,14 +114,57 @@ function ToastItem({
   const ref = useRef<HTMLDivElement>(null);
   const [held, setHeld] = useState(false);
   const [closing, setClosing] = useState(false);
+  const [windowPaused, setWindowPaused] = useState(() => {
+    installToastBlurWatcher();
+    return isToastWindowPaused();
+  });
   const dismiss = useCallback(() => onDismiss(item.id), [item.id, onDismiss]);
   useExitTransition(ref, closing, "opacity", dismiss);
   useEffect(() => {
-    if (held || closing) return;
-    const duration = item.actions?.length ? 12000 : noticeDuration(item.tone);
-    const timer = window.setTimeout(() => setClosing(true), Math.max(0, duration - 160));
-    return () => window.clearTimeout(timer);
-  }, [item.id, item.tone, item.actions, held, closing]);
+    installToastBlurWatcher();
+    const sync = () => setWindowPaused(isToastWindowPaused());
+    sync();
+    toastBlurListeners.add(sync);
+    const stopVisibility = onWindowVisibility(sync);
+    return () => {
+      toastBlurListeners.delete(sync);
+      stopVisibility();
+    };
+  }, []);
+  const duration = Math.max(0, (item.actions?.length ? 12000 : noticeDuration(item.tone)) - 160);
+  const remainingRef = useRef(duration);
+  const startedAtRef = useRef<number | null>(null);
+  const paused = held || windowPaused;
+  useEffect(() => {
+    remainingRef.current = duration;
+    startedAtRef.current = null;
+  }, [item.id, duration]);
+  useEffect(() => {
+    if (closing) return;
+    if (paused) {
+      if (startedAtRef.current !== null) {
+        const elapsed = Date.now() - startedAtRef.current;
+        remainingRef.current = Math.min(duration, Math.max(TOAST_MIN_RESUME_MS, remainingRef.current - elapsed));
+        startedAtRef.current = null;
+      }
+      return;
+    }
+    const wait = Math.max(0, remainingRef.current);
+    startedAtRef.current = Date.now();
+    const timer = window.setTimeout(() => {
+      remainingRef.current = 0;
+      startedAtRef.current = null;
+      setClosing(true);
+    }, wait);
+    return () => {
+      window.clearTimeout(timer);
+      if (startedAtRef.current !== null) {
+        const elapsed = Date.now() - startedAtRef.current;
+        remainingRef.current = Math.min(duration, Math.max(TOAST_MIN_RESUME_MS, remainingRef.current - elapsed));
+        startedAtRef.current = null;
+      }
+    };
+  }, [item.id, duration, paused, closing]);
   return (
     <div
       ref={ref} inert={closing} aria-hidden={closing || undefined}
@@ -181,7 +247,7 @@ export default function App() {
     [settingsView, setSettingsView] = useState<{category: SettingsCategory; releaseOpen: boolean}>({category: "appearance", releaseOpen: false}),
     [cardBusy, setCardBusy] = useState(""),
     [motion, setMotion] = useState(readMotionQuality),
-    [fontScale,setFontScale] = useState(()=>Math.max(12,Math.min(18,Number(localStorage.getItem("neuralframe.fontScale"))||14))),
+    [fontScale,setFontScale] = useState(()=>Math.max(12,Math.min(18,Number(readStorage("neuralframe.fontScale"))||14))),
     [batchOpen,setBatchOpen] = useState(false),
     [managedUpdatesOpen,setManagedUpdatesOpen] = useState(false),
     [managedUpdateCount,setManagedUpdateCount] = useState<number | null>(null),
@@ -190,7 +256,7 @@ export default function App() {
     [groupGames, setGroupGames] = useState(false),
     [libraryViewRevision, setLibraryViewRevision] = useState(0),
     [theme, setTheme] = useState(() =>
-      localStorage.getItem("neuralframe.theme") === "light" ? "light" : "dark",
+      readStorage("neuralframe.theme") === "light" ? "light" : "dark",
     ),
     [drafts, setDrafts] = useState<Record<string, Partial<Draft>>>({});
   const gameLog = useJobLog(selected);
@@ -349,8 +415,7 @@ export default function App() {
       });
       else root.dataset.theme = value;
     }
-    try { localStorage.setItem("neuralframe.theme", value); }
-    catch { /* The desktop preference remains authoritative. */ }
+    writeStorage("neuralframe.theme", value);
   };
   const readPreferences = async () => {
     const request = ++themeRequest.current;
@@ -367,6 +432,7 @@ export default function App() {
   };
   useLayoutEffect(() => applyMotionQuality(motion), [motion]);
   useEffect(installBackgroundMotion, []);
+  useEffect(() => { installToastBlurWatcher(); }, []);
   useEffect(installDesktopGlass, []);
   useEffect(() => {
     void load();
@@ -384,7 +450,7 @@ export default function App() {
   }, []);
   useEffect(()=>{
     document.documentElement.style.setProperty("--user-font-size",`${fontScale}px`);
-    localStorage.setItem("neuralframe.fontScale",String(fontScale));
+    writeStorage("neuralframe.fontScale",String(fontScale));
   },[fontScale]);
   const add = async (open = false) => {
     try {
@@ -757,15 +823,15 @@ export default function App() {
                         await load();
                       }}
                       onSettingsReset={async () => {
-                        for (const key of ["neuralframe.githubMirror", "neuralframe.downloadSourcePriority", "neuralframe.gameListWidth"]) {
-                          localStorage.removeItem(key);
-                        }
+                        const sourcesReset = resetDownloadSources();
+                        removeStorage("neuralframe.gameListWidth");
                         setFontScale(14);
                         setMotion("balanced");
                         setSettingsRevision(value => value + 1);
                         setDrafts({});
                         await readPreferences();
                         await load();
+                        return sourcesReset ? undefined : t("下载源设置未重置。请检查本机存储空间或权限后，在组件页重新保存下载设置。");
                       }}
                       onGroupingChange={setGroupGames}
                       fontScale={fontScale}

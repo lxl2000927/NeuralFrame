@@ -54,6 +54,10 @@ function transferSize(p) {
 function requiredPacks({kind, config = {}, route, mfgRoute, target, scan = {}, customModel = false, modelDownload, reuseSr = false, reuseProxy = false} = {}) {
   if (kind === 'restore' || route === 'optifg') return [];
   if (kind === 'optiscaler-acceleration' && route === 'optiscaler') return [require('./optiscaler-acceleration').packId];
+  if (route === 'mfg-scene-feed') {
+    const gpuPlan = routes.sceneFeedGpuPlan({ name: config.gpuName, nvidiaPresent: config.nvidiaPresent });
+    return ['mfg-license', ...(gpuPlan.vendor === 'xemfg' && !config.graphics?.intelPackageId ? ['xemfg-intel'] : [])];
+  }
   if (route === 'xemfg' || route === 'xemfg-optiscaler') {
     return [...(config.graphics?.mfgPackageId ? [] : ['mfg-universal']), 'mfg-license',
       ...(route === 'xemfg' ? (config.graphics?.intelPackageId ? [] : ['xemfg-intel']) : config.graphics?.upgradeHost ? ['xemfg-opti-host'] : [])];

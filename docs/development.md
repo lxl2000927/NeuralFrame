@@ -68,15 +68,49 @@ node --test test/preloader-native.test.js
 
 老游戏的 `NeuralFrame-Legacy.ini` 在用户确认安装后生成并纳入备份：`CpuLimit=8` 默认仅匹配 Prototype，`LegacyMemory=1` 仅匹配已识别的 Delta Force 老引擎，`GoldSrc=1` 对应 `hl.exe`；显式设置保留。Steam 安装脚本只解析游戏目录内的注册表数据，不执行安装命令。兼容数据写入 `HKCU\Software\NeuralFrame\Legacy\<游戏指纹>` 独立命名空间，应用前预览，安装记录负责清理；不会改写原来的游戏厂商注册表键。清理失败保留记录供恢复重试。
 
+## 维护组件版本
+
+[公共索引 v3 工作流](../.github/workflows/component-index-v3.yml) 在 `main` 上每两小时运行一次，也可手动触发。它只向独立分支 `component-index-v3` 写入 `versions-v3.json`。旧版 [v1/v2 工作流](../.github/workflows/component-index.yml) 继续使用原分支和格式，两条任务互不依赖。首次上线时先确认新分支上的文件通过校验，再核对客户端提示。新索引尚不可用时，客户端仍能回退到 v2。
+
+- [生成器](../scripts/build-component-index-v3.cjs) 只读取当前启用的渠道。v3 不查询 Swapper、LFS 指针或标准 `sm86-complete`，仍收录 RTXManager 的中文 OptiScaler 和 `sm86-delta`。单个仓库刷新失败时保留上次有效数据与原成功时间，没有历史数据则标为缺失。
+- [客户端](../src/core/component-index-v3.js) 分别检查整个索引和每个仓库的 24 小时时限。过期数据不能证明版本新增或撤回。v2、v3 分别使用自己的地址和 ETag。修改生成器时运行 `node --test test/component-index.test.mjs test/component-index-v3.test.mjs`。
+- 新增 OptiScaler 构建时，在[共享清单](../src/shared/optiscaler-builds.js) 登记内部 ID、上游版本、来源与已验证的能力，在[主进程](../src/core/optiscaler.js) 核对包、部署文件与校验值。原版可以独立接入。中文构建和项目证据分别登记，切勿用相同版本号推定包或功能相同。运行 `node --test test/optiscaler-builds.test.mjs test/optiscaler-streamline-reuse.test.js`。
+
+### 检查上游发布包
+
+[上游兼容性检查](../.github/workflows/upstream-compatibility.yml) 每天检查 MFG、RTX Encore 和 OptiScaler。手动运行时可选公共索引或直接读取上游发布信息，并限制每个来源的检查数量。工作流只有仓库读取权限，生成的 JSON 和 Markdown 报告保留 14 天。它不会运行包内的程序、改写组件索引或把新版加入可选列表。
+
+先用第一条命令查看发布记录，再根据需要离线比较两个原包。若已有索引快照，可在第一条命令后加 `--index-file .\versions-v3.json`。
+
+```powershell
+node scripts/check-upstream-compatibility.cjs --targets mfg,encore,optiscaler --no-download
+node scripts/check-upstream-compatibility.cjs --provider encore --zip .\RTX-Encore-v2.7.0.zip --baseline-zip .\RTX-Encore-v2.5.2.zip --json-out .\review.json --markdown-out .\review.md
+node --test test/upstream-compatibility.test.mjs test/game-version-policy.test.mjs test/deployment-ipc.test.js
+```
+
+- 先读报告中的来源、文件名、大小和 SHA-256。校验失败或缺失发布记录要检查上游。报告中的 `ok` 表示检查没有发现阻断项，仍需逐项核对 `reviewItems`。本地原包的 SHA-256 还要和发布方的摘要核对。
+- 比较文件布局、导出接口、配置键和许可。更新版本清单前，用临时游戏目录验证安装、切换、失败回滚和还原。补丁自动核验只能覆盖现有规则明确允许的范围。
+- [RTX Encore 2.7.0](https://github.com/SilyNoMeta/rtx-encore/releases/tag/v2.7.0) 仍在评估。与 2.5.2 的原包对照时，宿主导出接口未变，但新增了 `rrPerformance` 和 `rrEncore192` 标记。接入前要验证旧配置迁移、默认画质预设及降级时的字段保留。继续使用 2.5.1 作为推荐版，2.5.2 作为已验证的可选更新。
+
+### 离线复核 OptiScaler 原版
+
+在本地准备待核对的 ShyVortex ZIP 和基准版本的原始 INI。例如，以下命令将 0.10.17 与 0.10.16 比较。
+
+```powershell
+npm run check:optiscaler '--' --zip ".\OptiScaler-NR-v0.10.17.zip" --baseline 0.10.16 --baseline-ini ".\0.10.16\OptiScaler.ini"
+```
+
+省略 `--baseline-ini` 可只查看新包的 INI 摘要。需要机器可读的草稿时使用 `npm run --silent check:optiscaler '--' --zip ".\OptiScaler-NR-v0.10.17.zip" --json`。工具只读文件，不加载 DLL、下载组件或修改适配清单。对比结果应与发布页和实际安装需求逐项核对。已登记版本始终核对自身的整包大小和 SHA-256，即使对比的是其他版本。ZIP 中若有 `SHA256SUMS.txt`，校验表需完整覆盖除自身外的普通文件。漏项、重复、空表或无效行都会让命令非零退出。无表的历史包会给出提示。包内校验表只能证明内部一致性，不能单独证明来源。0.10.17 的两个部署文件变化为 `OptiScaler.dll` 和 `OptiScaler/nvsmooth30.dll`。保留旧版摘要，禁止把包内所有文件直接加入部署清单。
+
 ## 桌面与组件测试
 
 | 要检查什么 | 在仓库根目录运行 |
 | --- | --- |
 | 类型检查与界面构建 | `npm run check:ui`（仅类型检查） · `npm run build:ui`（类型检查并构建 `src/ui-dist/`） |
 | 发行输入与原生指纹校验 | `npm run verify:inputs`（依次校验发行输入清单、原生启动资源与 F8 插件配置目录） |
-| Windows CI 使用的核心回归 | `npm run test:ci`，含运行库缓存、状态、前置依赖、引擎指纹与发行兼容性契约，不需要完整游戏载荷。 |
+| Windows CI 使用的核心回归 | `npm run test:ci`，含运行库缓存、状态、前置依赖、引擎指纹、发行兼容性、批量扫描、原生图形输入识别与显卡能力判断，不需要完整游戏载荷。 |
 | 可选的运行库集成回归 | 按下文设置 `NEURALFRAME_TEST_PAYLOAD_DIR` 后运行 `npm run test:runtime:integration`，包含 CI 中标记为 `payload:` 的真实文件用例和 IPC 部署恢复。另可设置 `NEURALFRAME_TEST_XESS_SDK` 指向 Intel XeSS SDK 3.0.2 原版 ZIP。 |
-| 界面、草稿、预览、确认与诊断 | `npm run test:ui`（通过 `pretest:workflow` 先构建 React 界面，再按序运行全部自动化 Electron 回归，包含游戏搜索与历史脱敏 `qa-library-actions.cjs`、右键/键盘菜单与大库及更新状态守卫 `qa-desktop-guards.cjs`、画质与运行诊断证据 `qa-graphics-evidence.cjs`、诊断分享预览与索引冷却 `qa-diagnostics-export.cjs`、大库封面 `qa-artwork.cjs` 等 19 组工作流）。 |
+| 界面、草稿、预览、确认与诊断 | `npm run test:ui`（通过 `pretest:workflow` 先构建 React 界面，再按序运行全部自动化 Electron 回归，包含游戏搜索与历史脱敏 `qa-library-actions.cjs`、右键/键盘菜单与大库及更新状态守卫 `qa-desktop-guards.cjs`、画质与运行诊断证据 `qa-graphics-evidence.cjs`、诊断分享预览与索引冷却 `qa-diagnostics-export.cjs`、大库封面 `qa-artwork.cjs`、场景输入显卡分支和手动选包 `qa-mfg-scene-feed.cjs` 等 21 组工作流）。 |
 | 字号滑块、玻璃渲染与空闲开销 | `npm run build:ui` 后运行 `node scripts/qa-liquid-glass.cjs`，覆盖正常渲染、兼容模式与 WebGL 不可用三种环境。 |
 | 按钮色差、拖动中断和重新抓取 | `npm run build:ui` 后运行 `node scripts/qa-motion.cjs`。 |
 | 完整核心回归与真实文件部署 | 准备完整测试载荷后运行 `npm test`；Feeder 和 OptiScaler 的专项分别用 `npm run test:payload` 和 `npm run test:optiscaler`。 |
@@ -92,6 +126,25 @@ node --use-env-proxy scripts/prepare-test-payload.js D:/NeuralFrame-test-cache
 $env:NEURALFRAME_TEST_PAYLOAD_DIR='D:/NeuralFrame-test-cache/component-library-v1/runtime/views/<指纹>'
 npm test
 ~~~
+
+### 新版组件的真包回归
+
+先按上文配置隔离测试载荷。离线 CI 会运行版本选择、部署规则、配置迁移与还原的单元测试。验证真实包时，在本机另备一个目录，保留上游文件名，勿使用实际游戏目录。检查运行结果中的跳过项，未提供文件的路径不算完成验证。
+
+- ShyVortex 原版需要 `OptiScaler-NR-v0.10.17.zip` 和 `OptiScaler-NR-v0.10.16.zip`，后者用于验证来回切版。
+- MFG 需要 `MFGUnlocker-v1.8.1.zip`、`MFGUnlocker-v1.8.0.zip`、`MFGUnlocker-v1.7.3.zip`、`MFGUnlocker-v1.7.2.zip` 和 `XeSS_SDK_3.0.2.zip`。把 dashdogy 三个独立宿主发布中的 DLL 分别命名为 `181-OptiScaler.dll`（1.8.1）、`OptiScaler.dll`（1.8.0）和 `172-OptiScaler.dll`（1.7.2），避免同名覆盖。
+
+~~~powershell
+$env:NEURALFRAME_MFG_ARCHIVES_DIR='D:/NeuralFrame-test-cache/archives'
+$env:NEURALFRAME_OPTI_01017_ARCHIVE=Join-Path $env:NEURALFRAME_MFG_ARCHIVES_DIR 'OptiScaler-NR-v0.10.17.zip'
+node --test test/mfg-180-real.test.js test/mfg-scene-feed-real.test.js test/optiscaler-maintenance.test.js
+
+$env:NEURALFRAME_ORIGIN_FIXTURES=$env:NEURALFRAME_MFG_ARCHIVES_DIR
+node --test --test-name-pattern='real 0[.]10[.]17 archive' test/component-origins.test.js
+Remove-Item Env:NEURALFRAME_ORIGIN_FIXTURES
+~~~
+
+`NEURALFRAME_ORIGIN_FIXTURES` 会同时启用同一测试文件里其他历史版本的用例。只准备了上述 ZIP 时请保留筛选参数，并在结束后清除该变量。
 
 ### F8 重绘烟测
 

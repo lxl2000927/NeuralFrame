@@ -1,0 +1,88 @@
+name: Upstream compatibility review
+
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: 'Target families or providers (comma-separated: mfg,encore,optiscaler)'
+        required: false
+        default: 'mfg,encore,optiscaler'
+        type: string
+      index_source:
+        description: 'Release discovery source'
+        required: false
+        default: 'v3'
+        type: choice
+        options:
+          - v3
+          - live
+      max_per_provider:
+        description: 'Maximum new archives to statically inspect per provider (1-10)'
+        required: false
+        default: '2'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upstream-compatibility-review
+  cancel-in-progress: false
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out source (read-only)
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+        with:
+          node-version: '26'
+          cache: npm
+
+      - name: Install locked pure-JS parser dependencies (no lifecycle scripts)
+        run: npm ci --ignore-scripts
+
+      - name: Run read-only static compatibility review for MFG, Encore, and OptiScaler
+        env:
+          TARGETS: ${{ inputs.targets || 'mfg,encore,optiscaler' }}
+          INDEX_SOURCE: ${{ inputs.index_source || 'v3' }}
+          MAX_PER_PROVIDER: ${{ inputs.max_per_provider || '2' }}
+          GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(
+            scripts/check-upstream-compatibility.cjs
+            --targets "$TARGETS"
+            --max-per-provider "$MAX_PER_PROVIDER"
+            --json-out "$RUNNER_TEMP/upstream-compatibility-report.json"
+            --markdown-out "$RUNNER_TEMP/upstream-compatibility-report.md"
+          )
+          if [[ "$INDEX_SOURCE" == "live" ]]; then
+            args+=(--live-api)
+          fi
+          status=0
+          node "${args[@]}" || status=$?
+          if [[ -f "$RUNNER_TEMP/upstream-compatibility-report.md" ]]; then
+            cat "$RUNNER_TEMP/upstream-compatibility-report.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$status"
+
+      - name: Upload static compatibility review artifacts
+        if: always()
+        uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4.6.0
+        with:
+          name: upstream-compatibility-review
+          path: |
+            ${{ runner.temp }}/upstream-compatibility-report.json
+            ${{ runner.temp }}/upstream-compatibility-report.md
+          retention-days: 14
+          if-no-files-found: warn

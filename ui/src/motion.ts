@@ -79,7 +79,7 @@ export function installBackgroundMotion() {
   };
   const scroll = (event: Event) => {
     const target = event.target;
-    if (!(target instanceof HTMLElement) || !target.matches(".page-scroll, .home-panel-scroll, .game-list-scroll, .tab-panel, .component-drawer-body")) return;
+    if (!(target instanceof HTMLElement) || !target.matches(".page-scroll, .home-panel-scroll, .game-list-scroll, .detail-scroll, .component-drawer-body")) return;
     if (scrolling !== target) {
       endScroll();
       scrolling = target;

@@ -16,11 +16,16 @@ const snapshot={root:'QA',warnings:[],definitions:DEFINITIONS,
     local('unknown-sm','dlss-nr',{files:[{rel:'nvngx_dlssnr.dll',bitness:64}]})],
   runtimePacks:[{id:'route',component:'feeder',version:'QA paired',repository:'fixture/QA',downloaded:false,size:2048,
     compatibility:compatibility('feeder',{trustedAdapter:true})}],
-  updates:{checkedAt:new Date().toISOString(),errors:[],candidates:[remote('verify','encore'),remote('route-version','feeder')]} };
+  updates:{checkedAt:new Date().toISOString(),errors:[],candidates:[
+    remote('verify','encore'),
+    remote('check-failed','renodx-multipass',{compatibility:{kind:'pending',ready:false,assessment:'unsupported',patchCheck:true,verificationIssue:'failed',label:'验证未通过',reason:'配套运行库有变化'}}),
+    remote('route-version','feeder'),
+  ]} };
 const cases=[
-  ['release:verify','verify','待适配 · 下载后核验','下载并校验'],
-  ['local:unverified','unsupported','待适配',null],
-  ['release:route-version','route-version','待适配','下载入库'],
+  ['release:verify','verify','未验证 · 下载后核验','下载并校验'],
+  ['local:unverified','unsupported','未验证',null],
+  ['release:check-failed','check-failed','验证未通过','下载入库'],
+  ['release:route-version','route-version','不可单独替换','下载入库'],
   ['runtime:route','route','组合按需下载','下载入库'],
   ['local:wrong-sm','incompatible','显卡架构不匹配',null],
   ['local:unknown-sm','model-check','模型架构待确认',null],
@@ -30,8 +35,9 @@ const cases=[
 ];
 const expectedFacts={
  verify:[/先校验身份/,/文件|指纹|确认/,/下载并校验.*程序是否支持/],
- unsupported:[/不能通过 NeuralFrame 应用/,/已核验的 DLSS-G 版本组合.*控制接口/,/选择程序已支持的版本/],
- 'route-version':[/未提供.*单独替换/,/Feeder 的客户端、宿主、着色器和叠加层控制协议需要成组匹配/,/查看配套版本.*不会更新路线/],
+ unsupported:[/NeuralFrame 尚未验证.*不能通过 NeuralFrame 应用/,/已核验的 DLSS-G 版本组合.*控制接口/,/选择程序已支持的版本/],
+ 'check-failed':[/自动核验未通过/,/配套运行库有变化/,/选择程序已支持的版本/],
+ 'route-version':[/不可单独替换/,/Feeder 的客户端、宿主、着色器和叠加层控制协议需要成组匹配/,/查看配套版本.*不会更新路线/],
  route:[/预览组合.*缺少的组件/,/宿主.*运行库.*加载器/,/画质与补帧.*配置组合并预览/],
  incompatible:[/不能在本机应用/,/CUDA.*不包含当前显卡/,/选择包含本机 CUDA 架构的模型/],
  'model-check':[/架构尚未确认/,/不能据此判定兼容或不兼容/,/实际 DLL 检查显卡架构.*保留原配置/],
@@ -62,11 +68,16 @@ const expectedFacts={
    await row.locator('.component-status').click();
    const drawer=p.locator('.component-drawer');await expect(drawer).toBeVisible();
    await expect(drawer.locator('.component-support-badge')).toHaveText(label);
-   if(['verify','route-version','model-check','internal'].includes(state)){
+   if(['verify','unsupported','route-version','model-check','internal'].includes(state)){
     const colors=await drawer.locator('.component-support-badge').evaluate(el=>({actual:getComputedStyle(el).color,expected:getComputedStyle(document.documentElement).getPropertyValue('--muted').trim()}));
     // Resolve the theme token through CSS rather than comparing hex and rgb strings.
     const expected=await p.evaluate(value=>{const probe=document.createElement('span');probe.style.color=value;document.body.append(probe);const result=getComputedStyle(probe).color;probe.remove();return result;},colors.expected);
     assert.equal(colors.actual,expected,'Unconfirmed or managed-only conditions must not look like confirmed support');
+   }
+   if(state==='check-failed'){
+    const colors=await drawer.locator('.component-support-badge').evaluate(el=>({actual:getComputedStyle(el).color,expected:getComputedStyle(document.documentElement).getPropertyValue('--warning-text').trim()}));
+    const expected=await p.evaluate(value=>{const probe=document.createElement('span');probe.style.color=value;document.body.append(probe);const result=getComputedStyle(probe).color;probe.remove();return result;},colors.expected);
+    assert.equal(colors.actual,expected,'Verification failure must visually stand out from unverified states');
    }
    await expect(drawer.getByText('能否应用',{exact:true})).toBeVisible();
    await expect(drawer.getByText('原因',{exact:true})).toBeVisible();
@@ -108,7 +119,7 @@ const expectedFacts={
   assert.equal(audit.requests.length,0,'Browsing component conditions must not apply a game configuration');
   assert.equal(audit.libraryDownload,undefined,'Reviewing status must not trigger downloads');
   assert.deepEqual(errors,[]);
-  console.log('Component status UI: 9 states, filters, reasons, next steps, action labels and compact layout passed.');
+  console.log('Component status UI: 10 states, filters, reasons, next steps, action labels and compact layout passed.');
  } finally {await close();}
  await require('./qa-component-presets.cjs').verifyComponentPresets();
 })().catch(error=>{console.error(error);process.exitCode=1;});

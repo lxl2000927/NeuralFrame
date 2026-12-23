@@ -501,7 +501,7 @@ test('content-addressed versions persist, deduplicate, isolate per-game selectio
   await assert.rejects(f.library.importPackage({component:'dlss-nr',files:{'nvngx_dlssnr.dll':f.a}}),/神经/);
   assert.throws(()=>safe(f.root,'../escape'),/路径/);
 });
-test('future plugin can enter library but cannot displace Chinese adapter',async t=>{const f=fixture(t),p=await f.library.importPackage({component:'mfg-renodx',version:'1.8.2',files:{'renodx-mfgunlock.addon64':f.b}});assert.equal(f.library.compatibility(p).ready,false);await assert.rejects(f.library.select(f.game,{'mfg-renodx':p.id}),/尚未适配/);});
+test('future plugin can enter library but cannot displace Chinese adapter',async t=>{const f=fixture(t),p=await f.library.importPackage({component:'mfg-renodx',version:'1.8.2',files:{'renodx-mfgunlock.addon64':f.b}});assert.equal(f.library.compatibility(p).ready,false);await assert.rejects(f.library.select(f.game,{'mfg-renodx':p.id}),/MFG .*RenoDX」无法单独替换（未验证）/);});
 
 test('a fresh lightweight library lists all three bundled components before any runtime download', async t => {
   const f = fixture(t);
@@ -528,7 +528,7 @@ test('putting an unrelated DLL at a paired adapter path cannot grant deployment 
   const library=new ComponentLibrary(f.userData,{payloadDir});
   const {packages}=await library.list();
   assert.equal(packages.length,1);assert.equal(packages[0].compatibility.ready,false);
-  await assert.rejects(library.select(f.game,{'mfg-renodx':packages[0].id}),/尚未适配/);
+  await assert.rejects(library.select(f.game,{'mfg-renodx':packages[0].id}),/无法单独替换（未验证）/);
   assert.deepEqual(library.profile(f.game).selected,{});
 });
 
@@ -666,7 +666,7 @@ test('update checks coalesce, survive restart and revalidate each repository ind
   t.mock.method(Date, 'now', () => now);
   const calls = [];
   const mirror = 'RankFTW/rhi-repo';
-  const repoCount = new Set(Object.values(require('../src/core/component-definitions').PROVIDERS).map(p => p.repo)).size;
+  const repoCount = new Set(Object.values(require('../src/core/component-definitions').PROVIDERS).map(p => p.repo).filter(repo=>repo!==modelRepo)).size;
   const fetcher = async (url, {headers}) => {
     const repo = new URL(url).pathname.split('/').slice(2,4).join('/');
     calls.push(repo);
@@ -676,7 +676,7 @@ test('update checks coalesce, survive restart and revalidate each repository ind
     const names = repo === mirror && phase !== 'changed' ? ['nvngx_dlssnr_1.zip', 'nvngx_dlss_1.zip'] : [];
     const assets = names.map((name, id) => ({id, name, size:1, digest:'sha256:' + 'a'.repeat(64),
       browser_download_url:`https://github.com/${repo}/releases/download/v1/${name}`}));
-    return Response.json(repo === modelRepo || repo === 'crosire/reshade' ? [] : [{id:1, tag_name:'v1', assets}], {headers:{etag:'"' + repo + '"'}});
+    return Response.json(repo === 'crosire/reshade' ? [] : [{id:1, tag_name:'v1', assets}], {headers:{etag:'"' + repo + '"'}});
   };
   const updater = new ComponentUpdates(library, {fetcher});
   const [first, parallel] = await Promise.all([updater.check(), updater.check()]);
@@ -827,7 +827,7 @@ test('mixed in-flight release responses preserve the longest rate limit across r
   const result = await new ComponentUpdates(library,{fetcher}).check();
   assert.equal(result.nextCheckAt,now + 1800000);
   assert.equal(calls,3);
-  assert.match(result.errors.find(e=>e.provider==='smartergamers-nr').message,/502/);
+  assert.match(result.errors.find(e=>e.provider==='universal').message,/502/);
   t.mock.method(Date, 'now', () => now + 600000);
   assert.equal((await new ComponentUpdates(library,{fetcher}).check()).cached,true);
   assert.equal(calls,3);
@@ -860,118 +860,51 @@ test('GitHub quota or secondary limits pause remaining repositories and persist 
 const {zip} = require('./fixtures/component-zip');
 const modelRepo = 'SmarterGamers/SmarterGamers-DLSS5-Swapper';
 const modelFile = 'nvngx_dlssnr.dll';
-function modelRelease(tag, names = []) {
-  return {id:1, tag_name:tag, assets:names.map(([name,bytes],id) => ({
-    id,name,size:bytes.length,digest:'sha256:' + hash(bytes),
-    browser_download_url:`https://github.com/${modelRepo}/releases/download/${tag}/${name}`
-  }))};
-}
-function lfsPointer(bytes) {
-  return `version https://git-lfs.github.com/spec/v1\noid sha256:${hash(bytes)}\nsize ${bytes.length}\n`;
-}
-const lfsPath = tag => `${modelRepo}/refs/tags/${tag}/resources/payload/streamline/${modelFile}`;
-
-test('a tracked tagged model remains published alongside standalone assets and follows its own pointer', async t => {
-  const f = fixture(t), tag = 'v3';
-  const file = writeNr(path.join(f.source,'nr.dll')), original = fs.readFileSync(file);
-  const replacement = fs.readFileSync(writeNr(path.join(f.source,'next.dll'),'320.1.0.0'));
-  const cached = await f.library.importPackage({component:'dlss-nr',files:{[modelFile]:file}});
-  let releases = [modelRelease(tag)], pointer = null, sameList = false;
-  const updates = new ComponentUpdates(f.library,{fetcher:async (url,{headers}) => {
-    if (url === 'https://raw.githubusercontent.com/' + lfsPath(tag)) return pointer === null ?
-      new Response(null,{status:404}) : new Response(lfsPointer(pointer));
-    if (url.includes('/contents/')) return new Response(null,{status:404});
-    if (url.includes('raw.githubusercontent.com')) return new Response('invalid');
-    if (!url.includes(modelRepo)) return Response.json([]);
-    if (sameList && headers['If-None-Match']) return new Response(null,{status:304});
-    return Response.json(releases,{headers:{etag:'"stable-release-list"'}});
-  }});
-  const check = async () => (await updates.refreshReleases(updates.readIndex())).withdrawn.map(row => row.packageId);
-  assert.deepEqual(await check(),[]);
-  sameList = true;
-  pointer = original;
-  assert.deepEqual(await check(),[]);
-  assert.equal(updates.readIndex().trackedReleases[0].packageId,cached.id);
-  sameList = false;
-  releases = [modelRelease(tag,[[modelFile,replacement]])];
-  assert.deepEqual(await check(),[]);
-  sameList = true;
-  pointer = replacement;
-  assert.deepEqual(await check(),[cached.id]);
-  pointer = original;
-  assert.deepEqual(await check(),[]);
-  pointer = null;
-  assert.deepEqual(await check(),[cached.id]);
-  pointer = original;
-  assert.deepEqual(await check(),[]);
-  sameList = false;
-  releases = [modelRelease('unreadable')];
-  assert.deepEqual(await check(),[cached.id]);
-});
-
-test('SmarterGamers checks tagged LFS pointers, migrates the old update source and verifies the model on download', async t => {
-  const f = fixture(t), tag = 'v2.3.0';
-  const bytes = fs.readFileSync(writeNr(path.join(f.source,'nr.dll')));
-  const release = modelRelease(tag,[['SmarterGamers.DLSS.5.Swapper.2.3.0.exe','exe'],['SmarterGamers.DLSS.5.Swapper.Setup.2.3.0.exe','setup']]);
-  const pointer = 'https://raw.githubusercontent.com/' + lfsPath(tag);
-  const media = 'https://media.githubusercontent.com/media/' + lfsPath(tag);
-  let requests = 0, fetched = bytes;
-  const updater = new ComponentUpdates(f.library,{fetcher:async url => {
-    if (url === pointer) return new Response(lfsPointer(bytes));
-    if (url === media) { requests++; return new Response(fetched); }
-    assert.ok(url.startsWith('https://api.github.com/repos/'));
-    return Response.json(url.includes(modelRepo) ? [release,{...release,tag_name:'v4-beta',prerelease:true}] : []);
-  }});
-  await journal.atomicJson(updater.cache,{nextCheckAt:Date.now()+60000,candidates:[{provider:'enhanced-nr',id:'old'}],errors:[]});
+test('offline source retirement blocks old downloads without changing the cache or imported files',async t=>{
+  const f=fixture(t),calls=[];
+  const updater=new ComponentUpdates(f.library,{fetcher:async url=>{calls.push(url);throw Error('offline');}});
+  const dll=writeNr(path.join(f.source,modelFile),'310.8.0.0');
+  const pkg=await f.library.importPackage({component:'dlss-nr',files:{[modelFile]:dll},source:modelRepo});
+  const legacy=require('../src/core/sm86-builds').sm86Pack('sm86','sm86-043');
+  const candidates=[
+    {provider:'smartergamers-nr',id:'model',component:'dlss-nr',tag:'v1',downloadable:true,name:modelFile,
+      url:'https://github.com/'+modelRepo+'/releases/download/v1/'+modelFile,sha256:pkg.files[0].sha256,size:pkg.files[0].size},
+    {provider:'sm86-complete',id:'old-build',component:'sm86',tag:'payloads',downloadable:true,name:path.basename(legacy.url),
+      url:legacy.url,sha256:legacy.sha256,size:legacy.size}
+  ];
+  const trackedReleases=[{provider:'smartergamers-nr',component:'dlss-nr',tag:'v1',packageId:pkg.id,withdrawn:true}];
+  await journal.atomicJson(updater.cache,{sourcesVersion:9,candidates,trackedReleases,errors:[],etags:{[modelRepo]:'"old"'}});
+  const raw=fs.readFileSync(updater.cache);
   assert.deepEqual(updater.status().candidates,[]);
-  await assert.rejects(updater.download('old'),/下载记录无效/);
-  const result = await updater.check();
-  assert.deepEqual(result.errors,[]);
-  assert.equal(requests,0);
-  assert.equal(result.candidates.length,1);
-  const [candidate] = result.candidates;
-  assert.equal(candidate.url,media);
-  assert.equal(candidate.sha256,hash(bytes));
-  assert.equal(candidate.size,bytes.length);
-  fetched = Buffer.alloc(bytes.length);
-  await assert.rejects(updater.download(candidate.id),/SHA-256/);
-  assert.equal(f.library.catalog().packages.length,0);
-  fetched = bytes;
-  const {package:imported} = await updater.download(candidate.id);
-  assert.equal(imported.version,'310.9.16.0');
-  assert.equal(imported.source,modelRepo);
-  assert.equal(imported.releaseUrl,candidate.releaseUrl);
-  await updater.download(candidate.id);
-  assert.equal(requests,2);
-  for (const url of [media.replace('refs/tags/'+tag,'main'),media.replace(modelRepo,'other/repo'),media+'?file=other']) {
-    await journal.atomicJson(updater.cache,{...result,candidates:[{...candidate,url}]});
-    await assert.rejects(updater.download(candidate.id),/下载记录无效/);
-  }
-  assert.equal(requests,2);
+  assert.deepEqual(updater.status().withdrawn,[]);
+  assert.ok(!updater.withdrawnPackageIds().has(pkg.id));
+  assert.deepEqual(updater.readIndex().etags,{});
+  for (const row of candidates) await assert.rejects(updater.download(row.id),/下载记录无效/);
+  assert.deepEqual(calls,[]);
+  assert.deepEqual(fs.readFileSync(updater.cache),raw);
+  assert.deepEqual(fs.readFileSync(path.join(f.library.directory(pkg),modelFile)),fs.readFileSync(dll));
 });
 
-test('a raw-host outage can resolve the same tagged model from GitHub Contents', async t => {
-  const f = fixture(t), tag = 'v2.3.0', bytes = fs.readFileSync(writeNr(path.join(f.source,'nr.dll')));
-  const api = `https://api.github.com/repos/${modelRepo}`;
-  const updater = new ComponentUpdates(f.library,{fetcher:async url => {
-    if (url === 'https://raw.githubusercontent.com/' + lfsPath(tag)) throw Error('DNS unavailable');
-    if (url === api + '/contents/resources/payload/streamline/nvngx_dlssnr.dll?ref=' + tag) {
-      return Response.json({type:'file',encoding:'base64',content:Buffer.from(lfsPointer(bytes)).toString('base64')});
-    }
-    return Response.json(url === api + '/releases?per_page=100' ? [modelRelease(tag)] : []);
-  }});
-  const result = await updater.check();
-  assert.deepEqual(result.errors,[]);
-  assert.equal(result.candidates.length,1);
-  assert.equal(result.candidates[0].sha256,hash(bytes));
-  assert.equal(result.candidates[0].url,'https://media.githubusercontent.com/media/'+lfsPath(tag));
+test('direct and rate-limited fallback checks omit the former model repository and its LFS endpoints',async t=>{
+  const calls=[], f=fixture(t);
+  const updates=new ComponentUpdates(f.library,{fetcher:async url=>{calls.push(url);return Response.json([]);}});
+  await updates.check();
+  assert.ok(calls.some(u=>u.includes('RankFTW/rhi-repo')));
+  const errors=['mfg','smartergamers-nr','sm86-complete'].map(provider=>({provider,message:'GitHub 请求已限流'}));
+  await journal.atomicJson(updates.cache,{...updates.readIndex(),errors,nextCheckAt:Date.now()+600000,apiNextCheckAt:Date.now()+600000});
+  const direct=calls.length;
+  await updates.check({published:true});
+  assert.ok(calls.slice(direct).some(url=>url.endsWith('/MFGAdaUnlock-RenoDx/releases/latest')));
+  assert.ok(!calls.some(url=>url.includes(modelRepo) || url.includes('media.githubusercontent.com') || url.includes('raw.githubusercontent.com')));
 });
 
-test('SF-v2 downloads from the two sources resolve to separate catalog entries and cached DLLs', () => {
+test('historical SF-v2 and RankFTW hashes resolve to separate catalog entries and cached DLLs', () => {
   const {RANKFTW_NR_SFV2:rank} = require('../src/core/component-definitions');
   const {MODEL_DATABASE} = require('../src/core/neural-models');
   const smarter = MODEL_DATABASE.find(m => m.id === '310.8.SF-v2');
   const rankModel = MODEL_DATABASE.find(m => m.downloadId === rank.id);
+  assert.equal(smarter.name,'310.8.SF-v2 · NeuralFrame');
+  assert.equal(smarter.upstreamRepo,modelRepo);
   assert.equal(rankModel.version, '310.8.2.0');
   assert.notEqual(smarter.sha256, rankModel.sha256);
   const candidates = [
@@ -987,75 +920,6 @@ test('SF-v2 downloads from the two sources resolve to separate catalog entries a
   assert.deepEqual(status(), [[smarter.id,'smarter'],[rankModel.id,'rank']]);
 });
 
-test('SmarterGamers uses standalone release assets and deduplicates them against existing models', async t => {
-  const f=fixture(t), bytes=fs.readFileSync(writeNr(path.join(f.source,'nr.dll')));
-  const archive=zip([['model/nvngx_dlssnr.dll',bytes]]);
-  const current=modelRelease('v3.0.0',[[modelFile,bytes]]);
-  const next=modelRelease('v4.0.0',[['nvngx_dlssnr_new.zip',archive]]);
-  let downloads=0;
-  const updater=new ComponentUpdates(f.library,{fetcher:async url => {
-    if (url === next.assets[0].browser_download_url) { downloads++; return new Response(archive); }
-    assert.ok(url.startsWith('https://api.github.com/'));
-    return Response.json(url.includes(modelRepo) ? [current,next] : []);
-  }});
-  const seeded=await f.library.importPackage({component:'dlss-nr',source:'existing',files:{[modelFile]:path.join(f.source,'nr.dll')}});
-  const r=await updater.check();
-  assert.deepEqual(r.errors,[]);
-  assert.equal(r.candidates[0].cachedPackageId,seeded.id);
-  for(const c of r.candidates) assert.equal((await updater.download(c.id)).package.id,seeded.id);
-  const reopened=new ComponentUpdates(f.library,{fetcher:()=>assert.fail('unexpected download')});
-  assert.ok(reopened.status().candidates.every(c=>c.cachedPackageId===seeded.id));
-  assert.equal((await reopened.download(r.candidates[1].id)).package.id,seeded.id);
-  assert.equal(downloads,1);
-});
-
-test('all stable model releases survive migration from the truncated index and pointer requests are bounded', async t => {
-  const f = fixture(t), bytes = Buffer.from('historical-model');
-  const releases = Array.from({length:17}, (_, i) => modelRelease('v' + (30 - i),
-    i === 16 ? [[modelFile, bytes]] : []));
-  let active = 0, peak = 0;
-  const updater = new ComponentUpdates(f.library, {fetcher:async (url, {headers}) => {
-    if (url.startsWith('https://raw.githubusercontent.com/')) {
-      peak = Math.max(peak, ++active);
-      try { await new Promise(resolve => setImmediate(resolve)); return new Response(lfsPointer(bytes)); }
-      finally { active--; }
-    }
-    if (!url.includes(modelRepo)) return Response.json([]);
-    assert.equal(headers['If-None-Match'], undefined);
-    return Response.json(releases);
-  }});
-  await journal.atomicJson(updater.cache, {sourcesVersion:5, candidates:[], errors:[], etags:{[modelRepo]:'"old"'}, nextCheckAt:Date.now()+600000});
-  const result = await updater.check();
-  assert.deepEqual(result.errors, []);
-  assert.deepEqual(result.candidates.map(c=>c.tag), releases.map(r=>r.tag_name));
-  assert.ok(peak >= 1 && peak <= 3);
-});
-
-test('invalid tagged metadata leaves only that tag stale and retries even when the release list is unchanged', async t => {
-  const f=fixture(t), bytes=Buffer.from('model');
-  const releases=[modelRelease('v4'),modelRelease('v3')];
-  let damaged=false, etag;
-  const updater=new ComponentUpdates(f.library,{fetcher:async (url,{headers}) => {
-    if (url.startsWith('https://raw.githubusercontent.com/')) return new Response(damaged && url.includes('/v3/') ? 'not a pointer' : lfsPointer(bytes));
-    if (!url.includes(modelRepo)) return Response.json([]);
-    etag=headers['If-None-Match'];
-    return Response.json(releases,{headers:{etag:'"stable"'}});
-  }});
-  const first=await updater.check();
-  assert.deepEqual(first.errors,[]);
-  const expire=()=>journal.atomicJson(updater.cache,{...updater.readIndex(),nextCheckAt:0});
-  damaged=true;await expire();
-  const partial=await updater.check();
-  assert.equal(partial.errors.length,1);
-  assert.match(partial.errors[0].message,/v3/);
-  assert.ok(!partial.candidates[0].stale && partial.candidates[1].stale);
-  assert.ok(!updater.readIndex().etags[modelRepo]);
-  damaged=false;await expire();
-  const recovered=await updater.check();
-  assert.equal(etag,undefined);
-  assert.deepEqual(recovered.errors,[]);
-  assert.ok(recovered.candidates.every(c=>!c.stale));
-});
 test('historical Universal ZIPs cache the original RTXMFG binary without granting a deployment adapter', async t => {
   const f = fixture(t);
   const bytes = zip([['RTXMFG.dll',fs.readFileSync(f.a)]]);

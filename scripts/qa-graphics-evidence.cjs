@@ -106,7 +106,7 @@ async function checkModelOverrides(page) {
  await expect(launch).toHaveAttribute('data-secondary','true');
  if(process.env.NEURALFRAME_QA_OUT) await page.screenshot({path:path.join(process.env.NEURALFRAME_QA_OUT,'component-version-primary.png'),animations:'disabled'});
  await tab('画质与补帧');
- await expect(note).toContainText('当前指定的组件模型 · 310.8.SF-v2 · SmarterGamers');
+ await expect(note).toContainText('当前指定的组件模型 · 310.8.SF-v2 · NeuralFrame');
  await expect(note).toContainText('待应用的组件模型 · 310.8.SF-v2 · RankFTW');
  await openPinnedVersion();
  await openPinnedVersion();
@@ -154,7 +154,7 @@ async function checkModelOverrides(page) {
  await preview.getByRole('button',{name:'取消',exact:true}).click();
  await toggle.getByRole('radio',{name:/^关闭/}).click();
  await picker.click();
- await expect(page.getByRole('option',{name:/SmarterGamers/})).toContainText('游戏目录已有此模型');
+ await expect(page.getByRole('option',{name:/NeuralFrame/})).toContainText('游戏目录已有此模型');
  await expect(page.getByRole('option',{name:/^推荐/})).toHaveCount(1);
  await page.getByRole('option',{name:/310\.9\.16/}).click();
  await expect(toggle.getByRole('radio',{name:/^关闭/})).toHaveAttribute('aria-checked','true');
@@ -251,6 +251,9 @@ async function checkEditorRelease(page) {
   const { app, close } = await launchFixture();
   try{
    const p=await app.firstWindow();p.setDefaultTimeout(8000);
+   // These scenarios check the content of menus. Keep layout transitions
+   // from scrolling their anchor after a click. Motion has its own suite.
+   await p.emulateMedia({reducedMotion:'reduce'});
    await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].show());
    await p.waitForFunction(()=>!!window.qa);
    const fixtureGpus={
@@ -357,6 +360,7 @@ async function checkEditorRelease(page) {
     console.log('PASS:',scenario);continue;
    }
    await p.getByRole('navigation').getByRole('button',{name:'游戏',exact:true}).click();
+   await p.getByRole('tab',{name:'画质与补帧',exact:true}).waitFor();
    if(scenario==='shared runtime selection'){
     await p.evaluate(()=>window.lab.componentPrepare());
     const card=p.getByRole('region',{name:'共享底层运行库',exact:true});
@@ -456,7 +460,7 @@ async function checkEditorRelease(page) {
     await p.getByRole('combobox',{name:'渲染资源开销',exact:true}).click();
     await p.getByRole('option',{name:/^原生满血/}).click();
     await modelPicker.click();
-    const local=p.getByRole('option',{name:/SmarterGamers.*sm_89.*已入库/});
+    const local=p.getByRole('option',{name:/NeuralFrame.*sm_89.*已入库/});
     await expect(local).not.toContainText('不支持');
     await local.click();await expect(modelPicker).toHaveAttribute('data-value','310.8.SF-v2');
     console.log('PASS:',scenario);continue;
@@ -481,7 +485,7 @@ async function checkEditorRelease(page) {
     }
     if(radeon)await expect(modelPicker).toBeDisabled();
     else{
-     await modelPicker.click();await expect(p.getByRole('option',{name:/SmarterGamers.*已入库/})).toBeVisible();
+     await modelPicker.click();await expect(p.getByRole('option',{name:/NeuralFrame.*已入库/})).toBeVisible();
      await p.keyboard.press('Escape');
     }
     await expect(p.getByRole('button',{name:'管理模型',exact:true})).toHaveCount(0);
@@ -544,9 +548,13 @@ async function checkEditorRelease(page) {
     const otherWuwa='D:\\QA\\Wuthering Waves\\Alt\\game.exe';
     await p.evaluate(exe=>window.qa.setRuntimeExe(exe),otherWuwa);
     await p.locator('.game-list').getByRole('button',{name:/Wuthering Waves/}).click();
-    const standalone=p.getByRole('region',{name:'独立加载参数与运行状态'});
-    await expect(standalone).toContainText(otherWuwa);
-    assert.doesNotMatch(await standalone.innerText(),/正在执行神经渲染/);
+    await expect(p.getByRole('region',{name:'独立加载参数与运行状态'})).toHaveCount(0);
+    await expect(reading).toContainText(otherWuwa);
+    assert.doesNotMatch(await reading.innerText(),/帧生成生效|运行库支持/);
+    await p.getByRole('tab',{name:'运行诊断',exact:true}).click();
+    const readback=p.getByRole('region',{name:'独立加载参数回读',exact:true});
+    await expect(readback).toContainText(otherWuwa);
+    assert.doesNotMatch(await p.getByRole('tabpanel').innerText(),/正在执行神经渲染|实际工作参数|实际加载运行库/);
    }else if(scenario==='profile keyboard'){
     const modes=p.getByRole('radiogroup',{name:'补帧倍率',exact:true}).getByRole('radio');
     await modes.first().focus();await p.keyboard.press('ArrowRight');
@@ -590,22 +598,33 @@ async function checkEditorRelease(page) {
     await p.getByRole('tab',{name:'运行诊断',exact:true}).click();
     await summary.getByText('游戏运行中',{exact:true}).waitFor();
     await expect(liveDot).toHaveCount(1);
-    // Verify StandaloneStatus expires synchronously at 30s without extra IPC calls.
+    // Verify Wuthering Waves card reading and unified Runtime Diagnostics expire synchronously at 30s without extra IPC calls.
     await p.getByRole('tab',{name:'画质与补帧',exact:true}).click();
     const wuwaNow=await p.evaluate(()=>Date.now());
     await p.evaluate(ts=>window.qa.setRuntimeCheckedAt(ts),wuwaNow);
     await p.locator('.game-list').getByRole('button',{name:/Wuthering Waves/}).click();
-    const standalone=p.getByRole('region',{name:'独立加载参数与运行状态',exact:true});
-    await standalone.getByText('正在执行神经渲染',{exact:false}).waitFor();
-    await standalone.getByText('档位参数对照',{exact:true}).click();
+    await expect(p.getByRole('region',{name:'独立加载参数与运行状态'})).toHaveCount(0);
+    await reading.getByText('帧生成生效',{exact:false}).waitFor();
+    await p.getByRole('tab',{name:'运行诊断',exact:true}).click();
+    const panel=p.getByRole('tabpanel');
+    const readback=p.getByRole('region',{name:'独立加载参数回读',exact:true});
+    await panel.getByText('正在执行神经渲染',{exact:false}).waitFor();
+    await expect(panel).toContainText('实际工作参数');
+    await expect(panel).toContainText('实际加载运行库');
+    await readback.getByText('档位参数对照',{exact:true}).click();
+    await expect(readback.getByRole('row',{name:/工作分辨率/}).getByRole('cell').nth(2)).toHaveText('75%');
     const readsBeforeExpiry=await p.evaluate(()=>window.qa.audit().runtimeReads);
     await p.clock.fastForward(30001);
     await summary.getByText('运行记录已过期',{exact:true}).waitFor();
-    await standalone.getByText('运行记录已过期',{exact:false}).first().waitFor();
-    assert.equal(await standalone.getByText('正在执行神经渲染',{exact:false}).count(),0);
-    assert.equal(await standalone.getByText(/实际工作参数/).count(),0);
-    assert.equal(await standalone.getByText(/实际加载运行库/).count(),0);
+    await readback.getByText('运行记录已过期',{exact:false}).first().waitFor();
+    assert.equal(await panel.getByText('正在执行神经渲染',{exact:false}).count(),0);
+    assert.equal(await panel.getByText(/实际工作参数/).count(),0);
+    assert.equal(await panel.getByText(/实际加载运行库/).count(),0);
+    await expect(readback.getByRole('row',{name:/工作分辨率/}).getByRole('cell').nth(2)).toHaveText('—');
     assert.equal(await p.evaluate(()=>window.qa.audit().runtimeReads),readsBeforeExpiry,'Expiry updates UI without polling game process');
+    await p.getByRole('tab',{name:'画质与补帧',exact:true}).click();
+    await reading.getByText('运行记录已过期',{exact:true}).waitFor();
+    assert.equal(await reading.getByText(/帧生成生效|运行库支持/).count(),0);
    }else if(scenario==='catalog labels'){
     const panel=p.getByRole('region',{name:'神经渲染配置',exact:true});
     const sharedStack=p.getByRole('region',{name:'共享底层运行库',exact:true});
@@ -628,7 +647,9 @@ async function checkEditorRelease(page) {
     await legacy.waitFor();assert.match(await legacy.textContent(),/旧版.*sm_89\/sm_120/);
     assert.doesNotMatch(await legacy.textContent(),/sm_75|sm_86/);
     await p.keyboard.press('Escape');
-    await panel.getByRole('combobox',{name:'渲染资源开销',exact:true}).click();
+    const tier=panel.getByRole('combobox',{name:'渲染资源开销',exact:true});
+    await tier.scrollIntoViewIfNeeded();
+    await tier.click();
     await p.getByRole('option',{name:/^原生满血/}).click();
     assert.match(await panel.locator('.module-note').textContent(),/100%/);
     assert.match(await p.getByRole('radio',{name:/^(?:x3|3×)/}).textContent(),/实验性/);

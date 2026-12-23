@@ -7,7 +7,7 @@ const path=require('node:path'),assert=require('node:assert/strict'),fs=require(
   const p=await app.firstWindow();p.setDefaultTimeout(15000);
   const errors=[];p.on('pageerror',e=>errors.push(e.message));
   await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].show());
-  await p.evaluate(async()=>{window.qa.setEngineCatalog(true);window.qa.setGraphicsEvidence('D:\\QA\\Game',{sm86NativeKinds:['sr','fg','streamline']});await window.lab.componentPrepare();await window.lab.libraryDownload('smartergamers-qa');});
+  await p.evaluate(async()=>{window.qa.setEngineCatalog(true);window.qa.setGraphicsEvidence('D:\\QA\\Game',{sm86NativeKinds:['sr','fg','streamline']});await window.lab.componentPrepare(['runtime:nr-3108']);});
   const nav=p.getByRole('navigation');
   await nav.getByRole('button',{name:'游戏',exact:true}).click();
   const choose=async(label,option)=>{await p.getByRole('combobox',{name:label,exact:true}).click();await p.getByRole('listbox').getByRole('option',{name:option}).click();};
@@ -42,7 +42,18 @@ const path=require('node:path'),assert=require('node:assert/strict'),fs=require(
    return p.evaluate(()=>window.qa.audit().requests.at(-1).patch);
   };
   const cancel=()=>p.getByRole('button',{name:'取消',exact:true}).click();
+  await choose('鸣潮独立加载器版本',/^1\.8\.0 · 已验证/);
+  await expect(logging).toBeEnabled();
   let patch=await preview('仅应用补帧设置');
+  assert.equal(patch.mfgPackageId,'qa-engine-mfg-180');
+  assert.equal(patch.mfgAdvanced,undefined);
+  await cancel();
+  await choose('鸣潮独立加载器版本',/^1\.7\.3 · 已验证/);
+  patch=await preview('仅应用补帧设置');
+  assert.equal(patch.mfgPackageId,'qa-engine-mfg-173');
+  await cancel();
+  await choose('鸣潮独立加载器版本','使用推荐版本 1.7.2');
+  patch=await preview('仅应用补帧设置');
   assert.equal(patch.mfgPackageId,'');assert.equal(patch.mfgAdvanced,undefined,'MFG-only does not apply pending NR appearance');await cancel();
   patch=await preview();assert.equal(patch.mfgAdvanced.structure,1.15);assert.equal(patch.mfgPackageId,'');await cancel();
   await p.locator('.apply-bar').getByRole('button',{name:'撤销',exact:true}).click();
@@ -124,7 +135,7 @@ const path=require('node:path'),assert=require('node:assert/strict'),fs=require(
   await nrRuntime.check();
   await expect(p.getByRole('combobox',{name:'NR 处理次数',exact:true})).toHaveCount(0);
   await choose('神经渲染模型',/DLSS 5 NR 310\.9\.16/);
-  await expect(encoreImage.locator('.pending-setting')).toHaveText('已保存 310.8.SF-v2 · SmarterGamers → 待应用 310.9.16');
+  await expect(encoreImage.locator('.pending-setting')).toHaveText('已保存 310.8.SF-v2 · NeuralFrame → 待应用 310.9.16');
   await expect(encoreImage.getByText('应用后将清除此游戏原先指定的神经渲染组件版本。')).toBeVisible();
   await openGamePresets(p);
   await presets.getByRole('textbox',{name:'预设名称'}).fill('QA NR preinstall');
@@ -219,7 +230,7 @@ const path=require('node:path'),assert=require('node:assert/strict'),fs=require(
   patch=await preview();assert.equal(patch.graphics.buildId,'sm86-043-bugfix2-stock');await cancel();
   await builds.click();
   await expect(p.getByRole('option').first()).toContainText('0.4.3-bugfix2 · 原版');
-  await expect(p.getByRole('option',{name:/0\.4\.3 · RTXManager/})).toHaveCount(0);
+  await expect(p.getByRole('option',{name:/RTXManager/})).toHaveCount(0);
   await p.getByRole('option',{name:/0\.4\.3 · 原版/}).click();
   await choose('光线重建模式','混合精度');
   await choose('超分模式','Auto-PERF');
@@ -232,8 +243,6 @@ const path=require('node:path'),assert=require('node:assert/strict'),fs=require(
   await expect(p.getByRole('combobox',{name:'光线重建模式',exact:true})).toHaveCount(0);
   patch=await preview();assert.equal(patch.graphics.buildId,'sm86-042-stock');
   assert.equal(patch.graphics.srMode,'Off');assert.equal(patch.graphics.rrMode,undefined);await cancel();
-  await choose('sm86 组件版本','Dlssg_for_sm86 0.4.2 · RTXManager');
-  await expect(p.getByRole('combobox',{name:'光线重建模式',exact:true})).toHaveCount(0);
   await expect(p.getByRole('combobox',{name:'超分模式',exact:true})).toHaveAttribute('data-value','Off');
   const runtimes=p.getByRole('group',{name:'更新游戏现有运行库'});
   assert.equal(await runtimes.getByRole('checkbox').count(),4);
@@ -243,7 +252,7 @@ const path=require('node:path'),assert=require('node:assert/strict'),fs=require(
   await runtimes.getByRole('checkbox',{name:'DLSS 帧生成',exact:true}).check();
   assert.equal(await p.getByRole('combobox',{name:'倍率上限',exact:true}).getAttribute('data-value'),'4');
   await choose('倍率上限','6×');await choose('补帧算法','XeSS');
-  patch=await preview();assert.equal(patch.route,'sm86');assert.equal(patch.graphics.engine,'XeSS');assert.equal(patch.graphics.multiplier,4);assert.deepEqual(patch.graphics.nativeRuntimes,['sr','fg']);await cancel();
+  patch=await preview();assert.equal(patch.route,'sm86');assert.equal(patch.graphics.buildId,'sm86-042-stock');assert.equal(patch.graphics.engine,'XeSS');assert.equal(patch.graphics.multiplier,4);assert.deepEqual(patch.graphics.nativeRuntimes,['sr','fg']);await cancel();
   assert.equal(await scheme.getByRole('radio',{name:/F7 性能监控/}).count(),0);
   assert.equal(await p.getByRole('region',{name:'F7 性能监控',exact:true}).count(),0);
   await nav.getByRole('button',{name:'附加组件',exact:true}).click();
@@ -251,6 +260,12 @@ const path=require('node:path'),assert=require('node:assert/strict'),fs=require(
   await expect(p.getByRole('button',{name:/在线插件与运行库|F7 性能监控/})).toHaveCount(0);
   await nav.getByRole('button',{name:'组件',exact:true}).click();
   await expect(p.locator('.component-catalog')).toBeVisible();
+  const standard=p.locator('.component-catalog [data-component="sm86"]');
+  await standard.locator('.component-history-toggle').click();
+  const legacy=standard.locator('[data-version-id="runtime:sm86"]');
+  await expect(legacy.locator('.component-action')).toContainText('仅供维护旧安装');
+  await expect(legacy.locator('.component-action button')).toHaveCount(0);
+  await expect(standard.locator('[data-version-id="runtime:sm86-043"]')).toHaveCount(0);
   await nav.getByRole('button',{name:'叠加层',exact:true}).click();
   const monitor=p.getByRole('region',{name:'F7 性能监控'});
   await expect(monitor).toBeVisible();

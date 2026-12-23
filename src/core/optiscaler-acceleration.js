@@ -1,6 +1,7 @@
 'use strict';
 
-// ShyVortex v0.10.11 SR-RR-ADDON.txt names exactly these four files in
+// ShyVortex v0.10.11, v0.10.16 and v0.10.17 (identical sm86 host hashes)
+// package_sm86_srrr_addon.ps1 select these files in
 // sdli1995's 0.4.3-bugfix2 archive. Do not resolve them by DLL basename,
 // stage a second signed distribution or touch the game's native runtimes.
 const path=require('node:path');
@@ -88,7 +89,7 @@ async function sync(manifest,{gameDir,exePath,optiSettings:change,payloadDir,req
         throw fail('OptiScaler 私有 sm86 文件缺失或已修改。');
     }
   }
-  const {copyTracked,trackBeforeWrite,saveActiveManifest}=require('./apply');
+  const {copyTracked,trackBeforeWrite,saveActiveManifest,assertFileState}=require('./apply');
   const fixed=manifest.optiscaler.fixedFiles ||= {};
   const actions=[];
   for (const key of keys) for (const item of filesFor(key)) {
@@ -117,13 +118,15 @@ async function sync(manifest,{gameDir,exePath,optiSettings:change,payloadDir,req
   for (const {remove,exists,item,rel,file,from} of actions) {
     preview.filePurpose(file,'optional');
     if (remove) {
-      await trackBeforeWrite(manifest,gameDir,file,{kind:'optiscaler'});
-      if (exists) await fs.promises.unlink(file);
+      const expectedBefore=exists ? item.sha256 : null;
+      await trackBeforeWrite(manifest,gameDir,file,{kind:'optiscaler',expectedBefore});
+      await assertFileState(gameDir,file,expectedBefore);
+      if (exists) await journal.guardedWrite(gameDir,file,()=>fs.promises.unlink(file));
       manifest.added=manifest.added.filter(value=>value!==rel);
       delete fixed[rel];
     } else {
       if (fs.existsSync(file)) throw fail('OptiScaler 配套文件已变化：'+rel);
-      await copyTracked(manifest,gameDir,from,file,{kind:'optiscaler',fixedSource:true});
+      await copyTracked(manifest,gameDir,from,file,{kind:'optiscaler',fixedSource:true,expectedBefore:null});
       if (!matches(file,item,false)) throw fail('SR/RR 加速组件校验失败。','errOptiPayload');
       fixed[rel]=item.sha256;
     }

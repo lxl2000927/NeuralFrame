@@ -22,7 +22,15 @@ export function ActionMenu({ children, label = "更多操作", triggerRef }: {
       const anchor = button.getBoundingClientRect();
       const below = innerHeight - anchor.bottom - 12;
       const above = anchor.top - 12;
-      setSide(below >= menu.offsetHeight || below >= above ? "below" : "above");
+      const nextSide = below >= menu.offsetHeight || below >= above ? "below" : "above";
+      setSide(nextSide);
+      const menuWidth = menu.offsetWidth;
+      const naturalLeft = anchor.right - menuWidth;
+      const clampedLeft = Math.max(12, Math.min(naturalLeft, innerWidth - 12 - menuWidth));
+      const shiftRight = Math.round(clampedLeft - naturalLeft);
+      menu.style.insetInlineEnd = shiftRight ? `${-shiftRight}px` : "";
+      const originX = Math.round(Math.max(14, Math.min(menuWidth - 14, anchor.left + anchor.width / 2 - clampedLeft)));
+      menu.style.transformOrigin = `${originX}px ${nextSide === "above" ? "bottom" : "top"}`;
     };
     place();
     moveMenuFocus(menu, initialFocus.current, { preventScroll: true });
@@ -38,8 +46,13 @@ export function ActionMenu({ children, label = "更多操作", triggerRef }: {
     const outside = (event: PointerEvent) => {
       if (!root.current?.contains(event.target as Node)) setOpen(false);
     };
+    const onBlur = () => setOpen(false);
     document.addEventListener("pointerdown", outside);
-    return () => document.removeEventListener("pointerdown", outside);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      window.removeEventListener("blur", onBlur);
+    };
   }, [open, setOpen]);
   return <div className="action-menu" ref={root} onBlur={e => {
     if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setOpen(false);
@@ -64,7 +77,7 @@ export function ActionMenu({ children, label = "更多操作", triggerRef }: {
       setOpen(true);
     }
   }}>
-    <button ref={node => { trigger.current = node; triggerRef?.(node); }} type="button" className="icon-button" aria-label={t(label)} title={t(label)} aria-expanded={open}
+    <button ref={node => { trigger.current = node; triggerRef?.(node); }} type="button" className="icon-button" aria-label={t(label)} data-tooltip={t(label)} aria-expanded={open}
       onClick={() => {
         initialFocus.current = "Home";
         setOpen(!open);

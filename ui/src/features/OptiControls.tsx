@@ -4,8 +4,9 @@ import { Select } from "../components";
 import { getBridge } from "../bridge";
 import { t } from "../i18n";
 import type { Details, MessageFn, Status } from "../types";
-import { accelerationFields, accelerationSupport, accelerationSupported, fields, presetsSupported,
-  type AccelerationField, type OptiField, type OptiValues } from "../../../src/shared/optiscaler-controls.js";
+import { OptiPassControls } from "./OptiPassControls";
+import { accelerationFields, accelerationSupport, accelerationSupported, fields, nrFields, passesSupported, passState, presetsSupported,
+  xemfgGameMaxFramesSupported, type AccelerationField, type OptiField, type OptiValues } from "../../../src/shared/optiscaler-controls.js";
 
 const names: Record<OptiField,string> = {
   RunBeforeSR:"渲染顺序", WorkingScale:"模型工作分辨率", Passes:"渲染次数", Intensity:"首轮强度"
@@ -24,11 +25,13 @@ type Props = {
   draft?:OptiValues; onChange:(values:OptiValues)=>void; message:MessageFn;
 };
 
-function Presets({host,api,message,merge}:Pick<Props,"host"|"api"|"message"> & {merge:(values:OptiValues)=>void}) {
+function Presets({host,version,api,message,merge}:Pick<Props,"host"|"version"|"api"|"message"> & {merge:(values:OptiValues)=>void}) {
   const presets=host?.presets;
   const [selected,setSelected]=useState("");
   const item=presets?.items.find(row=>row.name===selected);
   const params=(Object.keys(fields) as OptiField[]).filter(key=>item?.values[key]);
+  const recognized=Object.fromEntries(Object.entries(item?.values || {}).filter(([key])=>Object.hasOwn(nrFields(version),key)));
+  const perPass=Object.keys(recognized).filter(key=>/^Pass[23]/.test(key)).length;
   const guidance=api!=="DirectX 12" ? t("画面校准需要 DirectX 12。")
     : !presets?.enabled ? t("校准前需在游戏中运行神经渲染。") : t("在游戏内选择预设和渲染通道后开始校准。");
   async function openFolder() {
@@ -51,14 +54,16 @@ function Presets({host,api,message,merge}:Pick<Props,"host"|"api"|"message"> & {
         <div className="opti-preset-picker">
           <Select label={t("游戏内命名预设")} value={item?.name || ""} onChange={setSelected}
             options={[["",t("选择预设（{0}）",[presets.items.length])],...presets.items.map(row=>[row.name,row.name])]} />
-          <button type="button" disabled={!params.length} onClick={()=>item && merge(item.values)}>{t("填入已识别参数")}</button>
+          <button type="button" disabled={!params.length && !perPass} onClick={()=>merge(recognized)}>{t("填入已识别参数")}</button>
         </div>
-        {item && <p>{params.length ? params.map(key=>t(names[key])+" "+display(key,item.values[key]!)).join(" · ") :
+        {item && <p>{params.length || perPass ? [...params.map(key=>t(names[key])+" "+display(key,item.values[key]!)),
+          ...(perPass ? [t("{0} 项分轮参数",[perPass])] : [])].join(" · ") :
           t("此预设没有可填入的标准参数，请在游戏内载入。")}</p>}
         {presets.truncated && <p>{t("这里只显示部分预设，完整列表请在游戏内查看。")}</p>}
       </> : <p>{t("在游戏内首次保存命名预设后，可在此查看。预设保存在游戏程序旁，切换或卸载构建时保留。")}</p>}
     <p>{guidance} {api==="DirectX 12" && presets?.enabled && t("取消可恢复原值，提前停止可保留最佳值。")}</p>
-    <p>{t("填入后请预览并应用。完整预设在游戏内载入，不改 NR 开关，不含逐通道分辨率和通道借用。")}</p>
+    <p>{passesSupported(version) ? t("只填入可识别的参数，保留神经渲染开关。请核对各轮设置后预览并应用。") :
+      t("填入后请预览并应用。完整预设在游戏内载入，不改 NR 开关，不含逐通道分辨率和通道借用。")}</p>
   </section>;
 }
 
@@ -69,8 +74,15 @@ export function OptiControls({version,api,host,windows,hardware,draft={},onChang
   const support=accelerationSupport(version,windows,hardware?.gpu);
   function merge(values:OptiValues) {
     const next={...draft,...values};
-    for (const key of Object.keys(next) as (keyof OptiValues)[])
-      if (next[key]===undefined || next[key]===(current[key] || "auto") && !incomplete?.includes(key as AccelerationField)) delete next[key];
+    const effective={...current,...next};
+    const {count}=passState(effective);
+    for (const key of Object.keys(next) as (keyof OptiValues)[]) {
+      // Don't send hidden drafts. Leave saved settings for inactive passes intact.
+      const n=key.startsWith("Pass2") ? 2 : key.startsWith("Pass3") ? 3 : undefined;
+      const inactive=n && (n>count || (key!==`Pass${n}Reapply` && effective[`Pass${n}Reapply`]==="true"));
+      const unchanged=next[key]===(current[key] || "auto") && !incomplete?.includes(key as AccelerationField);
+      if (inactive || unchanged || next[key]===undefined) delete next[key];
+    }
     onChange(next);
   }
   return <div className="setup-wide opti-controls" role="group" aria-label={t("OptiScaler 神经渲染参数")}>
@@ -92,7 +104,10 @@ export function OptiControls({version,api,host,windows,hardware,draft={},onChang
       })}
     </div>
     <p>{t("仅修改选中的参数。模型工作分辨率只影响神经渲染，应用参数不会自动开启模型。")}</p>
-    {presetsSupported(version) && <Presets api={api} host={host} message={message} merge={merge}/>}
+    {xemfgGameMaxFramesSupported(version) && <p>{t("此版本启用 XeMFG（Source=Game）时，MaxInterpolatedFrames 上限会生效（默认 3，即 4×），并保留已有配置。")}</p>}
+    {passesSupported(version) && <OptiPassControls values={{...current,...draft}} draft={draft} merge={merge}
+      nativeVulkan={api==="Vulkan" && !!host?.nativeVulkan}/>}
+    {presetsSupported(version) && <Presets version={version} api={api} host={host} message={message} merge={merge}/>}
     {accelerationSupported(version) && <section className="opti-extension">
       <div className="opti-controls-title"><strong>{t("DLSS 超分与光线重建加速")}</strong>
         <span className="opti-version">sm86 · 0.4.3-bugfix2</span>

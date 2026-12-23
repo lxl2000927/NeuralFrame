@@ -28,9 +28,10 @@ export interface RouteTarget {
   path?: string;
   rel?: string;
 }
-export type ComponentRoute = "anr" | "anr-addon" | "sm86" | "sm86-delta" | "xemfg" | "xemfg-optiscaler" | "optifg";
+export type ComponentRoute = "anr" | "anr-addon" | "sm86" | "sm86-delta" | "xemfg" | "xemfg-optiscaler" | "optifg" | "mfg-scene-feed";
 export function optiFgReason(target?: RouteTarget | null): string | null;
-export const graphicsRouteReasons: Readonly<Record<"xemfg" | "xemfg-optiscaler" | "optifg", (target?: RouteTarget | null) => string | null>>;
+export function sceneFeedReason(target?: RouteTarget | null): string | null;
+export const graphicsRouteReasons: Readonly<Record<"xemfg" | "xemfg-optiscaler" | "optifg" | "mfg-scene-feed", (target?: RouteTarget | null) => string | null>>;
 export function xemfgReason(target?: RouteTarget | null): string | null;
 export function xemfgOptiReason(target?: RouteTarget | null): string | null;
 export function supportsPerformanceMonitor(target: RouteTarget): boolean;
@@ -48,6 +49,7 @@ export function preferredAvailableRoute(routes: string[], preferred?: string | n
 export function availableRecommendation(routes: string[], preferred?: string | null, reason?: string | null): {route:string; reason:string|null};
 export function platformAllowsRoute(linux: boolean, api: string, route: string): boolean;
 export function vulkanSwitchIssue(installedApi?: string, target?: RouteTarget | null): string | null;
+export function sceneFeedGpuPlan(gpu?: {name?: string; nvidiaPresent?: boolean | null} | null): {vendor: 'nvidia' | 'xemfg' | null; reason: string | null};
 export function routeGpuReason(route: string, gpu?: {name?: string; nvidiaPresent?: boolean | null}): string | null;
 export function optiReason(target: RouteTarget, api?: string): string | null;
 export function encoreReason(target: RouteTarget, api?: string): string | null;

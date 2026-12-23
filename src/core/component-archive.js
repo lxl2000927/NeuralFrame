@@ -105,14 +105,33 @@ async function mapFiles(root, component) {
   if (!definition?.files.length) throw fail('该组件需要通过配套包或组件发布记录入库');
 
   const byName = new Map();
+  const byRel = new Map();
   for (const file of files) {
     const key = path.basename(file).toLowerCase();
     if (!byName.has(key)) byName.set(key, []);
     byName.get(key).push(file);
+    const rel = path.relative(root, file).split(path.sep).join('/').toLowerCase();
+    byRel.set(rel, file);
   }
   const required = requiredPackageFiles(component, [...byName.keys()]);
   const result = {};
   for (const name of [...required, ...(definition.optionalFiles || [])]) {
+    if (name.includes('/')) {
+      const target = name.toLowerCase();
+      const matched = [];
+      for (const [rel, file] of byRel.entries()) {
+        if (rel === target || rel.endsWith('/' + target)) matched.push(file);
+      }
+      if (!matched.length) continue;
+      if (matched.length > 1) {
+        const firstHash = await digest(matched[0]);
+        for (const duplicate of matched.slice(1)) {
+          if (await digest(duplicate) !== firstHash) throw fail('组件包内存在多个不同版本：' + name);
+        }
+      }
+      result[name] = matched[0];
+      continue;
+    }
     const matches = byName.get(name.toLowerCase());
     if (!matches) {
       if (required.includes(name)) throw fail('组件包缺少：' + name);

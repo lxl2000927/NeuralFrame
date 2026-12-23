@@ -11,7 +11,8 @@ const { scanGame } = require('./scan');
 const { readManifest } = require('./backend-manager');
 const { componentRecordPath } = require('./component-record-path');
 const { pathKey } = require('./path-key');
-const { binary, isDeployment, buildVerificationTargets, verifyDeployment, readTarget, verificationError } = require('./deployment-verification');
+const { binary, isLockableFile } = require('../shared/component-files');
+const { isDeployment, buildVerificationTargets, verifyDeployment, readTarget, verificationError } = require('./deployment-verification');
 const { collectTargets, targetHints, withWriteChecks } = require('./target-preflight');
 const { deploymentDetails } = require('./deployment-result');
 const proxies = require('./reserved-proxies');
@@ -295,7 +296,7 @@ class ComponentReview {
     if (enabled) {
       if (record.lock) throw err('errVersionLocked', '已经锁定；如要改用其他组合，请先明确解除锁定。');
       const info = await this.inventory(dir), files = {}, sharedFiles = {};
-      for (const row of info.rows) if (row.present && binary(row.rel)) (row.scope==='shared'?sharedFiles:files)[row.rel] = { sha256: row.sha256, version: row.version, size: row.size };
+      for (const row of info.rows) if (isLockableFile(row)) (row.scope==='shared'?sharedFiles:files)[row.rel] = { sha256: row.sha256, version: row.version, size: row.size };
       if (!Object.keys(files).length && !Object.keys(sharedFiles).length) throw err('errNoComponents', '没有可锁定的已安装组件。请先安装并在游戏中验证。');
       record.lock = { at: new Date().toISOString(), files, sharedFiles, configuration: record.lastApplied?.request || null };
     } else record.lock = null;
@@ -491,8 +492,11 @@ class ComponentReview {
     const restoreRecords = request.kind === 'restore' ? await Promise.all([
       'manifest.json', 'pending-switch.json', 'restore-checkpoint.json'
     ].map(async name => (await inspectFile(journal.safePath(dir, path.join('_DLSS5_Backup', name))))?.sha256)) : undefined;
+    const observedTargetExe = state.observedTargetExe
+      ? await inspectFile(state.observedTargetExe)
+      : undefined;
     const signature = hash(JSON.stringify({ request, restoreRecords, rows: rows.map(r => [r.rel, r.action, r.before?.sha256, r.after?.sha256, r.source,r.purpose]), optionalDependencies, ownershipConflicts, notices, externalSteps: state.externalSteps, antiCheat, backupBytes,
-      installRisk,
+      installRisk, ...(observedTargetExe && { observedTargetExe: [path.relative(dir, state.observedTargetExe), observedTargetExe.sha256, observedTargetExe.size] }),
       restoreLock:request.kind === 'restore' ? lock : undefined, impact }));
     return { rows, conflicts, optionalDependencies, ...(checks.length && {checks}), ...(notices.length && {notices}), ...(result?.clearedSelections && {clearedSelections:result.clearedSelections}),
       ...(ownershipConflicts.length && {ownershipConflicts}), ...(kitDirs.length && {kitDirs}),

@@ -51,15 +51,146 @@ async function nativeOnlyTargets(p) {
 async function savedStandaloneTuning(p) {
   await p.evaluate(()=>window.qa.setProxyState('custom'));
   await p.locator('.game-list').getByRole('button',{name:/Wuthering Waves/}).click();
-  const panel=p.getByRole('region',{name:'独立加载参数与运行状态'});
-  await panel.getByText('档位参数对照',{exact:true}).click();
-  const scale=panel.getByRole('row',{name:/工作分辨率/});
-  await expect(scale.getByRole('cell')).toHaveText(['65%','65%','65%']);
-  await expect(panel.getByText(/组件回读与待应用参数不同/)).toHaveCount(0);
-  await p.getByRole('combobox',{name:'渲染资源开销'}).first().click();
+  // Bottom standalone section is removed; controls live inside Card A, Card B, and Runtime Diagnostics.
+  await expect(p.getByRole('region',{name:'独立加载参数与运行状态'})).toHaveCount(0);
+  const neuralCard=p.getByRole('region',{name:'神经渲染配置',exact:true});
+  const mfgCard=p.getByRole('region',{name:'多帧生成配置',exact:true});
+  // Diagnostic logging belongs to the loader in Card B, not Neural Rendering in Card A.
+  await expect(neuralCard.getByRole('checkbox',{name:'插件诊断日志',exact:true})).toHaveCount(0);
+  await expect(mfgCard.getByRole('checkbox',{name:'插件诊断日志',exact:true})).toHaveCount(1);
+  // Card B shows live actual multiplier status and limits for Wuthering Waves.
+  const mfgReading=mfgCard.locator('.multiplier-reading');
+  await expect(mfgReading).toContainText('帧生成生效 · 提供程序 3 帧');
+  await expect(mfgReading).toContainText('动态');
+  await expect(mfgReading).toContainText('运行库支持');
+  await expect(mfgReading).toContainText('倍率限制');
+  await expect(mfgReading).toContainText(/RTX 40.*310\.6\.0\.0.*2×/);
+  // Card A absorbs saved vs pending parameter diffs including model and 3 strengths.
+  await neuralCard.getByText('档位参数对照',{exact:true}).click();
+  const neuralRow=label=>neuralCard.getByRole('row').filter({has:p.getByRole('rowheader',{name:label,exact:true})});
+  const scale=neuralRow('工作分辨率');
+  await expect(scale.getByRole('cell')).toHaveText(['65%','65%']);
+  for (const label of ['神经渲染模型','神经渲染模型策略','结构强度','色调强度','人物强度']) {
+    await expect(neuralRow(label)).toBeVisible();
+  }
+  await expect(neuralCard.getByText(/项待应用差异/)).toHaveCount(0);
+  await neuralCard.getByRole('combobox',{name:'渲染资源开销'}).click();
   await p.getByRole('option',{name:/原生满血/}).click();
-  await expect(scale.getByRole('cell')).toHaveText(['100%','65%','65%']);
-  await expect(panel.getByText(/组件回读与待应用参数不同/)).toBeVisible();
+  await expect(scale.getByRole('cell')).toHaveText(['65%','100%']);
+  await neuralCard.getByRole('spinbutton',{name:'结构强度',exact:true}).fill('1.25');
+  await neuralCard.getByRole('spinbutton',{name:'色调强度',exact:true}).fill('1.4');
+  await neuralCard.getByRole('spinbutton',{name:'人物强度',exact:true}).fill('0.5');
+  await neuralCard.getByRole('combobox',{name:'神经渲染模型',exact:true}).click();
+  await p.getByRole('option',{name:/310\.9\.16/}).click();
+  await expect(neuralRow('结构强度').getByRole('cell')).toHaveText(['—','1.25']);
+  await expect(neuralRow('色调强度').getByRole('cell')).toHaveText(['—','1.4']);
+  await expect(neuralRow('人物强度').getByRole('cell')).toHaveText(['—','0.5']);
+  await expect(neuralRow('神经渲染模型').getByRole('cell').nth(1)).toHaveText('310.9.16');
+  await expect(neuralCard.locator('.standalone-diff-summary')).toContainText('结构强度');
+  await expect(neuralCard.locator('.standalone-diff-summary')).toContainText('310.9.16');
+  // Live 2x cap reported in Card B when runtime reports state='limited'.
+  const now=await p.evaluate(()=>Date.now());
+  await p.evaluate(ts=>window.qa.setRuntimeOverride({
+    checkedAt:ts, processState:'running', process:{exe:'D:\\QA\\Wuthering Waves\\game.exe',pid:4096,startedAt:new Date(ts-5000).toISOString()},
+    nr:{state:'active',label:'正在执行神经渲染',detail:'持续执行',at:ts},
+    mfg:{state:'limited',label:'当前 DLSS-G 运行库上限为 2×',detail:'RTX 40 使用 DLSS-G 310.6.0 时，独立加载器最多支持 2×。已请求 4×，重启并继续使用该运行库仍受此限制。',
+      at:ts,requestedMode:'fixed',appliedMode:'fixed',requestedMultiplier:4,appliedMultiplier:2,providerPresentations:2},
+    standalone:{at:ts,enabled:true,pending:false,settings:{dlss5ResolutionScale:65,dlss5CharacterMask:true,dlss5Model:0,dlss5StructureIntensity:1,dlss5ToneIntensity:1,dlss5CharacterIntensity:-1},
+      evaluations:500,failures:0,actual:{stage:2,scale:65,passes:1,width:2560,height:1600,extentWidth:1920,extentHeight:1200,gpuMs:12.5},
+      stack:{fg:'310.6.0.0',streamline:'2.8.0.0',ota:false}},
+  }), now);
+  await mfgReading.getByRole('button',{name:'刷新检测',exact:true}).click();
+  await expect(mfgReading).toContainText('当前 DLSS-G 运行库上限为 2×');
+  await expect(mfgReading).toContainText('插件接受2×');
+  await expect(mfgReading).toContainText('实际呈现2 帧');
+  // Switch to Runtime Diagnostics: unified telemetry, readback, and refresh (no duplicates).
+  await p.evaluate(()=>window.qa.setRuntimeOverride(null));
+  await tab(p,'运行诊断');
+  await expect(p.getByRole('heading',{name:'独立加载实际参数'})).toHaveCount(0);
+  const telemetry=p.locator('.runtime-telemetry-grid');
+  await expect(telemetry).toContainText('实际工作参数');
+  await expect(telemetry).toContainText('1920×1200');
+  await expect(telemetry).toContainText('动态补帧支持');
+  await expect(telemetry).toContainText('运行库支持');
+  await expect(telemetry).toContainText('310.9.16.0');
+  await expect(telemetry).toContainText('NVIDIA OTA');
+  const readback=p.getByRole('region',{name:'独立加载参数回读',exact:true});
+  const readbackRow=label=>readback.getByRole('row').filter({has:p.getByRole('rowheader',{name:label,exact:true})});
+  await expect(readback).toContainText(/组件回读与待应用参数不同/);
+  await readback.getByText('档位参数对照',{exact:true}).click();
+  await expect(readbackRow('工作分辨率').getByRole('cell')).toHaveText(['65%','100%','65%']);
+  await expect(readbackRow('结构强度').getByRole('cell')).toHaveText(['—','1.25','—']);
+  // Pending apply suppresses live actual params and avoids false drift warning.
+  await p.evaluate(()=>window.qa.setProxyState('pending'));
+  await p.getByRole('button',{name:'立即检测',exact:true}).click();
+  await expect(readback).toContainText('参数等待应用');
+  await expect(readback.getByText(/组件回读与待应用参数不同/)).toHaveCount(0);
+  await expect(telemetry.getByText(/实际工作参数/)).toHaveCount(0);
+  // Old-process (pre-start) standalone sample must never leak into readback or telemetry.
+  const staleNow=await p.evaluate(()=>Date.now());
+  await p.evaluate(ts=>window.qa.setRuntimeOverride({
+    checkedAt:ts, processState:'running', process:{exe:'D:\\QA\\Wuthering Waves\\game.exe',pid:4097,startedAt:new Date(ts-1000).toISOString()},
+    nr:{state:'active',label:'正在执行神经渲染',detail:'旧进程数据',at:ts-5000},
+    mfg:{state:'active',label:'帧生成生效',detail:'旧进程数据',at:ts-5000,requestedMode:'dynamic',appliedMode:'dynamic',dynamicSupported:true},
+    standalone:{at:ts-5000,enabled:true,pending:false,settings:{dlss5ResolutionScale:100,dlss5StructureIntensity:2},
+      evaluations:500,failures:0,actual:{stage:2,scale:100,passes:1,width:2560,height:1600,extentWidth:2560,extentHeight:1600,gpuMs:9.9},
+      stack:{fg:'310.9.16.0',streamline:'2.14.16.0',ota:true}},
+  }), staleNow);
+  await p.getByRole('button',{name:'立即检测',exact:true}).click();
+  await expect(readback).toContainText('样本早于本次启动');
+  await expect(readbackRow('工作分辨率').getByRole('cell')).toHaveText(['65%','100%','—']);
+  await expect(telemetry.getByText(/实际工作参数|实际加载运行库/)).toHaveCount(0);
+  // Probe error hides stale telemetry and clears readback values, then Retry recovers.
+  await p.evaluate(()=>{window.qa.setRuntimeOverride(null);window.qa.setProxyState('error');});
+  await p.getByRole('button',{name:'立即检测',exact:true}).click();
+  await expect(p.getByText('Fixture runtime query failed')).toBeVisible();
+  await expect(telemetry).toHaveCount(0);
+  await expect(readbackRow('工作分辨率').getByRole('cell')).toHaveText(['65%','100%','—']);
+  await p.evaluate(()=>window.qa.setProxyState('custom'));
+  await p.getByRole('button',{name:'重试',exact:true}).click();
+  await expect(telemetry).toContainText('1920×1200');
+  await expect(readbackRow('工作分辨率').getByRole('cell')).toHaveText(['65%','100%','65%']);
+  // Stopped state clears live telemetry and readback.
+  await p.evaluate(()=>window.qa.setProxyState('stopped'));
+  await p.getByRole('button',{name:'立即检测',exact:true}).click();
+  await expect(p.locator('.runtime-offline-card')).toBeVisible();
+  await expect(readbackRow('工作分辨率').getByRole('cell')).toHaveText(['65%','100%','—']);
+  // Verify saved strengths + loader diagnosticLogging scope split when engine catalog is present.
+  await p.evaluate(async()=>{window.qa.setGraphicsCatalog(null);window.qa.setEngineCatalog(true);await window.lab.componentPrepare(['runtime:nr-3108']);});
+  await tab(p,'画质与补帧');
+  await p.locator('.apply-bar').getByRole('button',{name:'撤销',exact:true}).click();
+  await tab(p,'兼容与显存');
+  await p.getByRole('tabpanel').getByRole('button',{name:'重新检查',exact:true}).click();
+  await tab(p,'画质与补帧');
+  await neuralCard.getByText('档位参数对照',{exact:true}).click();
+  await expect(neuralRow('神经渲染模型策略').getByRole('cell')).toHaveText(['Model B','Model B']);
+  await expect(neuralRow('结构强度').getByRole('cell')).toHaveText(['0.7','0.7']);
+  await expect(neuralRow('色调强度').getByRole('cell')).toHaveText(['0.8','0.8']);
+  await expect(neuralRow('人物强度').getByRole('cell')).toHaveText(['1','1']);
+  await neuralCard.getByRole('spinbutton',{name:'结构强度',exact:true}).fill('1.15');
+  await expect(neuralRow('结构强度').getByRole('cell')).toHaveText(['0.7','1.15']);
+  await mfgCard.getByRole('combobox',{name:'鸣潮独立加载器版本',exact:true}).click();
+  await p.getByRole('listbox').getByRole('option',{name:'使用推荐版本 1.7.2'}).click();
+  const logging=mfgCard.getByRole('checkbox',{name:'插件诊断日志',exact:true});
+  await logging.check();
+  // MFG-only preview sends loader + diagnosticLogging without pulling neural strengths.
+  await mfgCard.getByRole('button',{name:'仅应用补帧设置',exact:true}).click();
+  await p.getByRole('heading',{name:'应用前变更预览',exact:true}).waitFor();
+  const mfgPatch=await p.evaluate(()=>window.qa.audit().requests.at(-1).patch);
+  expect(mfgPatch.mfgPackageId).toBe('');
+  expect(mfgPatch.mfgAdvanced).toEqual({diagnosticLogging:true});
+  await p.getByRole('button',{name:'取消',exact:true}).click();
+  // Neural-only preview sends strengths without pulling loader diagnosticLogging.
+  await neuralCard.getByRole('button',{name:'仅应用神经渲染设置',exact:true}).click();
+  await p.getByRole('heading',{name:'应用前变更预览',exact:true}).waitFor();
+  const nrPatch=await p.evaluate(()=>window.qa.audit().requests.at(-1).patch);
+  expect(nrPatch.mfgPackageId).toBeUndefined();
+  expect(nrPatch.mfgAdvanced).toEqual({structure:1.15});
+  await p.getByRole('button',{name:'取消',exact:true}).click();
+  // Resetting neural tuning preserves queued loader diagnosticLogging.
+  await neuralCard.getByRole('radiogroup',{name:'神经渲染',exact:true}).getByRole('radio',{name:/^启用/}).click();
+  await neuralCard.getByRole('button',{name:'重置神经渲染调校',exact:true}).click();
+  await expect(logging).toBeChecked();
 }
 
 async function componentDraft(p) {

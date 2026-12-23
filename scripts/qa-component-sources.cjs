@@ -147,6 +147,7 @@ async function checkComponentDetails(p,catalog) {
   }
   await filter.click();await p.locator('.select-popup [role="option"][data-value="all"]').click();await catalog.getByRole('button',{name:'筛选',exact:true}).click();
   assert.ok(!(await catalog.innerText()).includes('lxl2000927/NeuralFrame'));
+  assert.ok(!(await catalog.innerText()).includes('自动匹配'));
   const primary=catalog.locator('[data-version-id="runtime:sm86-043-bugfix2-stock"]');
   await expect(primary.locator('.component-source')).toContainText('作者发布');
   await primary.locator('.component-status').click();
@@ -157,7 +158,9 @@ async function checkComponentDetails(p,catalog) {
     'https://github.com/sdli1995/dlssg_for_sm86/releases/tag/0.4.3-bugfix2');
   await p.keyboard.press('Escape');await expect(original).toHaveCount(0);
   await primary.locator('.component-history-toggle').click();
-  await catalog.locator('[data-version-id="runtime:sm86"]').locator('.component-status').click();
+  for (const id of ['sm86','sm86-043','sm86-043-bugfix2'])
+    await expect(catalog.locator(`[data-version-id="runtime:${id}"]`)).toHaveCount(0);
+  await catalog.locator('[data-version-id="runtime:sm86-042-stock"]').locator('.component-status').click();
   const pipoNote=p.locator('.component-drawer .component-project-evidence');
   await expect(pipoNote.getByText('独立分支 Pipo sm86-10',{exact:true})).toBeVisible();
   await expect(pipoNote.getByText('仅收录发布资料',{exact:true})).toBeVisible();

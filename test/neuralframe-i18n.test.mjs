@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { t, setLanguage, dateTime, locale } from '../ui/src/i18n.ts';
+import { t, tWithLiterals, setLanguage, dateTime, locale } from '../ui/src/i18n.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -8,6 +8,19 @@ const require = createRequire(import.meta.url);
 const parser = require('prettier/plugins/typescript').parsers.typescript;
 const uiRoot = path.resolve(import.meta.dirname, '../ui/src');
 const catalog = JSON.parse(fs.readFileSync(path.join(uiRoot, 'locales/en.json')));
+
+test('user preset names remain literal in translated buttons and rollback summaries',()=>{
+  const name='Installed 5×';
+  try {
+    setLanguage('zh');
+    assert.equal(tWithLiterals('导出预设 {0}', [name]), '导出预设 Installed 5×');
+    assert.equal(tWithLiterals('删除预设 {0}', [name]), '删除预设 Installed 5×');
+    assert.equal(tWithLiterals('{0} · 已替换 {1} 个组件文件', [name, 2]), 'Installed 5× · 已替换 2 个组件文件');
+    setLanguage('en');
+    assert.equal(tWithLiterals('导出预设 {0}', ['已装 5× $& {0}']), 'Export preset 已装 5× $& {0}');
+    assert.equal(tWithLiterals('删除预设 {0}', ['设置']), 'Delete preset 设置');
+  } finally {setLanguage('zh');}
+});
 
 test('every UI source phrase has an English translation with the same placeholders', () => {
   const missing = [];
@@ -77,6 +90,26 @@ test('interpolated messages translate in both directions without losing quantiti
   assert.equal(t('恢复 2 个 · 移除 8 个'), '2 restored · 8 removed');
   setLanguage('zh');
   assert.equal(t('2 restored · 8 removed'), '恢复 2 个 · 移除 8 个');
+});
+test('component fallback, ownership and cache errors translate without dropping paths or reasons', () => {
+  const messages = [
+    ['「MFG 多帧生成插件 · RenoDX」无法单独替换（未验证）。', /Cannot replace .*RenoDX separately \(Unverified\)/],
+    ['「Intel XeSS 帧生成与 XeLL」无法单独替换（验证未通过）。', /Cannot replace .*XeLL separately/],
+    ['请在游戏页通过对应安装路线应用「Feeder」。', /Apply Feeder through its installation route/],
+    ['「sm86」由安装路线成组管理，不能单独替换。', /manages sm86 as part of a set/],
+    ['公共索引 v3 已过期，已回退 v2', /Using v2.*v3.*expired/i],
+    ['为保护 version.dll，已停止写入。无法读取 RTXManager 归属记录（.rtx-fg-v3/install.json）。请检查权限，或在 RTXManager 中修复或还原后重试。', /version\.dll.*RTXManager.*\.rtx-fg-v3\/install\.json/],
+    ['游戏文件或归属记录在准备期间已变化，请重新预览后再应用。', /preview again/i],
+    ['私有运行库或许可文件不能为共享链接：OptiScaler/streamline/sl.pcl.dll', /OptiScaler\/streamline\/sl\.pcl\.dll/],
+  ];
+  for (const [message, pattern] of messages) {
+    setLanguage('en');
+    const translated = t(message);
+    assert.doesNotMatch(translated, /[\u4e00-\u9fff]/);
+    assert.match(translated, pattern);
+    setLanguage('zh');
+    assert.equal(t(translated), message);
+  }
 });
 test('dates follow the selected language and invalid legacy timestamps remain safe', () => {
   const value = '2026-11-06T12:34:56Z';

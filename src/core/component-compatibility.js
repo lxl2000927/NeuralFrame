@@ -3,8 +3,15 @@ const { DEFINITIONS, PROVIDERS } = require('./component-definitions');
 const runtimePacks = require('./runtime-catalog.json').packs;
 const path = require('node:path');
 const runtimePolicy = require('./runtime-release-policy');
+const {legacySm86}=require('./sm86-builds');
+const legacyStandard={kind:'route',ready:false,assessment:'route',gameSelectable:false,legacyOnly:true,
+  label:'仅供维护旧安装',reason:'此 sm86 版本仅供已安装它的游戏继续使用。新安装请选择原版。'};
 const pluginMatch={kind:'selectable',ready:true,assessment:'supported',gameSelectable:true,patchCheck:true,label:'可选择',
   reason:'此发布包与已适配的插件指纹一致，可在已启用该插件的游戏中选择。'};
+// A pending, expired or withdrawn release may never have been checked. Keep
+// failure evidence separate from patchCheck (which also marks eligible builds).
+const unverified={kind:'pending',ready:false,assessment:'unsupported',label:'未验证'};
+const failedCheck={...unverified,patchCheck:true,verificationIssue:'failed',label:'验证未通过'};
 const groupedReasons = {
   anr:'ANR 完整包需要匹配宿主、模型数据、内核和配置格式，新组合需要一起适配。',
   'anr-addon':'ANR 附加包依赖现有 OptiScaler 宿主的提供程序接口和配套模型数据。',
@@ -45,6 +52,11 @@ function matchesPairedBinary(p, def) {
 // must never confer the trust of a bundled, fingerprint-pinned adapter.
 function componentCompatibility(p,root,snapshot) {
   const def = DEFINITIONS[p.component];
+  // These files are consumed from the sm86 payload itself. They have no
+  // standalone library package after runtime preparation.
+  if (p.trustedAdapter && ['sm86-native-sr','sm86-native-fg'].includes(p.id))
+    return {kind:'route',ready:false,assessment:'route-version',label:'不可单独替换',
+      reason:'此运行库是 sm86 原生模式的配套文件，请在游戏页选择相应路线。'};
   const plugin=['renodx-nr','renodx-multipass'].includes(p.component);
   if (plugin || ['dlss-sr','dlss-fg','dlss-rr','xemfg-intel','feeder'].includes(p.component)) {
     const checks=require('./component-patches');
@@ -65,9 +77,9 @@ function componentCompatibility(p,root,snapshot) {
       return p.files && aliases.length ? {...state,releaseVersions:aliases} : state;
     }
     const issue=records.find(r=>r.issue && (!p.files || p.files.some(f=>/\.zip$/i.test(f.rel))));
-    if (issue) return {kind:'pending',ready:false,assessment:'unsupported',patchCheck:true,label:'待适配',reason:require('./component-patch-policy').reasons[issue.issue]};
+    if (issue) return {...failedCheck,reason:require('./component-patch-policy').reasons[issue.issue]};
     if (p.files?.some(f=>/\.zip$/i.test(f.rel)) || p.component==='dlss-sr' && p.source==='RankFTW/rhi-repo' && archives.length && !matchesPairedBinary(p,def))
-      return {kind:'pending',ready:false,assessment:'unsupported',label:'待适配',reason:groupedReasons[p.component] || '尚未核验此发布包与当前运行库系列的兼容性。'};
+      return {...unverified,reason:groupedReasons[p.component] || '尚未核验此发布包与当前运行库系列的兼容性。'};
     const exact=runtimePacks.find(pack=>pack.component===p.component && pack.id==='xemfg-intel' &&
       (runtimePolicy.matches({component:p.component,files:pack.files.map(f=>({...f,rel:path.basename(f.path)}))},p) ||
       (!p.files && p.sha256===pack.sha256 && (!p.provider || p.url===pack.url)) || (p.trustedAdapter && p.contentId===pack.contentId && p.id===pack.id)));
@@ -81,7 +93,7 @@ function componentCompatibility(p,root,snapshot) {
       reason:'下载后核对插件指纹与包内文件。与已适配插件相同的重打包版本可在游戏页选择。'};
     if (runtimePolicy.offer(p)) return {kind:'pending',ready:false,assessment:'verify',patchCheck:true,label:'下载后自动核验',
       reason:p.component==='feeder' ? '下载后逐项比对 Feeder 客户端、宿主、着色器和 Vulkan 层；与已有组合完全匹配才可选择。' : '下载后核对发布包、签名、实际接口和配套文件，通过后可在对应游戏路线选择。'};
-    if (p.provider && ['rhi-sr','rhi-fg','rhi-rr'].includes(p.provider)) return {kind:'pending',ready:false,assessment:'unsupported',label:'待适配',
+    if (p.provider && ['rhi-sr','rhi-fg','rhi-rr'].includes(p.provider)) return {...unverified,
       reason:'该发布包不在已核验的运行库系列内，需要确认接口和游戏路线。'};
   }
   const patchType=['encore','mfg-universal','sm86','sm86-delta','optiscaler'].includes(p.component);
@@ -95,18 +107,19 @@ function componentCompatibility(p,root,snapshot) {
       const file=p.files?.length===1 && p.files[0];
       const knownArchives=p.component==='optiscaler' ? require('./optiscaler').RELEASES : runtimePacks.filter(pack=>pack.component===p.component);
       if (!file || !knownArchives.some(a=>a.sha256===file.sha256 && a.url && path.basename(a.url)===file.rel))
-        return {kind:'pending',ready:false,assessment:'unsupported',label:'待适配',reason:policy.reasons[record.issue],patchCheck:true};
+        return {...failedCheck,reason:policy.reasons[record.issue]};
     }
     const managed=record?.pack || record?.release;
     if (managed && (record.pack?.component || 'optiscaler')===p.component && (!p.files ||
         (p.files.length===1 && p.files[0].sha256===archive && p.files[0].size===managed.size && /\.zip$/i.test(p.files[0].rel)) ||
         (record.pack && p.trustedAdapter && p.id===record.pack.id && p.contentId===record.pack.contentId))) {
+      if (legacySm86(managed)) return {...legacyStandard,patchCheck:true};
       return {kind:'route',ready:false,assessment:'route',gameSelectable:true,patchCheck:true,label:'游戏页可选',reason:'已核验此补丁的文件、配置和配套依赖，可在对应游戏路线中选择。'};
     }
     if (!record && policy.offer(p)) pendingPatch={kind:'pending',ready:false,assessment:'verify',patchCheck:true,label:'下载后自动核验',
       reason:'下载后会核对发行渠道、加载接口、文件布局和配套依赖。通过后可在游戏页选择。'};
     else if (!record && (p.stale || p.prerelease || p.withdrawn) && policy.offer({...p,stale:false,prerelease:false,withdrawn:false}))
-      pendingPatch={kind:'pending',ready:false,assessment:'unsupported',patchCheck:true,label:'待适配',
+      pendingPatch={...unverified,patchCheck:true,
         reason:PROVIDERS[p.provider]?.releaseTag && p.prerelease
           ? '此渠道共用预发布标签。只有已核验的具体构建可用，刷新列表不会解除限制。'
           : '此发布记录尚未核验，请检查更新后选择当前的正式版本。'};
@@ -114,14 +127,16 @@ function componentCompatibility(p,root,snapshot) {
   if (['encore','mfg-universal'].includes(p.component)) {
     const engine = require('./engine-packages').describe(p.component,p,root,snapshot);
     if (!engine.compatible && pendingPatch) return pendingPatch;
-    if (engine.releaseMismatch) return {kind:'pending',ready:false,assessment:'unsupported',patchCheck:true,label:'待适配',
+    if (engine.releaseMismatch) return {...failedCheck,
       reason:'发布版本与已知原包的版本不同，需要重新核对。'};
     const hasDllIdentity = Array.isArray(p.files) && p.files.length > 0;
     // A ZIP checksum identifies a release asset, not the DLL inside it. An
     // unknown archive may still contain an already adapted DLL after import.
     const assessment = engine.compatible ? 'route' : hasDllIdentity ? 'unsupported' : 'verify';
+    const mismatch = engine.noticeMismatch || engine.streamlineMismatch;
     return {kind:engine.compatible ? 'route' : 'pending', ready:false, label:engine.label,
-      assessment, gameSelectable:engine.compatible, ...(engine.autoVerified && {patchCheck:true}), reason:engine.compatible || engine.noticeMismatch ? engine.reason : hasDllIdentity
+      assessment, gameSelectable:engine.compatible, ...(engine.autoVerified && {patchCheck:true}),
+      ...(mismatch && {verificationIssue:'failed'}), reason:engine.compatible || mismatch ? engine.reason : hasDllIdentity
         ? '此 DLL 尚未进入 NeuralFrame 的引擎支持目录，当前未提供对应部署与参数支持。'
         : '尚未取得可识别的 DLL 指纹；发布名称或压缩包版本不能确认应用支持。', engine};
   }
@@ -134,18 +149,23 @@ function componentCompatibility(p,root,snapshot) {
           (r.sha256===p.archiveSha256 && p.files?.some(f=>f.sha256===r.host.sha256)))
       : runtimePacks.find(pack=>pack.component===p.component && (pack.sha256===archive ||
           (p.trustedAdapter && p.id===pack.id && p.contentId===pack.contentId)));
-    if (supported && p.provider && (p.url!==supported.url || p.size!==supported.size)) return pendingPatch || {kind:'pending',ready:false,assessment:'unsupported',
-      patchCheck:true,label:'待适配',reason:'此来源或发布版本与已核验的原包不同，需要重新核对。'};
+    const expectedProvider = p.component==='optiscaler' && supported
+      ? require('../shared/optiscaler-builds').getOptiBuild(supported.version)?.provider
+      : null;
+    if (supported && p.provider && (p.url!==supported.url || p.size!==supported.size ||
+        (expectedProvider && p.provider!==expectedProvider))) return pendingPatch || {...failedCheck,
+      reason:'此来源或发布版本与已核验的原包不同，需要重新核对。'};
+    if (supported && legacySm86(supported)) return {...legacyStandard};
     if (supported) return {kind:'route',ready:false,assessment:'route',gameSelectable:true,label:'游戏页可选',
       reason:'该版本的文件和配置已适配，可在对应游戏路线中选择并预览。'};
     if (p.component==='sm86' && p.version==='0.4.3-bugfix')
-      return {kind:'pending',ready:false,assessment:'unsupported',label:'待适配',reason:'作者已确认此版存在加载问题，建议改用 0.4.3-bugfix2。'};
+      return {...unverified,verificationIssue:'known-issue',label:'已知加载问题',reason:'作者已确认此版存在加载问题，建议改用 0.4.3-bugfix2。'};
     if (pendingPatch) return pendingPatch;
   }
   if (['anr','anr-addon'].includes(p.component)) {
     const pack=runtimePacks.find(row=>row.id===p.component);
-    if (p.provider && p.sha256===pack.sha256 && p.url!==pack.url) return {kind:'pending',ready:false,assessment:'unsupported',
-      patchCheck:true,label:'待适配',reason:'此来源或发布版本与已核验的原包不同，需要重新核对。'};
+    if (p.provider && p.sha256===pack.sha256 && p.url!==pack.url) return {...failedCheck,
+      reason:'此来源或发布版本与已核验的原包不同，需要重新核对。'};
     if (p.sha256===pack.sha256 || p.files?.length===1 && p.files[0].sha256===pack.sha256 && p.files[0].size===pack.size ||
         p.trustedAdapter && p.id===pack.id && p.contentId===pack.contentId) return {kind:'route',ready:false,assessment:'route',gameSelectable:true,label:'游戏页可选',
       reason:'此完整组合的指纹已适配，可在游戏页选择对应的 ANR 安装路线。'};
@@ -162,8 +182,8 @@ function componentCompatibility(p,root,snapshot) {
   };
   const directFile = /\.(?:dll|asi|addon32|addon64)$/i.test(p.name || '') && /^[a-f0-9]{64}$/i.test(p.sha256 || '');
   const identified = (Array.isArray(p.files) && p.files.length > 0) || directFile;
-  if (groupedReasons[p.component] && (p.provider || identified)) return {kind:'pending',ready:false,assessment:'unsupported',label:'待适配',reason:groupedReasons[p.component]};
-  return {kind:'pending', ready:false, assessment:identified ? 'unsupported' : 'verify', label:identified ? 'NeuralFrame 尚未接入' : '文件身份待确认',
+  if (groupedReasons[p.component] && (p.provider || identified)) return {...unverified,reason:groupedReasons[p.component]};
+  return {kind:'pending', ready:false, assessment:identified ? 'unsupported' : 'verify', label:identified ? '未验证' : '文件身份待确认',
     reason:identified ? '文件已有身份记录，但 NeuralFrame 尚未提供此版本的部署与参数支持。'
       : '目前只有发布包信息，需要取得文件指纹后再核对程序部署支持。'};
 }
@@ -186,4 +206,17 @@ function modelRequirements(p) {
   return undefined;
 }
 
-module.exports = { componentCompatibility, modelRequirements };
+// Presets and direct selections must explain the same block as the catalog.
+function selectionBlockReason(component, pkg, compatibility) {
+  if (pkg.component !== component) return '所选包与目标组件不匹配，请重新选择。';
+  if (compatibility.ready) return null;
+  const name = DEFINITIONS[component]?.name || component;
+  if (compatibility.kind === 'route' && compatibility.gameSelectable)
+    return `请在游戏页通过对应安装路线应用「${name}」。`;
+  if (compatibility.assessment === 'route-version')
+    return `「${name}」由安装路线成组管理，不能单独替换。`;
+  const label = compatibility.label || '未验证';
+  return `「${name}」无法单独替换（${label}）。`;
+}
+
+module.exports = { componentCompatibility, modelRequirements, selectionBlockReason };

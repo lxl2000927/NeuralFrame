@@ -21,13 +21,15 @@ import { RuntimeOverlayEvidence, RuntimeTelemetry } from "./RuntimeTelemetry";
 import { Facts } from "./TechnicalFacts";
 import { useVerificationClock } from "./useVerificationClock";
 import { FrameSettingsReadout } from "./FrameGenerationPanel";
-import { StandaloneRuntimeFacts } from "./StandaloneStatus";
+import { StandaloneRuntimeReadback } from "./StandaloneStatus";
+import type { StandaloneNeuralProfile } from "./standaloneProfile";
 import type { Inventory, MessageFn, Runtime, Status } from "../types";
 
 const frameDiskInfo:Record<keyof typeof frameRouteLabels, [string,string]> = {
   optifg:["OptiFG 磁盘配置","这些值来自 OptiScaler 配置文件。实际补帧效果请在游戏内查看。"],
   xemfg:["XeMFG 磁盘配置","这些值来自 XeMFG 配置文件。当前没有 XeMFG 专用的实时帧率或倍率读数。"],
   "xemfg-optiscaler":["XeMFG 磁盘配置","插件和宿主来自游戏目录。实际补帧倍率请在游戏内的 OptiScaler 菜单中查看。"],
+  "mfg-scene-feed":["MFG 场景输入磁盘配置","此处显示 MFG-Unlocker/RTXMFG-Universal.json 中的设置。请在游戏中按 Backspace 查看实际倍率。"],
 };
 
 function splitModulePath(fullPath: string): [string, string] {
@@ -49,11 +51,16 @@ export function RuntimePanel({
   refreshToken,
   dir,
   status,
+  standaloneNeural,
   routeLabel,
   pendingRouteLabel,
   launchRevision,
   auto,
   onAutoChange,
+  moduleQuery: controlledModuleQuery,
+  onModuleQueryChange,
+  graphicsOnly: controlledGraphicsOnly,
+  onGraphicsOnlyChange,
   onRuntime,
   message,
   active,
@@ -61,6 +68,7 @@ export function RuntimePanel({
   dir: string;
   refreshToken: number;
   status?: Status;
+  standaloneNeural?: StandaloneNeuralProfile | null;
   target: string;
   architecture: string;
   frozen?: RuntimeSnapshot;
@@ -71,6 +79,10 @@ export function RuntimePanel({
   launchRevision: number;
   auto: boolean;
   onAutoChange: (auto: boolean) => void;
+  moduleQuery?: string;
+  onModuleQueryChange?: (value: string) => void;
+  graphicsOnly?: boolean;
+  onGraphicsOnlyChange?: (value: boolean) => void;
   result: Runtime | null;
   inv: Inventory | null;
   appliedAt?: number;
@@ -79,9 +91,13 @@ export function RuntimePanel({
   message: MessageFn;
   active: boolean;
 }) {
-  const [moduleQuery, setModuleQuery] = useState(""),
-    [graphicsOnly, setGraphicsOnly] = useState(false),
+  const [localModuleQuery, setLocalModuleQuery] = useState(""),
+    [localGraphicsOnly, setLocalGraphicsOnly] = useState(false),
     [copiedKey, setCopiedKey] = useState("");
+  const moduleQuery = controlledModuleQuery ?? localModuleQuery;
+  const setModuleQuery = onModuleQueryChange ?? setLocalModuleQuery;
+  const graphicsOnly = controlledGraphicsOnly ?? localGraphicsOnly;
+  const setGraphicsOnly = onGraphicsOnlyChange ?? setLocalGraphicsOnly;
 
   const moduleSearchRef = useRef<HTMLInputElement>(null);
   const copyTimer = useRef<number | undefined>(undefined);
@@ -130,11 +146,11 @@ export function RuntimePanel({
     [inv?.rows],
   );
   const readings = runtimeReadings(result, target, now, {appliedAt, inventory:inv});
-  const liveProcess = readings.matched;
+  const liveProcess = !probeError && readings.matched;
   const moduleIndex = useMemo(() => runtimeModuleIndex(liveProcess ? result?.modules : undefined, dir, inv, target),
     [liveProcess, result?.modules, dir, inv, target]);
   const capture = (at: number) => runtimeSnapshot({runtime:result, target, now:at, modules:moduleIndex.files, status, appliedAt, inventory:inv});
-  const current = readings.matched ? capture(now) : null;
+  const current = liveProcess ? capture(now) : null;
   function freeze() {
     const next = capture(Date.now());
     if (next) onSnapshot(next);
@@ -183,8 +199,13 @@ export function RuntimePanel({
           )}
         </div>
       </div>
-      {probeError && <p className="error" role="status">{probeError}</p>}
-      {result && (
+      {probeError && (
+        <p className="error" role="status">
+          {probeError}{" "}
+          <button type="button" disabled={busy} onClick={refresh}>{t("重试")}</button>
+        </p>
+      )}
+      {result && !probeError && (
         <>
           {result.process?.exe && <p className="runtime-exe-banner">{t(liveProcess ? "运行中的程序" : "可执行文件")} · <span className="path">{result.process.exe}</span></p>}
           {readings.other && <p className="runtime-exe-banner">{t("检测目标")} · <span className="path">{target}</span></p>}
@@ -210,7 +231,6 @@ export function RuntimePanel({
             <RuntimeTelemetry result={result} mfgHeading={mfgHeading} readings={readings} current={current}
               now={now} status={status} pendingMode={pendingMode} copiedKey={copiedKey} copySnippet={copySnippet} />
           )}
-          {readings.matched && result.standalone && <section className="runtime-block"><h2>{t("独立加载实际参数")}</h2><StandaloneRuntimeFacts runtime={result} readings={readings} /></section>}
           {readings.matched && readings.overlays && <RuntimeOverlayEvidence overlays={readings.overlays} />}
           <p className="muted runtime-checked-note">
             <span>
@@ -221,6 +241,14 @@ export function RuntimePanel({
             {readings.fps && <span>{t("输出比取自插件帧率采样，未测量显示器呈现帧率或输入延迟。")}</span>}
           </p>
         </>
+      )}
+      {status?.launcherProtected && standaloneNeural && (
+        <StandaloneRuntimeReadback
+          profile={standaloneNeural}
+          runtime={result}
+          readings={readings}
+          probeError={probeError}
+        />
       )}
       {frozen && <RuntimeComparison frozen={frozen} current={current} pendingMode={pendingMode} />}
       {status?.graphicsRoute && usesFramePanel(status.graphicsRoute.route) && <section className="runtime-block" aria-label={t(frameDiskInfo[status.graphicsRoute.route][0])}>
@@ -286,7 +314,7 @@ export function RuntimePanel({
               </p>
             </details>
           ) : null}
-          {!!result.modules?.length && (
+          {!probeError && !!result.modules?.length && (
             <details data-verification-target="modules" className="advanced runtime-modules-details">
               <summary>
                 <ChevronRight size={16} />
@@ -310,7 +338,7 @@ export function RuntimePanel({
                 <button
                   type="button"
                   aria-pressed={graphicsOnly}
-                  onClick={() => setGraphicsOnly((v) => !v)}
+                  onClick={() => setGraphicsOnly(!graphicsOnly)}
                 >
                   {t("仅看图形与注入模块")}
                 </button>

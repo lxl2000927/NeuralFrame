@@ -215,6 +215,10 @@ test('invalid or renamed executables do not qualify as native SR/FG runtime DLLs
     assert.equal(scan.chosen.hasNativeUpscaler,false);
     assert.equal(scan.chosen.hasNativeFg,false);
     assert.equal(scan.chosen.hasNativeDlssFg,false);
-    assert.deepEqual(routes.componentRoutesFor(scan.chosen),[]);
+    // A non-native manual route may be shown, but none of these stubs may
+    // qualify an input-dependent route or produce an automatic choice.
+    const available = routes.componentRoutesFor(scan.chosen);
+    assert.deepEqual(available, ['mfg-scene-feed']);
+    assert.equal(routes.preferredAvailableRoute(available, ''), '');
   }
 });

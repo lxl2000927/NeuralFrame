@@ -413,6 +413,16 @@ function buildInputItem(params: {
       stateLabel: stateText(state, tr),
     };
   }
+  if (activeRoute === "mfg-scene-feed") {
+    const state: SummaryItemState = isSetupDraft || summaryContext?.graphics?.mfgPackageId !== undefined || summaryContext?.graphics?.intelPackageId !== undefined
+      ? "draft" : currentGraphics?.filesPresent ? "deployed" : "uninstalled";
+    return {
+      label,
+      value: tr("无 DLSS 场景输入（实验性）"),
+      state,
+      stateLabel: stateText(state, tr),
+    };
+  }
   if (activeRoute === "optifg") {
     const names = (target?.optiFgInputs || []).map(id => optiFgInputLabels[id]).filter(Boolean);
     const state: SummaryItemState = isSetupDraft ? "draft" : currentGraphics?.filesPresent ? "deployed" : "uninstalled";
@@ -462,7 +472,7 @@ function buildNeuralItem(params: {
   }
   const noNvidia = status?.hardware?.gpu?.nvidiaPresent === false;
 
-  if (["anr-addon", "sm86", "sm86-delta", "xemfg", "xemfg-optiscaler", "optifg"].includes(activeRoute)) {
+  if (["anr-addon", "sm86", "sm86-delta", "xemfg", "xemfg-optiscaler", "optifg", "mfg-scene-feed"].includes(activeRoute)) {
     return { label, value: tr("此路线不管理"), state: "na", stateLabel: "" };
   }
 
@@ -601,6 +611,19 @@ function buildMfgItem(params: {
   }
   const noNvidia = status?.hardware?.gpu?.nvidiaPresent === false;
 
+  if (activeRoute === "mfg-scene-feed") {
+    const deployed = currentGraphics?.filesPresent && !currentGraphics.error ? currentGraphics : undefined;
+    const draftMult = summaryContext?.graphics?.multiplier;
+    const state: SummaryItemState = isSetupDraft || draftMult !== undefined || summaryContext?.graphics?.mfgPackageId !== undefined || summaryContext?.graphics?.intelPackageId !== undefined
+      ? "draft" : deployed ? "deployed" : "uninstalled";
+    const effMult = draftMult ?? deployed?.multiplier;
+    return {
+      label,
+      value: effMult ? tr("场景输入 · 固定 {0}×", [effMult]) : tr("场景输入 · Backspace 调节"),
+      state,
+      stateLabel: stateText(state, tr),
+    };
+  }
   if (activeRoute === "optifg") {
     const deployed = currentGraphics?.filesPresent && !currentGraphics.error ? currentGraphics : undefined;
     const state: SummaryItemState = isSetupDraft ? "draft" : deployed ? "deployed" : "uninstalled";

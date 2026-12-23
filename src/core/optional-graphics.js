@@ -61,7 +61,7 @@ function readConfig(file) {
     : path.basename(file).toLowerCase()==='dlssg_sm86.ini' && !require('node:buffer').isUtf8(data) ? 'latin1' : 'utf8';
   const text = data.toString(encoding);
   if (text.includes('\0') || (encoding === 'utf16le' && data.length % 2)) throw fail('配置文件编码无效：' + file);
-  return { text, encoding };
+  return { text, encoding, sha256: crypto.createHash('sha256').update(data).digest('hex') };
 }
 
 function textFile(file) {
@@ -94,7 +94,7 @@ function validateTarget(options) {
   }
   if (route === 'hud' ? !routes.supportsPerformanceMonitor(current) : !routes.componentRoutesFor(current).includes(route))
     throw fail('所选路线与当前程序、图形 API 或帧生成输入不匹配。');
-  const gpuIssue = routes.routeGpuReason(route, {name:gpuName});
+  const gpuIssue = routes.routeGpuReason(route, { name: gpuName, nvidiaPresent: options.nvidiaPresent });
   if (gpuIssue) throw fail(gpuIssue);
   if (options.graphics?.nativeRuntimes !== undefined) {
     if (!route.startsWith('sm86')) throw fail('原生运行库选项仅适用于 sm86。');
@@ -103,7 +103,7 @@ function validateTarget(options) {
       throw fail('所选游戏程序缺少对应的原生运行库，请重新选择。');
   }
   if (options.graphics?.buildId !== undefined) require('./sm86-builds').sm86Pack(route, options.graphics.buildId,options.userDataDir);
-  if (options.graphics?.intelPackageId !== undefined && route!=='xemfg') throw fail('Intel 运行库选版仅适用于独立 XeMFG 路线。');
+  if (options.graphics?.intelPackageId !== undefined && route !== 'xemfg' && route !== 'mfg-scene-feed') throw fail('Intel 运行库选版仅适用于独立 XeMFG 或场景输入非 NVIDIA 路线。');
   const neural = options.graphics?.neural;
   if (neural !== undefined && (route !== 'anr' || typeof neural !== 'boolean'))
     throw fail('神经渲染选项只适用于 ANR 完整包。');
@@ -239,6 +239,7 @@ function inspectPerformanceMonitor(gameDir, exe, deployment) {
 async function install(options) {
   validateTarget(options);
   if (options.route === 'xemfg') return require('./xemfg').install(options);
+  if (options.route === 'mfg-scene-feed') return require('./mfg-scene-feed').install(options);
   const {
     gameDir,
     exePath,
@@ -338,7 +339,7 @@ async function install(options) {
           ),
           ...changes,
         ],
-        edited: previous?.edited || !!(previous && current !== null && digest(dest) !== previous.installed),
+        edited: previous?.edited || !!(previous && currentFile && currentFile.sha256 !== previous.installed),
         installed: crypto
           .createHash('sha256')
           .update(bom + text, encoding)
@@ -346,7 +347,7 @@ async function install(options) {
       };
     }
     if (current !== bom + text)
-      await apply.writeTracked(manifest, gameDir, dest, Buffer.from(bom + text, encoding), { kind: 'config' });
+      await apply.writeTracked(manifest, gameDir, dest, Buffer.from(bom + text, encoding), { kind: 'config', expectedBefore: currentFile?.sha256 ?? null });
     if (!settings.includes(rel)) settings.push(rel);
   }
   if (monitor && options.monitorSettingsOnly) {
@@ -522,6 +523,7 @@ async function install(options) {
         throw fail('已有 OptiScaler，请选择 ANR 附加包。');
       for (const name of [
         'RTXMFG-Universal.json',
+        'MFG-Unlocker/RTXMFG-Universal.json',
         'rtx-encore.jsonc',
         'dlss5-feed.cfg',
         'renodx-mfgunlock.addon64',
@@ -682,7 +684,9 @@ async function install(options) {
 }
 // Preserve unrelated edits to a shared host INI made after the last deployment.
 function isSharedConfig(gameDir, manifest, rel) {
+  if (manifest.route === 'wuwa-proxy' && require('./wuthering-waves').isSharedConfig(gameDir, manifest, rel)) return true;
   if (manifest.route === 'xemfg' && require('./xemfg').isSharedConfig(gameDir, manifest, rel)) return true;
+  if (manifest.route === 'mfg-scene-feed' && require('./mfg-scene-feed').isSharedConfig(gameDir, manifest, rel)) return true;
   const record = manifest.performanceMonitor?.shared?.[rel] || manifest.graphicsRoute?.shared?.[rel];
   if (!record) return false;
   const target = journal.safePath(gameDir, rel);
@@ -690,7 +694,9 @@ function isSharedConfig(gameDir, manifest, rel) {
 }
 
 async function restoreSharedConfig(gameDir, manifest, rel) {
+  if (manifest.route === 'wuwa-proxy' && await require('./wuthering-waves').restoreSharedConfig(gameDir, manifest, rel)) return true;
   if (manifest.route === 'xemfg' && await require('./xemfg').restoreSharedConfig(gameDir, manifest, rel)) return true;
+  if (manifest.route === 'mfg-scene-feed' && await require('./mfg-scene-feed').restoreSharedConfig(gameDir, manifest, rel)) return true;
   const record = manifest.performanceMonitor?.shared?.[rel] || manifest.graphicsRoute?.shared?.[rel];
   if (!record) return false;
   const target = journal.safePath(gameDir, rel);
@@ -703,14 +709,17 @@ async function restoreSharedConfig(gameDir, manifest, rel) {
     if (ini.getIni(text, field.section, field.key) !== field.value) continue;
     text = ini.editIniField(text, field.section, field.key, field.before, record.created);
   }
-  await journal.capture(gameDir, target);
-  await require('./replace-file').writeText(target, Buffer.from(bom + text, current.encoding));
+  if (bom + text === current.text) return true;
+  await journal.capture(gameDir, target, undefined, { deferWrite: true });
+  await apply.assertFileState(gameDir, target, current.sha256);
+  await journal.guardedWrite(gameDir, target, () => require('./replace-file').writeText(target, Buffer.from(bom + text, current.encoding)));
   return true;
 }
 
 function inspect(gameDir, manifest, userDataDir) {
   if (!isRoute(manifest?.route) && manifest?.route !== 'hud') return null;
   if (manifest.route === 'xemfg') return require('./xemfg').inspect(gameDir, manifest, userDataDir);
+  if (manifest.route === 'mfg-scene-feed') return require('./mfg-scene-feed').inspect(gameDir, manifest, userDataDir);
   if (manifest.route === 'xemfg-optiscaler') return require('./xemfg-optiscaler').inspect(gameDir, manifest, userDataDir);
   if (manifest.route === 'optifg') return require('./optifg').inspect(gameDir, manifest);
   const anr = manifest.route.startsWith('anr');

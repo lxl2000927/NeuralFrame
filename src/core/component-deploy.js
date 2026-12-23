@@ -3,6 +3,7 @@ const {fs, readSource}=require('./preview-fs'),path=require('path'),crypto=requi
 const {AsyncLocalStorage}=require('async_hooks');
 const context=new AsyncLocalStorage(),journal=require('./file-journal'),pe=require('./pe');
 const {fail,safe,digest: diskDigest}=require('./component-library');
+const {selectionBlockReason}=require('./component-compatibility');
 function digest(file) {
   const source = readSource(file);
   return Buffer.isBuffer(source) ? crypto.createHash('sha256').update(source).digest('hex') : diskDigest(source);
@@ -130,7 +131,8 @@ async function prepare(lib,selection){
   const packages=[];
   for(const [component,id] of Object.entries(selection||{})){
     const p=lib.package(id), compatibility=lib.compatibility(p);
-    if(p.component!==component||!compatibility.ready)throw fail('所选组件尚未适配');
+    const blocked=selectionBlockReason(component,p,compatibility);
+    if(blocked)throw fail(blocked);
     await lib.verify(p);
     for (const file of p.files) {
       if (/\.(dll|asi|addon32|addon64)$/i.test(file.rel) &&
@@ -174,7 +176,7 @@ function nativeRuntimeTargets(scan,manifest) {
       manifest?.neuralRendering?.mode && manifest.neuralRendering.mode!=='off') return files;
   const bin=path.dirname(scan.chosen.path);
   if (['renodx-mfgunlock.addon64','renodx-dlss5.addon64','renodx-dlss.addon64','dlss5-feed.cfg',
-    'MFGUnlocker.asi','OptiScaler/plugins/MFGUnlocker.asi','RTXMFG-Universal.json','rtx-encore.jsonc','dlssg_sm86.ini'].some(name=>fs.existsSync(path.join(bin,name)))) return files;
+    'MFGUnlocker.asi','OptiScaler/plugins/MFGUnlocker.asi','RTXMFG-Universal.json','MFG-Unlocker/RTXMFG-Universal.json','rtx-encore.jsonc','dlssg_sm86.ini'].some(name=>fs.existsSync(path.join(bin,name)))) return files;
   for (const item of scan.dlssFiles || []) {
     const feature=pe.nvidiaFeatureForName(item.name);
     if (!['fg','rr','sr'].includes(feature) || item.featureMismatch || item.bitness!==64 ||
@@ -348,7 +350,7 @@ async function rollback(lib,dir,snapshotId){
         if (def.files.some(f => f.toLowerCase() === name)) involved.add(component);
     }
   }
-  const current = lib.profile(dir).selected;
+  const {selected:current,policies} = lib.profile(dir);
   const choices = revision.preset?.choices || revision.profileChoices || Object.fromEntries(
     [...involved].filter(key=>current[key] && current[key] === manifest.componentSelection?.[key])
       .map(key=>[key,current[key]]));
@@ -387,7 +389,15 @@ async function rollback(lib,dir,snapshotId){
     manifest.componentSelection=installedSelection;
     await apply.saveActiveManifest(dir,manifest);
     if (Object.keys(restored).length && !require('./preview-fs').active()) {
-      await lib.savePresetChoices(dir, restored, choices);
+      // A save-only preference can be newer than the deployed revision. Keep
+      // it separate from the pin that is being undone. Never read policies
+      // out of the game-local manifest.
+      const preserved = {};
+      for (const key of Object.keys(restored)) {
+        const policy = policies?.[key];
+        if (policy && (policy.mode !== 'pinned' || policy.packageId !== current[key])) preserved[key] = policy;
+      }
+      await lib.savePresetChoices(dir, restored, choices, preserved);
     }
     return{ok:true,changed:revision.files.length,selection:profileSelection,...(revision.preset && {presetRollback:true}),restartRequired:true,historyManifest};
   });

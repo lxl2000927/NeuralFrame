@@ -13,12 +13,20 @@ const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 const digestPattern = /^[a-f0-9]{64}$/;
 const commonSm = {branch:'0.4',patch:3,markers:['sm86_backend'],abi:'2a61969de2adb468e52e6f8f8167040e49687b82a396f0afbcd5c80ff41b253a'};
 const bundleShape = '70fbe09e744554983219dd066bd228f2f0428c8d552a5e7a833c1c022eb7d4f2';
+const mfg18Companions = Object.freeze(require('./engine-packages').byVersion('mfg-universal','1.8.1').streamlineFiles
+  .map(({name,size,sha256})=>Object.freeze({key:'Only for games without DLSS/'+name,dest:name,size,sha256})));
 // These are loader interfaces and archive layouts of the reviewed reference
 // builds. Future bytes are never added to the bundled recommended versions.
 const rules = {
-  universal:{component:'mfg-universal',branch:'1.7',patch:3,host:'MFGUnlocker.dll',name:/^MFGUnlocker-v(\d+\.\d+\.\d+)\.zip$/,
-    shape:'cbb6d296431d5f2e48f8a2c24e45c8667cb8173a91081408c3dd54ffbd7590e0',abi:'3bcd688efda48cf1f1decaff59380d7e00878e28868347a04a84ac1dabd6b4d6',
-    markers:['MFGUnlocker','xemfgStandalone','xemfgStreamline','xemfgFrames','followGame','sl.interposer.dll','dlss5Preset','dlss5BlendStrength','dlss5ColorStrength','intervalLogging']},
+  universal:[
+    {component:'mfg-universal',branch:'1.7',patch:3,anchor:'1.7.3',host:'MFGUnlocker.dll',name:/^MFGUnlocker-v(\d+\.\d+\.\d+)\.zip$/,
+      shape:'cbb6d296431d5f2e48f8a2c24e45c8667cb8173a91081408c3dd54ffbd7590e0',abi:'3bcd688efda48cf1f1decaff59380d7e00878e28868347a04a84ac1dabd6b4d6',
+      markers:['MFGUnlocker','xemfgStandalone','xemfgStreamline','xemfgFrames','followGame','sl.interposer.dll','dlss5Preset','dlss5BlendStrength','dlss5ColorStrength','intervalLogging']},
+    {component:'mfg-universal',branch:'1.8',patch:1,anchor:'1.8.1',host:'MFGUnlocker.dll',name:/^MFGUnlocker-v(\d+\.\d+\.\d+)\.zip$/,
+      shape:'716ecf58758f1a751faeea31d811c117755e456c805462a1b0b51a562419b3e0',abi:'f3ee932ff2b01687e4ad1100e2c5553a8a603680b3272c1c8402950a8cfa595d',
+      markers:['MFGUnlocker','xemfgStandalone','xemfgStreamline','xemfgFrames','xemfgDynamic','followGame','sl.interposer.dll','dlss5Preset','dlss5BlendStrength','dlss5ColorStrength','intervalLogging','MFG-Unlocker','RTX40MFG-UI.ini','RTXMFG-XeSS','RTXMFG-Streamline','SceneFeed'],
+      companions:mfg18Companions}
+  ],
   encore:{component:'encore',branch:'2.5',patch:2,host:'rtx-encore.dll',name:/^RTX-Encore-v(\d+\.\d+\.\d+)\.zip$/,
     shape:'05d92b370a47447296d023dcc819f330d57e1d5ffbb56c084d484c406abcac3a',abi:'f3e82fd6779b8919845a18a83bbb0758504f316d51ddddba76db360c29c23449',
     markers:['RTX Encore','configVersion','nrPass1Placement','nrPass4Placement','spatialAaQuality','dlssCustomScale','sl.interposer.dll']},
@@ -32,12 +40,28 @@ const rules = {
     shape:'cf440d63543c0fc57a14895a6ab76947618202a5e4f2f8b941ef125c3e3a5693',abi:'c46a1508df6d561c4a9dc0207b7388aca3c7eceff42928515fe4d0d325c985db',
     markers:['DlssNr','OptiScaler.ini','ProcessFilter','EnableDlssInputs','sl.interposer.dll']}
 };
+function reviewBaseline(provider, version) {
+  if (!Object.hasOwn(rules,provider)) return null;
+  const entry=rules[provider];
+  const rule=Array.isArray(entry) ? entry.find(r=>version?.startsWith(r.branch+'.')) : entry;
+  if (!rule) return null;
+  const {branch,patch,host,shape,abi,markers,companions}=rule;
+  return {branch,patch,host,shape,abi,markers:[...markers],companions:companions || []};
+}
 function publishedBuild(c) {
-  const rule = Object.hasOwn(rules,c.provider) && rules[c.provider];
-  if (!rule || c.component!==rule.component || c.prerelease || c.stale || c.withdrawn || !digestPattern.test(c.sha256) ||
+  const entry = Object.hasOwn(rules,c.provider) && rules[c.provider];
+  if (!entry || c.prerelease || c.stale || c.withdrawn || !digestPattern.test(c.sha256) ||
       !Number.isSafeInteger(c.size) || c.size<=0 || c.size>512*1024*1024) return null;
-  const match = rule.name.exec(c.name), repo = PROVIDERS[c.provider].repo;
-  if (!match || (c.repo && c.repo!==repo) || !match[1].startsWith(rule.branch+'.')) return null;
+  const repo = PROVIDERS[c.provider].repo;
+  if (c.repo && c.repo!==repo) return null;
+  const list = Array.isArray(entry) ? entry : [entry];
+  let rule, match;
+  for (const item of list) {
+    if (c.component!==item.component) continue;
+    const hit = item.name.exec(c.name);
+    if (hit && hit[1].startsWith(item.branch+'.')) { rule=item; match=hit; break; }
+  }
+  if (!rule) return null;
   const version=match[1], patch=version.split('.').pop();
   if (!/^(?:0|[1-9]\d{0,5})$/.test(patch)) return null;
   const delta=c.provider==='sm86-delta', grouped=!!PROVIDERS[c.provider].releaseTag;
@@ -69,7 +93,7 @@ function expectedFiles(rule) {
     return pack.files.map(f=>({...f,key:bundledMember(f.archivePath,prefix),dest:f.path.slice(('enhanced/'+pack.id+'/').length)}));
   }
   if (rule.component==='optiscaler') return opti.files.map(f=>({...f,key:f.path,dest:f.path}));
-  return [{key:rule.host,dest:rule.host}];
+  return [{key:rule.host,dest:rule.host},...(rule.companions || [])];
 }
 const reasons = {
   layout:'发布包的文件布局或依赖有变化，需要核对部署方式。',
@@ -131,10 +155,11 @@ async function assess(c,root,{signal}={}) {
   const members=[];
   for (const f of expectedFiles(rule)) {
     signal?.throwIfAborted();
+    if (!files.has(f.key)) return {issue:'layout'};
     const {file,rel}=files.get(f.key);
     const sha256=await digest(file),size=(await fs.promises.stat(file)).size;
     if (declared && (declared.get(rel)?.sha256!==sha256 || declared.get(rel)?.size!==size)) return {issue:'files'};
-    if (f.sha256 && f.sha256!==sha256 && f.key!==rule.host &&
+    if (((f.sha256 && f.sha256!==sha256) || (f.size && f.size!==size)) && f.key!==rule.host &&
         !(rule.template && f.dest==='dlssg_sm86/backend/sm86_backend.dll' && pe.interfaceDigest(file)==='50004b6f677d5896f48a5776b8e71469252b196ef32dd96ecc7f07f1c80a369e')) return {issue:'files'};
     members.push({rel,sha256,size});
   }
@@ -142,4 +167,4 @@ async function assess(c,root,{signal}={}) {
   if (c.provider==='optiscaler-presr' && !require('./optiscaler-streamline').resolveFiles(companion)) return {issue:'companion'};
   return {members};
 }
-module.exports={offer,assess,expectedFiles,bundledMember,reasons};
+module.exports={offer,assess,expectedFiles,bundledMember,reasons,reviewBaseline};

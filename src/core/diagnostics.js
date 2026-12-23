@@ -25,6 +25,7 @@ const encoreLogName = name => /^rtx-encore(?:-[0-9]{1,10}-[0-9]{1,20})?(?:\.cras
 const GAME_LOGS = [
   'RTXMFG-Universal.log',
   'RTXMFG-Universal.status.json',
+  path.join('MFG-Unlocker', 'RTXMFG-Universal.status.json'),
   'OptiScaler.log',
   'rtx-encore.jsonc',
   path.join('rtx-encore-logs', 'rtx-encore-status.json'),
@@ -106,8 +107,14 @@ function sources({ gameDir, exeDir, userData }) {
       add(`game: ${path.join(ENCORE_LOG_DIR,item.name)}`,item.file,base);
     }
   };
+  const addMfgModLogs = base => {
+    for (const entry of require('./mfg-config-paths').discoverModLogs(base, 3)) {
+      add(`game: ${entry.rel}`, entry.file, base);
+    }
+  };
   if (exeDir) {
     for (const name of GAME_LOGS) add(`game: ${name}`, path.join(exeDir, name), exeDir);
+    addMfgModLogs(exeDir);
     addEncoreLogs(exeDir);
   }
   if (gameDir) {
@@ -115,6 +122,7 @@ function sources({ gameDir, exeDir, userData }) {
     // The executable's own folder is usually not the game folder.
     if (!exeDir || path.resolve(exeDir) !== path.resolve(gameDir)) {
       for (const name of GAME_LOGS) add(`game: ${name}`, path.join(gameDir, name), gameDir);
+      addMfgModLogs(gameDir);
       addEncoreLogs(gameDir);
     }
   }

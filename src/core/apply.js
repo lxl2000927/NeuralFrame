@@ -175,6 +175,13 @@ function compareVersions(a, b) {
 
 const { canWrite } = require('./target-preflight');
 
+async function copyToVacant(gameDir, src, dest) {
+  await fs.promises.mkdir(path.dirname(dest), { recursive: true });
+  await assertFileState(gameDir, dest, null);
+  await journal.guardedWrite(gameDir, dest, () => fs.promises.copyFile(src, dest, fs.constants.COPYFILE_EXCL), true);
+  await fs.promises.chmod(dest, 0o666).catch(() => {});
+}
+
 async function copyOver(src, dest) {
   await fs.promises.mkdir(path.dirname(dest), { recursive: true });
   // Windows carries the source's read-only attribute across a copy, and the
@@ -214,8 +221,8 @@ async function saveOriginal(gameDir, manifest, source, backup) {
   if (prior && !fs.existsSync(backup)) throw fail('errBackupInvalid', { rel });
   const expected = prior ? prior.originalSha256 : await digest(source);
   if (!fs.existsSync(backup)) {
-    await journal.capture(gameDir, backup);
-    await copyOver(source, backup);
+    await journal.capture(gameDir, backup, undefined, { deferWrite: true });
+    await copyToVacant(gameDir, source, backup);
   }
   const sha256 = await digest(backup);
   if (expected !== undefined && expected !== sha256) throw fail('errBackupInvalid', { rel });
@@ -266,11 +273,25 @@ function setInstalledHash(manifest, rel, hash) {
   else delete manifest.installedFileHashes?.[receiptKey(rel)];
 }
 
+// An install may spend seconds copying other files after planning a migration.
+// null requires a vacant slot. Omission keeps the existing unguarded contract.
+async function assertFileState(gameDir, target, expected) {
+  const rel = path.relative(gameDir, target);
+  journal.safePath(gameDir, rel);
+  if (fs.existsSync(target)) {
+    if (expected && fs.lstatSync(target).isFile() &&
+        await require('./component-deploy').digest(target) === expected) return;
+  } else if (expected === null) return;
+  throw Object.assign(fail('errPreviewChanged', { rel }), { message: '校验期间文件已变化，请重新检查：' + rel });
+}
+
 async function trackBeforeWrite(manifest, gameDir, target, meta = {}, expected) {
   const rel = path.relative(gameDir, target);
   journal.safePath(gameDir, rel);
   if (rel.split(path.sep)[0].toLowerCase() === BACKUP_DIR.toLowerCase()) throw fail('errUnsafeTarget', { rel });
-  await journal.capture(gameDir, target, expected);
+  if (meta.expectedBefore !== undefined) await assertFileState(gameDir, target, meta.expectedBefore);
+  await journal.capture(gameDir, target, expected, { deferWrite: meta.expectedBefore !== undefined });
+  if (meta.expectedBefore !== undefined) await assertFileState(gameDir, target, meta.expectedBefore);
   setInstalledHash(manifest, rel, null);
   rememberMissingParents(manifest, gameDir, target);
   if (fs.existsSync(target)) {
@@ -345,7 +366,12 @@ async function copyTracked(manifest, gameDir, src, dest, meta = {}) {
     (manifest.neuralConsumers ||= {})[relKey(rel)] = installed;
   }
   await saveActiveManifest(gameDir, manifest);
-  await copyOver(src, dest);
+  if (meta.expectedBefore === null) {
+    await copyToVacant(gameDir, src, dest);
+  } else if (meta.expectedBefore !== undefined) {
+    await assertFileState(gameDir, dest, meta.expectedBefore);
+    await journal.guardedWrite(gameDir, dest, () => replaceFile.copyFile(src, dest, { writable: true, clearReadOnly: true }));
+  } else await copyOver(src, dest);
   return rel;
 }
 
@@ -355,7 +381,13 @@ async function writeTracked(manifest, gameDir, dest, text, meta = {}) {
   setInstalledHash(manifest, rel, installed);
   await saveActiveManifest(gameDir, manifest);
   await fs.promises.mkdir(path.dirname(dest), { recursive: true });
-  await replaceFile.writeText(dest, text);
+  if (meta.expectedBefore !== undefined) {
+    await assertFileState(gameDir, dest, meta.expectedBefore);
+    const exclusive = meta.expectedBefore === null;
+    await journal.guardedWrite(gameDir, dest, () => exclusive
+      ? fs.promises.writeFile(dest, text, { flag: 'wx' })
+      : replaceFile.writeText(dest, text), exclusive);
+  } else await replaceFile.writeText(dest, text);
   return rel;
 }
 
@@ -1448,12 +1480,13 @@ async function restoreFiles(gameDir, manifest, onLog, { archived = false, skipLe
   const observed = new Map();
   const addedBindings = new Map(expectedAdded.map(entry => [receiptKey(entry.rel), entry]));
   // 先固定整批目标的状态，包括尚未写入事务快照的旧版清单文件。
-  async function observe(rel, original) {
+  async function observe(rel, original, shared = false) {
     const key = pathKey(journal.safePath(gameDir, rel));
     if (observed.has(key)) return;
     const current = await restoreTargetHash(gameDir, rel);
     observed.set(key, current);
-    if (!current) return;
+    // Shared settings can contain player edits. Bind the live bytes without treating them as deployed binaries.
+    if (!current || shared) return;
     const expected = expectedOriginalsMap?.get(key);
     if (original && current === original.sha256) {
       if (expected) alreadyOriginalKeys.add(key);
@@ -1474,13 +1507,14 @@ async function restoreFiles(gameDir, manifest, onLog, { archived = false, skipLe
     if (observed.has(key) && await restoreTargetHash(gameDir, rel) !== observed.get(key)) throw changedRestoreTarget(rel);
   }
   for (const item of manifest.replaced) {
-    if (!isSharedConfigItem(gameDir, manifest, item)) {
-      await observe(item.rel, restoreOriginalsByKey.get(pathKey(journal.safePath(gameDir, item.rel))));
-    }
+    const original = restoreOriginalsByKey.get(pathKey(journal.safePath(gameDir, item.rel)));
+    await observe(item.rel, original, isSharedConfigItem(gameDir, manifest, item));
   }
   for (const rel of manifest.added) {
-    if (originals.has(relKey(rel)) || require('./optional-graphics').isSharedConfig(gameDir, manifest, rel)) continue;
-    await observe(rel);
+    if (originals.has(relKey(rel))) continue;
+    const shared = require('./optional-graphics').isSharedConfig(gameDir, manifest, rel);
+    await observe(rel, undefined, shared);
+    if (shared) continue;
     // 旧清单没有安装指纹时，续恢复也只能删除上次已经核对过的插件。
     if (bindRestoreOriginals && !archived && binary(rel) && !knownInstalledHash(manifest, rel)) {
       const current = observed.get(pathKey(journal.safePath(gameDir, rel)));
@@ -1553,20 +1587,24 @@ async function restoreFiles(gameDir, manifest, onLog, { archived = false, skipLe
       throw Object.assign(fail('errBackendRecovery'), { message: '原始文件备份在还原期间已变化：' + item.rel });
     }
     await ensureUnchanged(item.rel);
-    const shared = isSharedConfigItem(gameDir, manifest, item);
-    await journal.capture(gameDir, target, shared ? undefined : backupHash);
+    const external = require('./optiscaler-shared-config').isExternalConfig(gameDir, manifest, item);
+    const shared = external || require('./optional-graphics').isSharedConfig(gameDir, manifest, item.rel);
+    // Shared handlers can also decide to keep an edited file without writing it.
+    const before = observed.get(targetKey);
+    await journal.capture(gameDir, target, shared ? undefined : backupHash, { deferWrite: true });
     await ensureUnchanged(item.rel);
     if (!shared) {
-      await copyOver(backupPath, target);
+      if (before === null) await copyToVacant(gameDir, backupPath, target);
+      else await journal.guardedWrite(gameDir, target, () => copyOver(backupPath, target));
       if (await require('./component-deploy').digest(target) !== backupHash) {
         throw Object.assign(fail('errBackendRecovery'), { message: '还原后的文件与原始备份指纹不一致：' + item.rel });
       }
       directRestores.push({ rel: item.rel, sha256: backupHash });
     } else {
-      if (!await require('./optiscaler-shared-config').restoreExternal(gameDir, manifest, item) &&
-          !await require('./optional-graphics').restoreSharedConfig(gameDir, manifest, item.rel)) {
-        throw changedRestoreTarget(item.rel);
-      }
+      const handled = external
+        ? await require('./optiscaler-shared-config').restoreExternal(gameDir, manifest, item)
+        : await require('./optional-graphics').restoreSharedConfig(gameDir, manifest, item.rel);
+      if (!handled) throw changedRestoreTarget(item.rel);
       sharedRestores.push(item.rel);
     }
     log('restored', { rel: item.rel, version: item.oldVersion || null, kind: item.kind || null });
@@ -1579,9 +1617,9 @@ async function restoreFiles(gameDir, manifest, onLog, { archived = false, skipLe
     const target = journal.safePath(gameDir, rel);
     removed.push(rel);
     if (fs.existsSync(target)) {
-      await journal.capture(gameDir, target);
+      await journal.capture(gameDir, target, undefined, { deferWrite: true });
       await ensureUnchanged(rel);
-      await fs.promises.unlink(target);
+      await journal.guardedWrite(gameDir, target, () => fs.promises.unlink(target));
       log('deleted', { rel });
     }
   }
@@ -1601,9 +1639,9 @@ async function restoreFiles(gameDir, manifest, onLog, { archived = false, skipLe
     } else {
       if (!observed.has(pathKey(target))) throw changedRestoreTarget(relFromGame);
       await ensureUnchanged(relFromGame);
-      await journal.capture(gameDir, target);
+      await journal.capture(gameDir, target, undefined, { deferWrite: true });
       await ensureUnchanged(relFromGame);
-      await fs.promises.unlink(target);
+      await journal.guardedWrite(gameDir, target, () => fs.promises.unlink(target));
       removed.push(relFromGame);
     }
     log('deleted', { rel: name });
@@ -1937,4 +1975,4 @@ async function makeReShadeConfigWritable(exeDir) {
   return cleared;
 }
 
-module.exports = { hookForApi, selectSafeReShadeHook, makeReShadeConfigWritable, applySwap, restore, restoreFiles, checkedOriginalHash, recoverableManifest, retireVulkanDxgi, retireOldShaderCompiler, setAsideRivalConsumers, installMultipassStreamline, releaseMultipassStreamline, checkNeuralConsumer, canWrite, backupRoot, compareVersions, beginManifest, originalPath, copyTracked, writeTracked, saveActiveManifest, enableAddonInIni, trackBeforeWrite, setInstalledHash };
+module.exports = { hookForApi, selectSafeReShadeHook, makeReShadeConfigWritable, applySwap, restore, restoreFiles, checkedOriginalHash, recoverableManifest, retireVulkanDxgi, retireOldShaderCompiler, setAsideRivalConsumers, installMultipassStreamline, releaseMultipassStreamline, checkNeuralConsumer, canWrite, backupRoot, compareVersions, beginManifest, originalPath, copyTracked, writeTracked, saveActiveManifest, enableAddonInIni, trackBeforeWrite, assertFileState, setInstalledHash };

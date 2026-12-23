@@ -30,9 +30,29 @@ function row(provider,p,tag) {
 }
 const builds=[
   row('shyvortex-presr',original,'v0.10.10'), row('optiscaler-presr',localized,'payloads'),
-  row('sm86',pack('sm86-043-bugfix2-stock'),'0.4.3-bugfix2'),
-  row('sm86-complete',pack('sm86-043-bugfix2'),'payloads')
+  row('sm86',pack('sm86-043-bugfix2-stock'),'0.4.3-bugfix2')
 ];
+test('only an existing matching receipt permits continued use of a downstream standard sm86 build',t=>{
+  const {legacySm86,assertSm86Selection}=require('../src/core/sm86-builds');
+  const root=temp(t),runtime=new RuntimePayload(root);
+  const legacy=['sm86','sm86-043','sm86-043-bugfix2'];
+  const maintained=runtime.list().filter(p=>p.compatibility.legacyOnly);
+  assert.deepEqual(maintained.map(p=>p.id).sort(),legacy);
+  assert.ok(maintained.every(p=>!p.compatibility.gameSelectable));
+  assert.equal(row('sm86-complete',pack('sm86-043-bugfix2'),'payloads'),undefined);
+  assert.ok(legacySm86({component:'sm86',repository:pack('sm86').repository,id:'historical-custom'}));
+  assert.ok(!legacySm86(pack('sm86-delta')));
+  for (const id of legacy) {
+    const receipt={route:'sm86',graphicsRoute:{buildId:id}};
+    assert.throws(()=>assertSm86Selection(id,null,root),/仅供已安装/);
+    assert.throws(()=>assertSm86Selection(id,{graphicsRoute:{buildId:'sm86-042-stock'}},root),/仅供已安装/);
+    assert.doesNotThrow(()=>assertSm86Selection(id,receipt,root));
+    assert.doesNotThrow(()=>assertSm86Selection('sm86-043-bugfix2-stock',receipt,root));
+  }
+  assert.doesNotThrow(()=>assertSm86Selection('sm86',{route:'sm86'},root));
+  assert.throws(()=>assertSm86Selection('sm86-043',{route:'sm86'},root),/仅供已安装/);
+  assert.doesNotThrow(()=>assertSm86Selection(undefined,null,root));
+});
 test('cache checks require both the pinned payload and the complete extraction, even with a rewritten marker',t=>{
   const proof=require('../src/core/cache-proof');
   const dir=temp(t),file=path.join(dir,'OptiScaler','host.dll');
@@ -59,7 +79,7 @@ test('cache checks require both the pinned payload and the complete extraction, 
   assert(!proof.valid(dir,archive,manifest));
 });
 test('the two publishers at the same version have different identities, plans, and trust boundaries',()=>{
-  assert.equal(new Set(builds.map(b=>b.id)).size,4);
+  assert.equal(new Set(builds.map(b=>b.id)).size,3);
   for (const build of builds) {
     for (const url of [build.url.replace('github.com/','github.com:8080/'),build.url+'?unexpected=1',
         build.url+'#other',build.url.replace('/'+build.tag+'/','/other/'),build.url+'.other']) {
@@ -249,7 +269,32 @@ test('legacy author builds preserve their separate identities, cached settings, 
   await backends.restore(dir);
   assert(!fs.existsSync(path.join(dir,'dxgi.dll')));
 });
-for (const version of ['0.10.10','0.10.11']) test('verified ShyVortex and translated '+version+' switch both ways, detect tampering and restore',{skip:!originals},async t=>{
+test('0.10.11 upgrades to 0.10.16 with inherited settings and restores the original game',{skip:!originals},async t=>{
+  const g={...game(temp(t)),route:'optiscaler',source:{payload:[]}};
+  const file=path.join(g.gameDir,'OptiScaler.ini');
+  const install=async (version,values)=>{
+    const release=opti.releaseFor(version);
+    const optiRoot=await opti.ensureOptiScaler(g.userDataDir,version,undefined,{
+      archiveSource:path.join(originals,path.basename(release.url)),fetcher:()=>assert.fail('unexpected download')});
+    const receipt=await reviewed({...g,optiRoot,optiVersion:version,optiSettings:{version,values}});
+    assert.equal(receipt.optiscaler.version,version);
+    assert(opti.installed(g.exePath,g.api,receipt.optiscaler));
+    return require('../src/core/optiscaler-settings').read(g.exePath,version);
+  };
+  await install('0.10.11',{Passes:'2',WorkingScale:'0.67'});
+  fs.appendFileSync(file,'\r\n[User]\r\nKeep=1\r\n');
+  const upgraded=await install('0.10.16',{Pass2BorrowBelow:'true',Pass2BorrowLevel:'16',Pass2Intensity:'0.5'});
+  assert.equal(upgraded.WorkingScale,'0.67');
+  assert.equal(upgraded.Pass2BorrowLevel,'16');
+  assert.equal(upgraded.Pass2BorrowBelow,'true');
+  assert.equal(upgraded.Pass2Intensity,'0.5');
+  assert.match(fs.readFileSync(file,'utf8'),/Keep=1/);
+  assert(!fs.existsSync(path.join(g.gameDir,'nvngx_dlssnr.dll')));
+  await backends.restore(g.gameDir);
+  assert(!fs.existsSync(file));
+  assert(!fs.existsSync(path.join(g.gameDir,'dxgi.dll')));
+});
+for (const version of ['0.10.10','0.10.11','0.10.16']) test('verified ShyVortex and translated '+version+' switch both ways, detect tampering and restore',{skip:!originals},async t=>{
   const original=opti.releaseFor(version),localized=opti.releaseFor(version+'+rtxfg');
   const builds=[row('shyvortex-presr',original,'v'+version),row('optiscaler-presr',localized,'payloads')];
   const g=game(temp(t)),dir=g.gameDir,lib=new ComponentLibrary(g.userDataDir),requests=new Set();
@@ -269,7 +314,21 @@ for (const version of ['0.10.10','0.10.11']) test('verified ShyVortex and transl
   assert(opti.availableBuilds(g.userDataDir).some(b=>b.version===localized.version));
   for(const release of [original,localized,original]){
     const optiRoot=await opti.ensureOptiScaler(g.userDataDir,release.version,undefined,{fetcher:()=>assert.fail('expected offline cache')});
-    const receipt=await reviewed({...g,route:'optiscaler',source:{payload:[]},optiVersion:release.version,optiRoot});
+    const optiSettings=version==='0.10.16' ? {version:release.version,values:{
+      Passes:'3',Pass2BorrowBelow:'true',Pass2BorrowLevel:'8',Pass3BorrowTransformer:'true',Pass3Intensity:'0.75'
+    }} : undefined;
+    const receipt=await reviewed({...g,route:'optiscaler',source:{payload:[]},optiVersion:release.version,optiRoot,optiSettings});
+    if (optiSettings) {
+      const read=()=>require('../src/core/optiscaler-settings').read(g.exePath,release.version);
+      for (const [key,value] of Object.entries(optiSettings.values)) assert.equal(read()[key],value);
+      const edit=values=>reviewed({...g,route:'optiscaler',optiSettingsOnly:true,optiSettings:{version:release.version,values}});
+      await assert.rejects(edit({Pass3WorkingScale:'0.75'}),{code:'errOptiSettings'});
+      assert.equal(read().Pass3WorkingScale,'auto');
+      await edit({Pass2BorrowBelow:'false',Pass3BorrowTransformer:'false',Pass3WorkingScale:'0.75',Pass2Style:'1'});
+      assert.equal(read().Pass3WorkingScale,'0.75');
+      assert.equal(read().Pass2Style,'1');
+      await edit({Pass3WorkingScale:'auto'});
+    }
     assert.equal(receipt.optiscaler.version,release.version);
     assert.equal(fs.readFileSync(preset,'utf8'),saved);
     const {manageVersions}=require('../src/core/component-version-removal');
@@ -303,9 +362,9 @@ for (const version of ['0.10.10','0.10.11']) test('verified ShyVortex and transl
   assert(!fs.existsSync(path.join(dir,'dxgi.dll')));
   assert(!fs.existsSync(path.join(dir,'OptiScaler/streamline/sl.interposer.dll')));
 });
-test('original 0.10.11 stages only the requested private SR/RR files, rejects drift and reverses without touching native or borrowed files',
+for (const version of ['0.10.11','0.10.16','0.10.17']) test('original '+version+' stages only the requested private SR/RR files, rejects drift and reverses without touching native or borrowed files',
   {skip:!originals || process.platform!=='win32'},async t=>{
-  const version='0.10.11',author=opti.releaseFor(version),requests=new Set();
+  const author=opti.releaseFor(version),requests=new Set();
   const g={...game(temp(t)),optiVersion:version,route:'optiscaler',source:{payload:[]}};
   const runtime=new RuntimePayload(g.userDataDir,{fetcher:fixtureNetwork(requests),legacyRoots:[]});
   const dependency={kind:'optiscaler-acceleration',route:'optiscaler'};
@@ -473,4 +532,155 @@ test('new sm86 setup uses only the original hotfix while upgrades and legacy rec
   assert.equal(inspect().buildId,'sm86');
   await backends.restore(g.gameDir);
   assert(!fs.existsSync(path.join(g.gameDir,'version.dll')));
+});
+
+const archive01017 = process.env.NEURALFRAME_OPTI_01017_ARCHIVE ||
+  (originals && fs.existsSync(path.join(originals,'OptiScaler-NR-v0.10.17.zip'))
+    ? path.join(originals,'OptiScaler-NR-v0.10.17.zip') : null);
+
+test('real 0.10.17 archive imports offline, exposes verified capabilities, reuses Streamline cache, protects XeMFG INI, rolls back and restores',
+  {skip:!archive01017},async t=>{
+  const rel17=opti.releaseFor('0.10.17'),rel16=opti.releaseFor('0.10.16');
+  const g={...game(temp(t)),route:'optiscaler',source:{payload:[]}};
+  const lib=new ComponentLibrary(g.userDataDir),requests=new Set();
+  const fakeFetch=async (url,{headers})=>{
+    assert(!headers.Authorization);
+    requests.add(url);
+    assert.equal(url,rel17.url);
+    const size=fs.statSync(archive01017).size;
+    const range=/^bytes=(\d+)-(\d+)$/.exec(headers.Range || '');
+    const stream=Readable.toWeb(fs.createReadStream(archive01017,range?{start:+range[1],end:+range[2]}:{}));
+    return new Response(stream,range?{status:206,headers:{'content-range':'bytes '+range[1]+'-'+range[2]+'/'+size}}:undefined);
+  };
+  const updates=new ComponentUpdates(lib,{fetcher:fakeFetch});
+  const candidate=row('shyvortex-presr',rel17,'v0.10.17');
+  assert(componentCompatibility(candidate).gameSelectable);
+  assert(!componentCompatibility({...candidate,sha256:'2'.repeat(64)}).gameSelectable);
+  assert(!componentCompatibility({...candidate,url:rel16.url}).gameSelectable);
+  assert(!componentCompatibility({...candidate,provider:'optiscaler-presr'}).gameSelectable);
+  assert(componentCompatibility({component:'optiscaler',name:candidate.name,sha256:rel17.sha256,size:rel17.size,
+    files:[{rel:candidate.name,sha256:rel17.sha256,size:rel17.size}]}).gameSelectable);
+  assert.deepEqual(candidates([{tag_name:'v0.10.17',id:1,assets:[{id:2,name:path.basename(rel17.url),browser_download_url:rel17.url,digest:'sha256:'+rel17.sha256,size:rel17.size}]}],'optiscaler-presr'),[]);
+  assert(opti.availableBuilds(g.userDataDir).some(b=>b.version==='0.10.17'));
+  assert(!opti.availableBuilds(g.userDataDir).some(b=>b.version==='0.10.17+rtxfg'));
+  await require('../src/core/file-journal').atomicJson(updates.cache,{sourcesVersion:9,candidates:[candidate],errors:[]});
+  const downloaded=await updates.download(candidate.id);
+  assert(downloaded.compatibility.gameSelectable);
+  assert.deepEqual([...requests],[rel17.url]);
+
+  const iniFile=path.join(g.gameDir,'OptiScaler.ini');
+  const preset=path.join(g.gameDir,'nr-presets','验收.ini');
+  const presetBytes='\uFEFF[DlssNr]\r\nPresetVersion=1\r\nPasses=3\r\nPass2Style=1\r\n';
+  fs.mkdirSync(path.dirname(preset));
+  fs.writeFileSync(preset,presetBytes);
+
+  const root17=await opti.ensureOptiScaler(g.userDataDir,'0.10.17',undefined,{fetcher:()=>assert.fail('expected offline cache')});
+  const settings17={version:'0.10.17',values:{Passes:'3',WorkingScale:'0.67',Pass2BorrowBelow:'true',Pass2BorrowLevel:'16',Pass3Intensity:'0.5'}};
+  // Race the real package deployment after its DLLs were copied. An INI
+  // created by the game must survive and all partially installed files must go.
+  const externalIni='[User]\r\nCreatedWhileInstalling=1\r\n';
+  const inject=t.mock.method(require('../src/core/optiscaler-acceleration'),'sync',async()=>{
+    fs.writeFileSync(iniFile,externalIni,{flag:'wx'});
+    return false;
+  });
+  try {
+    await assert.rejects(backends.install({...g,optiRoot:root17,optiVersion:'0.10.17',optiSettings:settings17}),
+      {code:'errPreviewChanged'});
+    assert.equal(inject.mock.callCount(),1);
+    assert.equal(fs.readFileSync(iniFile,'utf8'),externalIni);
+    assert(!fs.existsSync(path.join(g.gameDir,'dxgi.dll')));
+    assert(!backends.readManifest(g.gameDir));
+  } finally { inject.mock.restore(); }
+  fs.unlinkSync(iniFile);
+  const receipt17=await reviewed({...g,optiRoot:root17,optiVersion:'0.10.17',optiSettings:settings17});
+  assert.equal(receipt17.optiscaler.version,'0.10.17');
+  assert.equal(opti.installed(g.exePath,g.api,receipt17.optiscaler),true);
+  assert.equal(sha(fs.readFileSync(path.join(g.gameDir,'dxgi.dll'))),rel17.host.sha256);
+  for (const excluded of ['setup_windows.bat','setup_linux.sh','get_streamline.ps1','nvngx.dll_dlssnr.dll','nvngx_dlssnr.dll'])
+    assert(!fs.existsSync(path.join(g.gameDir,excluded)),excluded);
+  const iniApi=require('../src/core/feeder-config');
+  const freshIni=fs.readFileSync(iniFile,'utf8');
+  assert.equal(iniApi.getIni(freshIni,'XeMFG','Source'),'Game');
+  assert.equal(iniApi.getIni(freshIni,'XeMFG','MaxInterpolatedFrames'),'3');
+  assert.equal(iniApi.getIni(freshIni,'DlssNr','Enabled'),'false');
+
+  // Verify 0.10.17 presets and per-pass settings inspect cleanly via the real scan/preset modules.
+  const presetInfo=await require('../src/core/optiscaler-presets').inspect(g.gameDir,{
+    route:'optiscaler',exe:path.relative(g.gameDir,g.exePath),optiscaler:{installed:true,version:'0.10.17'}
+  });
+  assert.deepEqual(presetInfo.items,[{name:'验收',values:{Passes:'3',Pass2Style:'1'}}]);
+
+  // Verify 0.10.17 acts as a verified Streamline cache-reuse donor (zero network).
+  const companion16=opti.releaseFor('0.10.16+rtxfg').layout.streamline;
+  const donorBase=path.join(g.userDataDir,'components','OptiScaler-donor-test');
+  await require('../src/core/optiscaler-streamline').prepare(g.userDataDir,donorBase,companion16,undefined,{
+    fetcher:()=>assert.fail('0.10.17 embedded streamline should satisfy reuse offline')
+  });
+  for (const file of companion16.files) {
+    assert.equal(sha(fs.readFileSync(path.join(donorBase,file.path))),file.sha256,file.path);
+  }
+
+  // Verify explicit Source=OptiScaler / MaxInterpolatedFrames / user sections survive settings edit.
+  const customized=iniApi.setIni(iniApi.setIni(freshIni,'XeMFG','Source','OptiScaler'),'XeMFG','MaxInterpolatedFrames','5')+'\r\n[User]\r\nCustomKey=keep\r\n';
+  fs.writeFileSync(iniFile,customized);
+  await reviewed({...g,optiSettingsOnly:true,optiSettings:{version:'0.10.17',values:{Pass3Intensity:'0.75'}}});
+  const afterEdit=fs.readFileSync(iniFile,'utf8');
+  assert.equal(iniApi.getIni(afterEdit,'XeMFG','Source'),'OptiScaler');
+  assert.equal(iniApi.getIni(afterEdit,'XeMFG','MaxInterpolatedFrames'),'5');
+  assert.equal(iniApi.getIni(afterEdit,'User','CustomKey'),'keep');
+  assert.equal(require('../src/core/optiscaler-settings').read(g.exePath,'0.10.17').Pass3Intensity,'0.75');
+
+  // Verify SR/RR acceleration host hashes match 0.10.16 and missing-dependency error fires before writes.
+  const {accelerationSupport}=require('../src/shared/optiscaler-controls');
+  assert.deepEqual(accelerationSupport('0.10.17',true,{name:'NVIDIA GeForce RTX 3060',driver:'579.99'}),{sr:true,rr:false});
+  assert.deepEqual(accelerationSupport('0.10.17',true,{name:'NVIDIA GeForce RTX 3060',driver:'580.00'}),{sr:true,rr:true});
+  for (const f16 of rel16.layout.files.filter(f=>f.path.startsWith('OptiScaler/dlssg_sm86/'))) {
+    const f17=rel17.layout.files.find(f=>f.path===f16.path);
+    assert.deepEqual(f17,f16,f16.path);
+  }
+
+  // Detect tampering of private Streamline and verify nvsmooth30.dll matches 0.10.17 hash.
+  const smooth=path.join(g.gameDir,'OptiScaler','nvsmooth30.dll');
+  assert.equal(sha(fs.readFileSync(smooth)),rel17.layout.files.find(f=>f.path==='OptiScaler/nvsmooth30.dll').sha256);
+  const slFile=path.join(g.gameDir,'OptiScaler','streamline','sl.interposer.dll'),slBytes=fs.readFileSync(slFile);
+  fs.appendFileSync(slFile,'x');
+  assert.equal(opti.installed(g.exePath,g.api,receipt17.optiscaler),false);
+  fs.writeFileSync(slFile,slBytes);
+  assert.equal(opti.installed(g.exePath,g.api,receipt17.optiscaler),true);
+
+  // If 0.10.16 fixture is also present, exercise rollback/upgrade keeping both explicit Source=Game MaxInterpolatedFrames=2 and Source=OptiScaler MaxInterpolatedFrames=5.
+  const archive16=originals && path.join(originals,path.basename(rel16.url));
+  if (archive16 && fs.existsSync(archive16)) {
+    const root16=await opti.ensureOptiScaler(g.userDataDir,'0.10.16',undefined,{archiveSource:archive16,fetcher:()=>assert.fail('offline')});
+    const receipt16=await reviewed({...g,optiRoot:root16,optiVersion:'0.10.16'});
+    assert.equal(receipt16.optiscaler.version,'0.10.16');
+    assert.equal(sha(fs.readFileSync(path.join(g.gameDir,'dxgi.dll'))),rel16.host.sha256);
+    const rolledIni=fs.readFileSync(iniFile,'utf8');
+    assert.equal(iniApi.getIni(rolledIni,'XeMFG','Source'),'OptiScaler');
+    assert.equal(iniApi.getIni(rolledIni,'XeMFG','MaxInterpolatedFrames'),'5');
+    assert.equal(iniApi.getIni(rolledIni,'User','CustomKey'),'keep');
+
+    // Now switch to explicit Source=Game + MaxInterpolatedFrames=2, upgrade to 0.10.17 and roll back to 0.10.16.
+    fs.writeFileSync(iniFile,iniApi.setIni(iniApi.setIni(rolledIni,'XeMFG','Source','Game'),'XeMFG','MaxInterpolatedFrames','2'));
+    const receipt17Again=await reviewed({...g,optiRoot:root17,optiVersion:'0.10.17'});
+    assert.equal(receipt17Again.optiscaler.version,'0.10.17');
+    assert.equal(sha(fs.readFileSync(path.join(g.gameDir,'dxgi.dll'))),rel17.host.sha256);
+    const upgradedGameIni=fs.readFileSync(iniFile,'utf8');
+    assert.equal(iniApi.getIni(upgradedGameIni,'XeMFG','Source'),'Game');
+    assert.equal(iniApi.getIni(upgradedGameIni,'XeMFG','MaxInterpolatedFrames'),'2');
+    assert.equal(iniApi.getIni(upgradedGameIni,'User','CustomKey'),'keep');
+
+    const receipt16Again=await reviewed({...g,optiRoot:root16,optiVersion:'0.10.16'});
+    assert.equal(receipt16Again.optiscaler.version,'0.10.16');
+    const rolledGameIni=fs.readFileSync(iniFile,'utf8');
+    assert.equal(iniApi.getIni(rolledGameIni,'XeMFG','Source'),'Game');
+    assert.equal(iniApi.getIni(rolledGameIni,'XeMFG','MaxInterpolatedFrames'),'2');
+    assert.equal(iniApi.getIni(rolledGameIni,'User','CustomKey'),'keep');
+  }
+
+  assert.equal(fs.readFileSync(preset,'utf8'),presetBytes);
+  await backends.restore(g.gameDir);
+  assert(!fs.existsSync(path.join(g.gameDir,'dxgi.dll')));
+  assert(!fs.existsSync(iniFile));
+  assert.equal(fs.readFileSync(preset,'utf8'),presetBytes);
 });

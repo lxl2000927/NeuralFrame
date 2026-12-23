@@ -42,6 +42,7 @@ export function HardwareSettings({active, refreshToken, disabled}: {
   const [env, setEnv] = useState<EnvironmentSnapshot | null>(null);
   const [envLoading, setEnvLoading] = useState(false);
   const [envError, setEnvError] = useState("");
+  const [envRevision, setEnvRevision] = useState(0);
   const envGeneration = useRef(0);
   const envForceNext = useRef(false);
 
@@ -61,6 +62,11 @@ export function HardwareSettings({active, refreshToken, disabled}: {
     forceNext.current = true;
     envForceNext.current = true;
     setRevision(value => value + 1);
+  }, []);
+
+  const triggerEnvRefresh = useCallback(() => {
+    envForceNext.current = true;
+    setEnvRevision(value => value + 1);
   }, []);
 
   useEffect(() => {
@@ -84,7 +90,10 @@ export function HardwareSettings({active, refreshToken, disabled}: {
     }).finally(() => {
       if (request === generation.current) setLoading(false);
     });
-    return () => { ++generation.current; };
+    return () => {
+      ++generation.current;
+      setLoading(false);
+    };
   }, [active, refreshToken, revision]);
 
   useEffect(() => {
@@ -108,8 +117,21 @@ export function HardwareSettings({active, refreshToken, disabled}: {
     }).finally(() => {
       if (request === envGeneration.current) setEnvLoading(false);
     });
-    return () => { ++envGeneration.current; };
-  }, [active, refreshToken, revision]);
+    return () => {
+      ++envGeneration.current;
+      setEnvLoading(false);
+    };
+  }, [active, refreshToken, revision, envRevision]);
+
+  useEffect(() => {
+    if (!active) {
+      ++bgGeneration.current;
+      setBgLoading(false);
+    }
+    return () => {
+      ++bgGeneration.current;
+    };
+  }, [active]);
 
   const handleOpenSettings = async (target: GraphicsSettingsTarget) => {
     setOpeningTarget(target);
@@ -242,6 +264,9 @@ export function HardwareSettings({active, refreshToken, disabled}: {
               {t(envError)}
               {env?.checkedAt && ` · ${t("已保留上次环境采样。")}`}
             </span>
+            <button type="button" disabled={envLoading || disabled} onClick={triggerEnvRefresh}>
+              {t("重试")}
+            </button>
           </p>
         )}
         {!env ? (

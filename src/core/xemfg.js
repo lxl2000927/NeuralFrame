@@ -9,8 +9,10 @@ const routes = require('../shared/install-routes');
 const apply = require('./apply');
 const journal = require('./file-journal');
 const compatibility = require('./compatibility');
+const cfgPaths = require('./mfg-config-paths');
 
-const CONTROL = 'RTXMFG-Universal.json';
+const CONTROL = cfgPaths.CONTROL;
+const MOD_CONTROL = cfgPaths.MOD_CONTROL;
 const PROXY = 'version.dll';
 const engine = catalog.packs.find(pack => pack.id === 'mfg-universal');
 const notice = catalog.packs.find(pack => pack.id === 'mfg-license');
@@ -66,43 +68,7 @@ function matches(file, item, diagnostics = false) {
   return entry.sha === item.sha256;
 }
 
-function readControl(file) {
-  if (!fs.existsSync(file)) return null;
-  const stat = fs.statSync(file);
-  if (!stat.isFile() || stat.size > 4096) throw fail(CONTROL + ' 超出上游配置格式或 4096 字节限制。');
-  const bytes = fs.readFileSync(file);
-  let text, data;
-  try {
-    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-    data = JSON.parse(text);
-  } catch { throw fail(CONTROL + ' 不是有效的 UTF-8 JSON 配置。'); }
-  // The native parser accepts a flat JSON object with unique, unescaped keys.
-  const keys = [...text.matchAll(/"((?:[^"\\]|\\.)*)"\s*(:)?/g)].filter(match => match[2]).map(match => match[1]);
-  if (!data || Array.isArray(data) || typeof data !== 'object' || keys.some(key => key.includes('\\')) ||
-      keys.length !== Object.keys(data).length || Object.values(data).some(value => value !== null && typeof value === 'object'))
-    throw fail(CONTROL + ' 包含上游不支持的配置字段。');
-  return { data, sha: hash(bytes) };
-}
-
-function validateControl(data) {
-  if (!Number.isInteger(data.multiplier) || data.multiplier < 1 || data.multiplier > 6 ||
-      (Object.hasOwn(data, 'followGame') && typeof data.followGame !== 'boolean') ||
-      (Object.hasOwn(data, 'mode') && !['fixed', 'dynamic', ...(data.followGame ? ['follow'] : [])].includes(data.mode)) ||
-      (Object.hasOwn(data, 'dlss5') && typeof data.dlss5 !== 'boolean'))
-    throw fail(CONTROL + ' 的通用倍率或模式无效。');
-  for (const key of ['xemfgStandalone', 'xemfgDynamic']) {
-    if (Object.hasOwn(data, key) && ![0, 1].includes(data[key])) throw fail(CONTROL + ' 的 ' + key + ' 需要为 0 或 1。');
-  }
-  if (Object.hasOwn(data, 'xemfgFrames') && !validFrames(data.xemfgFrames)) throw fail(CONTROL + ' 的 xemfgFrames 需要为 2–6。');
-}
-
-function serialize(data) {
-  const text = JSON.stringify(data) + '\n';
-  if (Buffer.byteLength(text) > 4096) throw fail(CONTROL + ' 超出上游 4096 字节限制。');
-  return text;
-}
-
-function planControl(current, previous, multiplier, startingLoader, streamMode) {
+function planControl(current, previous, multiplier, startingLoader, streamMode, { readAllowOff = false, writeAllowOff = false } = {}) {
   const data = { ...current?.data };
   const fields = { ...previous?.fields };
   function set(key, value) {
@@ -110,22 +76,30 @@ function planControl(current, previous, multiplier, startingLoader, streamMode) 
     const saved = fields[key];
     if (saved && data[key] === saved.value) fields[key] = { ...saved, value };
     else fields[key] = Object.hasOwn(data, key) ? { before: data[key], value } : { value };
-    data[key] = value;
+    if (value === undefined) delete data[key];
+    else data[key] = value;
   }
   // The native parser requires multiplier even when the standalone host is the
   // only active backend. A missing followGame on a legacy file means "fixed".
   if (!current) for (const [key, value] of Object.entries(neutral)) set(key, value);
-  validateControl(data);
+  cfgPaths.validateControlJson(data, { allowXemfgOffFrame: readAllowOff, label: CONTROL });
   if (startingLoader && (data.dlss5 === true || (!data.followGame && (data.mode === 'dynamic' || data.multiplier > 1))))
     throw fail('现有配置已开启 NVIDIA 帧生成或神经渲染，请先在原配置中关闭。');
   if (!previous || multiplier !== undefined || !current) {
     set('xemfgStandalone', 1);
     set('xemfgFrames', multiplier ?? 2);
     set('xemfgDynamic', 0);
+  } else if (!writeAllowOff && data.xemfgFrames === 1) {
+    // 1.8.0 menu Off (xemfgFrames=1) is rejected by 1.7.x; translate to 1.7.x-valid Off on downgrade.
+    set('xemfgStandalone', 0);
+    const prior = fields.xemfgFrames?.before;
+    set('xemfgFrames', validFrames(prior) ? prior : undefined);
   }
-  if (streamMode !== undefined) set('xemfgStreamline',streamMode === 'compatibility' ? 2 : undefined);
-  const changed = !current || Object.keys(data).some(key => data[key] !== current.data[key]);
-  const text = changed ? serialize(data) : null;
+  if (streamMode !== undefined) set('xemfgStreamline', streamMode === 'compatibility' ? 2 : undefined);
+  cfgPaths.validateControlJson(data, { allowXemfgOffFrame: writeAllowOff, label: CONTROL });
+  const changed = !current || Object.keys(data).some(key => data[key] !== current.data[key]) ||
+    Object.keys(current.data).some(key => !Object.hasOwn(data, key));
+  const text = changed ? cfgPaths.serializeControlJson(data, CONTROL) : null;
   return { text, record: { fields, created: previous?.created ?? !current,
     edited: !!(previous?.edited || (previous && current?.sha !== previous.installed)),
     installed: changed ? hash(text) : current.sha } };
@@ -173,7 +147,8 @@ async function install(options) {
       if (matches(dest, item)) continue;
       const rel = path.relative(gameDir,dest);
       const owned=old?.files?.[rel];
-      if (fs.existsSync(dest) && !(owned && (name===PROXY && require('./engine-packages').identify('mfg-universal',owned,options.userDataDir).verified ||
+      const exists = fs.existsSync(dest);
+      if (exists && !(owned && (name===PROXY && require('./engine-packages').identify('mfg-universal',owned,options.userDataDir).verified ||
           pack===intel && owned===(old.intelPackageId ? old.intelFiles?.[member]?.sha256 : release.item.sha256)))) {
         if (name === PROXY) throw fail(require('./reserved-proxies').occupied(dest) + ' XeMFG 需要此入口，请在原工具中核对。');
         throw conflict(name);
@@ -182,22 +157,56 @@ async function install(options) {
       if (!matches(src, item)) {
         throw Object.assign(fail('请重新准备组件：' + pack.name), { dependencies: ['runtime:' + pack.id] });
       }
-      pending.push({ src, dest, item });
+      pending.push({ src, dest, item, expectedBefore: exists ? owned : null });
       files[path.relative(gameDir, dest)] = item.sha256;
     }
-    const control = local(CONTROL);
+    const controlName = cfgPaths.controlRelName(cfgPaths.usesModFolder(selected));
+    const otherName = cfgPaths.controlRelName(!cfgPaths.usesModFolder(selected));
+    const control = local(controlName);
+    const otherControl = local(otherName);
     const rel = path.relative(gameDir, control);
-    const { text, record } = planControl(readControl(control), old?.control, graphics.multiplier, !fs.existsSync(local(PROXY)), graphics.xeMode);
+    const otherExists = fs.existsSync(otherControl);
+    const targetExists = fs.existsSync(control);
+    cfgPaths.assertNoDualControlConflict(otherName === CONTROL ? otherExists : targetExists, otherName === MOD_CONTROL ? otherExists : targetExists);
+    const oldControlName = old?.controlRel || CONTROL;
+    const migrating = otherExists && (!targetExists || oldControlName !== controlName);
+    const sourceControl = migrating ? otherControl : (targetExists ? control : otherControl);
+    const prevEngine = old && require('./engine-packages').byVersion('mfg-universal', old.version, old.providerSha256 || old.files?.[path.relative(gameDir, local(PROXY))], options.userDataDir);
+    const writeAllowOff = Boolean(selected?.capabilities?.xemfgOffFrame);
+    const readAllowOff = Boolean(writeAllowOff || prevEngine?.capabilities?.xemfgOffFrame || oldControlName === MOD_CONTROL || sourceControl === local(MOD_CONTROL));
+    const current = cfgPaths.readControlJson(sourceControl, CONTROL);
+    const { text, record } = planControl(
+      current,
+      old?.control,
+      graphics.multiplier,
+      !fs.existsSync(local(PROXY)),
+      graphics.xeMode,
+      { readAllowOff, writeAllowOff },
+    );
+    record.originRel = cfgPaths.resolveControlOriginRel({
+      gameDir, manifest, exePath, old, controlName, otherName, migrating, created: record.created,
+    });
+    const targetModFolder = cfgPaths.usesModFolder(selected);
+    const uiPlan = cfgPaths.planUiMigration({ local, old, prevEngine, targetModFolder });
+    const migratedFrom = new Set(Array.isArray(old?.migratedFrom) ? old.migratedFrom : []);
+    migratedFrom.delete(controlName);
+    if (migrating && otherExists) migratedFrom.add(otherName);
     manifest.route = 'xemfg';
     Object.assign(manifest.game, { bitness, apiLabel });
-    manifest.graphicsRoute = { files, settings: [rel], control: record, version: selected?.version || engine.version,
+    manifest.graphicsRoute = { files, settings: [rel], control: record, controlRel: controlName, version: selected?.version || engine.version,
+      ...(migratedFrom.size && { migratedFrom: [...migratedFrom] }),
+      ...(uiPlan.uiControl && { uiControl: uiPlan.uiControl }),
       ...(sdk && {intelPackageId,intelVersion:sdk.version,intelFiles:sdk.files}),
       ...(packageId && {mfgPackageId:packageId,providerSha256:selected.sha256}), proxy: PROXY };
-    for (const { src, dest, item } of pending) {
-      await apply.copyTracked(manifest, gameDir, src, dest, { kind: 'addon' });
+    for (const { src, dest, item, expectedBefore } of pending) {
+      await apply.copyTracked(manifest, gameDir, src, dest, { kind: 'addon', expectedBefore });
       if (!matches(dest, item)) throw fail('部署后组件指纹不匹配：' + path.basename(dest));
     }
-    if (text !== null) await apply.writeTracked(manifest, gameDir, control, text, { kind: 'config' });
+    await cfgPaths.commitControl({
+      manifest, gameDir, control, otherControl, current, text, migrating,
+    });
+    await cfgPaths.commitUiMigration({ manifest, gameDir, uiPlan });
+    if (!targetModFolder) cfgPaths.removeEmptyModFolder(path.dirname(exePath));
     await apply.saveActiveManifest(gameDir, manifest);
     return manifest;
   });
@@ -218,70 +227,20 @@ function inspect(gameDir, manifest, userDataDir) {
       return !!expected && matches(local(name),expected,true);
     });
     if (intact) state.providerVersion = old?.version || engine.version;
-    state.filesPresent = intact && fs.existsSync(local(CONTROL));
-    const control = readControl(local(CONTROL));
-    if (!control) throw fail('缺少 ' + CONTROL);
-    validateControl(control.data);
+    const controlName = receipt?.controlRel || (cfgPaths.usesModFolder(old) ? MOD_CONTROL : CONTROL);
+    const resolved = fs.existsSync(local(controlName)) ? local(controlName)
+      : (controlName === MOD_CONTROL && fs.existsSync(local(CONTROL)) ? local(CONTROL) : local(controlName));
+    state.filesPresent = intact && fs.existsSync(resolved);
+    state.controlRel = path.relative(path.dirname(exePath), resolved).split(path.sep).join('/');
+    const control = cfgPaths.readControlJson(resolved, CONTROL);
+    if (!control) throw fail('缺少 ' + controlName);
+    const allowOffFrame = Boolean(old?.capabilities?.xemfgOffFrame);
+    cfgPaths.validateControlJson(control.data, { allowXemfgOffFrame: allowOffFrame, label: CONTROL });
     const data = control.data;
-    return { ...state, xeMode:data.xemfgStreamline===2 ? 'compatibility' : 'auto', multiplier: data.xemfgFrames ?? (data.followGame ? 2 : Math.max(2, data.multiplier)),
-      dynamic: data.xemfgDynamic === 1, enabled: data.xemfgStandalone === 1 };
+    return { ...state, xeMode:data.xemfgStreamline===2 ? 'compatibility' : 'auto', ...cfgPaths.readXemfgState(data, allowOffFrame) };
   } catch (error) { return { ...state, error: error.message }; }
 }
 
-function isSharedConfig(gameDir, manifest, rel) {
-  if (manifest?.route !== 'xemfg' || !manifest.graphicsRoute?.control) return false;
-  const file = localPath(gameDir, journal.safePath(gameDir, manifest.game.exe), CONTROL);
-  if (path.relative(gameDir, file) !== rel) return false;
-  const saved = manifest.graphicsRoute.control;
-  let current;
-  try { current = readControl(file); }
-  catch (error) {
-    if (error.code === 'errGraphicsRoute') return true;
-    throw error;
-  }
-  if (!current) return true;
-  if (!saved.edited && saved.installed === current.sha) return false;
-  const data = { ...current.data };
-  for (const [key, field] of Object.entries(saved.fields)) {
-    if (data[key] !== field.value) continue;
-    if (Object.hasOwn(field, 'before')) data[key] = field.before;
-    else delete data[key];
-  }
-  if (saved.created && !Object.keys(data).length) return false;
-  return true;
-}
-
-async function restoreSharedConfig(gameDir, manifest, rel) {
-  if (manifest?.route !== 'xemfg' || !manifest.graphicsRoute?.control) return false;
-  const file = localPath(gameDir, journal.safePath(gameDir, manifest.game.exe), CONTROL);
-  if (path.relative(gameDir, file) !== rel) return false;
-  const saved = manifest.graphicsRoute.control;
-  let current;
-  try { current = readControl(file); }
-  catch (error) {
-    // The user may have replaced the JSON with a different format. Leave it
-    // untouched and continue restoring our binaries.
-    if (error.code === 'errGraphicsRoute') return true;
-    throw error;
-  }
-  if (!current) return true;
-  if (!saved.edited && saved.installed === current.sha) return false;
-  const data = { ...current.data };
-  for (const [key, field] of Object.entries(saved.fields)) {
-    if (data[key] !== field.value) continue;
-    if (Object.hasOwn(field, 'before')) data[key] = field.before;
-    else delete data[key];
-  }
-  if (saved.created && !Object.keys(data).length) return false;
-  // When the game menu added settings to our new file, leave a valid control
-  // file. Dropping followGame on this path would enable a legacy DLSS-G mode.
-  if (saved.created) {
-    if (!Object.hasOwn(data, 'followGame')) data.followGame = current.data.followGame ?? true;
-    if (!Object.hasOwn(data, 'multiplier')) data.multiplier = current.data.multiplier ?? 1;
-  }
-  await journal.capture(gameDir, file);
-  await require('./replace-file').writeText(file, serialize(data));
-  return true;
-}
+const { isSharedConfig, restoreSharedConfig } = cfgPaths.createSharedConfigHandlers('xemfg', CONTROL);
 
 module.exports = { install, inspect, isSharedConfig, restoreSharedConfig };

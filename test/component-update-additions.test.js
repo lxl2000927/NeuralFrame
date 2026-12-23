@@ -191,3 +191,74 @@ test('cancelling the public fallback also discards partial REST discoveries from
   assert.deepEqual(cancelled.freshAdditions,[]);
   assert.deepEqual(updates.readIndex(),before);
 });
+
+test('only active channels announce new versions from mixed publisher releases',async t=>{
+  const requests=[];
+  let revision=1;
+  const updates=fixture(t,rest(repo=>{
+    requests.push(repo);
+    if (repo===PROVIDERS['smartergamers-nr'].repo)
+      return Response.json([release(repo,'v'+revision,['nvngx_dlssnr.dll'],revision,String(revision))]);
+    if (repo===rank) return Response.json([release(rank,'v'+revision,['nvngx_dlssnr_v'+revision+'.zip'])]);
+    if (repo===payloads) return Response.json(release(payloads,'payloads',[
+      'dlssg-0.4.'+revision+'-complete-aaaa.zip',
+      'optiscaler-nr-0.10.'+revision+'-base-abcd.zip',
+      'rtxfg-3.2.0-dx12-vulkan-r'+revision+'-complete-aaaa.zip'
+    ]));
+  }));
+  const baseline=await updates.check();
+  assert.equal(baseline.initialCheck,true);
+  assert.deepEqual(baseline.freshAdditions,[]);
+  revision++;
+  const changed=await updates.refreshReleases(updates.readIndex());
+  assert.ok(!requests.includes(PROVIDERS['smartergamers-nr'].repo));
+  assert.deepEqual(changed.candidates.map(c=>c.provider).sort(),['optiscaler-presr','rhi-nr','sm86-delta']);
+  assert.deepEqual(changed.freshAdditions.map(row=>row.component).sort(),['dlss-nr','optiscaler','sm86-delta']);
+  const restarted=new ComponentUpdates(updates.lib);
+  assert.deepEqual(restarted.status().recentModelAdditions.items.map(item=>item.repo),[rank]);
+  assert.deepEqual(restarted.status().recentAdditions.items,changed.freshAdditions);
+  assert.deepEqual((await updates.refreshReleases(updates.readIndex())).freshAdditions,[]);
+});
+
+test('offline status and refresh prune retired sources from a mixed cache without false withdrawals',async t=>{
+  const modelRepo=PROVIDERS['smartergamers-nr'].repo;
+  const bundledSha='8270b350cd82de5ce89806872cdd6b6a9249b80836b91bbeb3573470744cc206';
+  const updates=fixture(t,rest(()=>null));
+  const bogus=tag=>({component:'dlss-nr',repo:modelRepo,tag,version:tag,assetName:'nvngx_dlssnr.dll',
+    assetUrl:`https://media.githubusercontent.com/media/${modelRepo}/refs/tags/${tag}/resources/payload/streamline/nvngx_dlssnr.dll`});
+  const mfgItem={component:'mfg-renodx',repo:mfg,tag:'v2',version:'v2',assetName:'renodx-mfgunlock.addon64',
+    assetUrl:`https://github.com/${mfg}/releases/download/v2/renodx-mfgunlock.addon64`};
+  const modelCandidate=(tag,i)=>({
+    id:'sg-'+tag,component:'dlss-nr',provider:'smartergamers-nr',repo:modelRepo,tag,name:'nvngx_dlssnr.dll',
+    url:`https://media.githubusercontent.com/media/${modelRepo}/refs/tags/${tag}/resources/payload/streamline/nvngx_dlssnr.dll`,
+    releaseUrl:`https://github.com/${modelRepo}/releases/tag/${tag}`,publishedAt:`2026-12-0${5-i}T00:00:00Z`,
+    sha256:bundledSha,size:165840496,downloadable:true
+  });
+  await journal.atomicJson(updates.cache,{
+    sourcesVersion:9,checkedAt:'2026-12-05T00:00:00.000Z',nextCheckAt:Date.now()+600000,
+    candidates:['v2.4.4','v2.4.3','v2.4.2','v2.4.1'].map(modelCandidate),
+    errors:[{provider:'sm86-complete',message:'offline'},{provider:'smartergamers-nr',message:'offline'}],
+    trackedReleases:[{provider:'sm86-complete',component:'sm86',tag:'payloads',packageId:'legacy',withdrawn:true}],
+    recentAdditions:{checkedAt:'2026-12-05T00:00:00.000Z',items:[bogus('v2.4.4'),{...mfgItem,repo:payloads,component:'sm86'},mfgItem]},
+    recentModelAdditions:{checkedAt:'2026-12-05T00:00:00.000Z',items:[bogus('v2.4.4'),bogus('v2.4.3'),bogus('v2.4.2')]},
+  });
+  const mixed=updates.status();
+  assert.deepEqual(mixed.candidates,[]);
+  assert.deepEqual(mixed.withdrawn,[]);
+  assert.deepEqual(mixed.errors,[]);
+  assert.deepEqual(mixed.recentAdditions.items,[mfgItem]);
+  await updates.refreshReleases(updates.readIndex());
+  assert.deepEqual(JSON.parse(fs.readFileSync(updates.cache)).recentAdditions.items,[mfgItem]);
+  assert.equal(mixed.recentModelAdditions,undefined);
+
+  await journal.atomicJson(updates.cache,{
+    sourcesVersion:9,checkedAt:'2026-12-05T00:00:00.000Z',nextCheckAt:Date.now()+600000,
+    candidates:['v2.4.4','v2.4.3','v2.4.2','v2.4.1'].map(modelCandidate),
+    errors:[],
+    recentAdditions:{checkedAt:'2026-12-05T00:00:00.000Z',items:[bogus('v2.4.4'),bogus('v2.4.3'),bogus('v2.4.2')]},
+    recentModelAdditions:{checkedAt:'2026-12-05T00:00:00.000Z',items:[bogus('v2.4.4'),bogus('v2.4.3'),bogus('v2.4.2')]},
+  });
+  const onlyBogus=updates.status();
+  assert.equal(onlyBogus.recentAdditions,undefined);
+  assert.equal(onlyBogus.recentModelAdditions,undefined);
+});

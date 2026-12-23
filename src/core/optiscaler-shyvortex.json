@@ -230,6 +230,124 @@
   ],
   "releases": [
     {
+      "version": "0.10.17",
+      "url": "https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/releases/download/v0.10.17/OptiScaler-NR-v0.10.17.zip",
+      "sha256": "da5a3da938c70ba4b2e28bab231535ebdc0e48da65b0a1b1c3c6e171e2dabffd",
+      "size": 180700513,
+      "files": [
+        {
+          "path": "Licenses/dlssg-open_LICENSE.md",
+          "to": "OptiScaler/licenses/dlssg-open_LICENSE.md",
+          "size": 1090,
+          "sha256": "8d51587564984b756d9a06f1ce94a66193b188054da96daa59c41b677d8679ae"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/dlssg_sm86/backend/sm86_backend.dll",
+          "size": 2794784,
+          "sha256": "2e73ff16db16cf75bd9aecfdbe918520c112db4595572602bab0be311e472fdb"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/dlssg_sm86/kernels/fg_kernels.dll",
+          "size": 19995936,
+          "sha256": "1b98a185873edefbfac0fbc2874b1da85289b84c963d340f87c7cc5e7eaff7b3"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/dlssg_sm86.dll",
+          "size": 881952,
+          "sha256": "898190fe1521027cd6b3a2a881a2558a993be7dbf9c94ec90c6128e36f634a56"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/dlssg_sm86.ini",
+          "size": 2497,
+          "sha256": "db5b195d65e3ebd76401ee17789729b6e038818e68d198e32e083aca1d112830"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/LICENSE.md",
+          "size": 1065,
+          "sha256": "7537220f50c6430d953eda8bff01f0817014e604cb3607f3b62c786d070d8570"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/THIRD_PARTY_NOTICES.txt",
+          "size": 11299,
+          "sha256": "4963071aad4988b4b2323a35eb36ae0fbb23faba3d50be03cf0d85313f5206b9"
+        },
+        {
+          "path": "OptiScaler/nvsmooth30.dll",
+          "size": 95232,
+          "sha256": "02beb7459555cc99afd7462b0340faf5bc00daac57670a720e759f1eb22475e7"
+        },
+        {
+          "path": "OptiScaler.dll",
+          "size": 27412480,
+          "sha256": "cf6c53b241c2dd3714594d0e7e2e2e5e044a795246b3e08c188e5bc340207c94"
+        },
+        {
+          "path": "OptiScaler.ini",
+          "size": 89080,
+          "sha256": "b64f1fdbf1f18e5d73fa79ec795db6be479d3b48fabfd5acfc4b6cc1d81e9af4"
+        }
+      ]
+    },
+    {
+      "version": "0.10.16",
+      "url": "https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/releases/download/v0.10.16/OptiScaler-NR-v0.10.16.zip",
+      "sha256": "61df2f8345e5c59b96f789780cc34bd3509fe0374350a7f00273c099d60105cd",
+      "size": 180672989,
+      "files": [
+        {
+          "path": "Licenses/dlssg-open_LICENSE.md",
+          "to": "OptiScaler/licenses/dlssg-open_LICENSE.md",
+          "size": 1090,
+          "sha256": "8d51587564984b756d9a06f1ce94a66193b188054da96daa59c41b677d8679ae"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/dlssg_sm86/backend/sm86_backend.dll",
+          "size": 2794784,
+          "sha256": "2e73ff16db16cf75bd9aecfdbe918520c112db4595572602bab0be311e472fdb"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/dlssg_sm86/kernels/fg_kernels.dll",
+          "size": 19995936,
+          "sha256": "1b98a185873edefbfac0fbc2874b1da85289b84c963d340f87c7cc5e7eaff7b3"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/dlssg_sm86.dll",
+          "size": 881952,
+          "sha256": "898190fe1521027cd6b3a2a881a2558a993be7dbf9c94ec90c6128e36f634a56"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/dlssg_sm86.ini",
+          "size": 2497,
+          "sha256": "db5b195d65e3ebd76401ee17789729b6e038818e68d198e32e083aca1d112830"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/LICENSE.md",
+          "size": 1065,
+          "sha256": "7537220f50c6430d953eda8bff01f0817014e604cb3607f3b62c786d070d8570"
+        },
+        {
+          "path": "OptiScaler/dlssg_sm86/THIRD_PARTY_NOTICES.txt",
+          "size": 11299,
+          "sha256": "4963071aad4988b4b2323a35eb36ae0fbb23faba3d50be03cf0d85313f5206b9"
+        },
+        {
+          "path": "OptiScaler/nvsmooth30.dll",
+          "size": 95232,
+          "sha256": "3a956d8b47a8d8377c70d3a0c3f7b2ec30731bdbc319cd450c9d8d822074416b"
+        },
+        {
+          "path": "OptiScaler.dll",
+          "size": 27406848,
+          "sha256": "12dec57cbb956025e971c451c63878386f8af198023b380f7530a74c231471af"
+        },
+        {
+          "path": "OptiScaler.ini",
+          "size": 89080,
+          "sha256": "b64f1fdbf1f18e5d73fa79ec795db6be479d3b48fabfd5acfc4b6cc1d81e9af4"
+        }
+      ]
+    },
+    {
       "version": "0.10.11",
       "url": "https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/releases/download/v0.10.11/OptiScaler-NR-v0.10.11.zip",
       "sha256": "0b731299f5b269f8f082f25bcb9dfd7ed388b8e04b2436e6117106cf568686c1",

@@ -152,11 +152,13 @@ does not relicense that file or imply NVIDIA support for the integration.
 
 ## OptiScaler NR and Dlssg_for_sm86 downloads
 
-The [ShyVortex Pre-SR and MFG builds](https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/releases) for 0.9.97, 0.10.0, 0.10.10 and 0.10.11 include a private Streamline runtime. NeuralFrame retains the supplied GPL, third-party notices, and runtime licence files. The installation plan omits the setup scripts and the retired forwarder. The original host is installed under the selected proxy filename without binary modifications.
+The [ShyVortex Pre-SR and MFG builds](https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/releases) for 0.9.97, 0.10.0, 0.10.10, 0.10.11, 0.10.16 and 0.10.17 include a private Streamline runtime. NeuralFrame retains the supplied GPL, third-party notices, and runtime licence files. The installation plan omits the setup scripts and the retired forwarder. The original host is installed under the selected proxy filename without binary modifications.
 
-The optional SR and RR packages for the [original 0.10.11 host](https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/releases/tag/v0.10.11) use the matching files in [sdli1995's 0.4.3-bugfix2 archive](https://github.com/sdli1995/dlssg_for_sm86/releases/tag/0.4.3-bugfix2). NeuralFrame verifies each selected runtime and kernel against the pinned file hashes. The host retains `OptiScaler/dlssg_sm86/LICENSE.md` and `OptiScaler/dlssg_sm86/THIRD_PARTY_NOTICES.txt`.
+The optional SR and RR packages for the original [0.10.11](https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/releases/tag/v0.10.11), [0.10.16](https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/releases/tag/v0.10.16) and [0.10.17](https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/releases/tag/v0.10.17) hosts use the matching files in [sdli1995's 0.4.3-bugfix2 archive](https://github.com/sdli1995/dlssg_for_sm86/releases/tag/0.4.3-bugfix2). NeuralFrame verifies each selected runtime and kernel against the pinned file hashes. The host retains `OptiScaler/dlssg_sm86/LICENSE.md` and `OptiScaler/dlssg_sm86/THIRD_PARTY_NOTICES.txt`.
 
-The [sdli1995 releases](https://github.com/sdli1995/dlssg_for_sm86/releases) provide the standard sm86 builds for 0.4.2, 0.4.3 and 0.4.3-bugfix2. [RTX-FG-Manager](https://github.com/pandaligx/RTX-FG-Manager/releases/tag/payloads) supplies separate signed distributions, localized OptiScaler hosts and dedicated Delta Force / Miles Morales builds. Each distribution has its own pinned file list and retains its notices.
+The NeuralFrame `nr-3108` package retains the 310.8.SF-v2 model from [SmarterGamers](https://github.com/SmarterGamers/SmarterGamers-DLSS5-Swapper) and its license files. The desktop client uses a pinned package and no longer tracks Swapper application tags as model releases.
+
+The [sdli1995 releases](https://github.com/sdli1995/dlssg_for_sm86/releases) provide the standard sm86 builds for 0.4.2, 0.4.3 and 0.4.3-bugfix2. [RTX-FG-Manager](https://github.com/pandaligx/RTX-FG-Manager/releases/tag/payloads) supplies localized OptiScaler hosts and dedicated Delta Force / Miles Morales builds. Its separate signed standard sm86 distributions remain recognized for existing installations. Each distribution has its own pinned file list and retains its notices.
 
 The optional localized host can reuse verified private libraries from cache. When needed, the application obtains the corresponding binaries from the pinned NVIDIA DLSS and Streamline sources below. The combined licence text in `assets/licenses/Streamline-FG-NOTICES.txt` accompanies the six private runtime DLLs.
 
@@ -247,12 +249,15 @@ text is included in the downloadable `mfg-renodx` pack at
 
 ## MFG-Unlocker (RTXMFG Universal Unlocker)
 
-The independent loader recommends the original `MFGUnlocker.dll` 1.7.2, accepts 1.7.3 as an optional verified update, and accepts the verified originals from 1.7.1 and 1.7.0. The classic DLSS-G OptiScaler ASI uses its 1.7.0 companion pack. The standalone and OptiScaler XeMFG routes use the original 1.7.2 DLL (or optional 1.7.3). The optional paired OptiScaler host, LICENSE and SOURCE.txt come from the [original dashdogy distribution](https://github.com/dashdogy/OptiScaler/releases/tag/mfgunlocker-v1.7.2).
-Upstream releases: https://github.com/dashdogy/MFG-Unlocker/releases
+The independent loader recommends the original `MFGUnlocker.dll` 1.7.2, offers 1.7.3, [1.8.0](https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.8.0) and [1.8.1](https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.8.1) as verified options, and accepts the verified originals from 1.7.1 and 1.7.0. The classic DLSS-G OptiScaler ASI uses its 1.7.0 companion pack. The standalone and OptiScaler XeMFG routes use the original 1.7.2 DLL by default. You can also select verified 1.7.3, 1.8.0 and 1.8.1 engines. The optional paired OptiScaler host, LICENSE and SOURCE.txt come from the [original dashdogy distribution](https://github.com/dashdogy/OptiScaler/releases/tag/mfgunlocker-v1.7.2).
+
+The [1.8.0 OptiScaler host](https://github.com/dashdogy/OptiScaler/releases/tag/mfgunlocker-v1.8.0) is a separate dashdogy build. Its GPLv3 license and corresponding source reference are published as `LICENSE` and `SOURCE.txt` alongside the DLL. The [corresponding source](https://github.com/dashdogy/OptiScaler/tree/9267fa83af40f495892377677ed19f7dd9419c8e) is distinct from the ShyVortex NR builds. The [1.8.1 host](https://github.com/dashdogy/OptiScaler/releases/tag/mfgunlocker-v1.8.1) ships its own GPLv3 license and [corresponding source](https://github.com/dashdogy/OptiScaler/tree/50dc2b121cf48e13248448743b74c7e490fac43b).
+
+The [1.8.0](https://github.com/dashdogy/MFG-Unlocker/blob/v1.8.0/NOTICE.md) and [1.8.1](https://github.com/dashdogy/MFG-Unlocker/blob/v1.8.1/NOTICE.md) release notices identify NVIDIA Streamline SDK 2.14.1 as the source of `sl.interposer.dll` in `Only for games without DLSS/RTXMFG-Streamline`. Keep `LICENSE-Streamline.txt` and `Streamline-3rd-party-licenses.md` with that DLL. NeuralFrame verifies all three files separately from the private Streamline runtime in ShyVortex packages.
 
 The standalone XeMFG route downloads Intel XeSS SDK 3.0.2 from Intel and installs `libxess_fg.dll`, `libxell.dll`, `LICENSE.txt` and `third-party-programs.txt` together under `RTXMFG-XeSS`. The OptiScaler XeMFG plugin uses the compatible Intel libraries already installed with the host. [Intel XeSS SDK 3.0.2](https://github.com/intel/xess/releases/tag/v3.0.2)
 
-Licensed under the MIT License (Copyright (c) 2026 dashdogy). The full license
+MFG Unlocker is licensed under the [MIT License](https://github.com/dashdogy/MFG-Unlocker/blob/v1.8.0/LICENSE) (Copyright (c) 2026 Michael Robles). The full license
 text is tracked at `assets/licenses/MFG-Unlocker-LICENSE.txt` and prepared as the bundled `mfg-license` component at `enhanced/mfg/licenses/MFG-Unlocker-LICENSE.txt`. This is separate from the original 1.7.2 archive, which contains only the DLL.
 
 ## ANR FG Beta B20

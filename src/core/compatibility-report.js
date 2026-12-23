@@ -61,16 +61,18 @@ function assess({name, dir, scan, target, hardware, antiCheat, installIssue, lin
   routes = routes.filter(route => installRoutes.platformAllowsRoute(linux, target.api, route));
   const uncertainGpu = gpu?.nvidiaPresent == null;
   const ambiguousApi = !target.api || target.apiLabel === 'DirectX 11/12';
-  const needsReview = antiCheat || ambiguousApi || uncertainGpu || (!routes.length && candidateCount > 1);
+  const preferred = installRoutes.recommendedRoute(scan, target);
+  const recommendedRoute = installRoutes.preferredAvailableRoute(routes, preferred);
+  const manualOnly = routes.length > 0 && !recommendedRoute;
+  const needsReview = antiCheat || ambiguousApi || uncertainGpu || manualOnly || (!routes.length && candidateCount > 1);
   const status = needsReview ? 'verify' : routes.length ? 'supported' : 'unsupported';
   let message = '';
   if (antiCheat) message = '检测到反作弊保护，请在游戏详情中确认。';
   else if (ambiguousApi) message = '请在游戏详情中确认实际使用的图形 API。';
   else if (uncertainGpu) message = '显卡识别尚未完成，请在游戏详情中确认。';
   else if (!routes.length) message = '当前程序、图形 API 与显卡没有匹配的安装路线。';
-  const preferred = installRoutes.recommendedRoute(scan, target);
-  const recommendedRoute = installRoutes.preferredAvailableRoute(routes, preferred);
-  const driverHint = !routes.length && installRoutes.routesFor(target).includes('feeder')
+  else if (manualOnly) message = '仅有实验性场景输入可选，请在游戏详情中手动选择并核对引擎版本。';
+  const driverHint = !recommendedRoute && installRoutes.routesFor(target).includes('feeder')
     ? installRoutes.afmfDriverMode(target, hardware) : null;
   return {...common, status, routes, recommendedRoute, driverHint, message};
 }
@@ -86,7 +88,8 @@ function row(value) {
     api: typeof value.api === 'string' ? value.api.slice(0, 80) : '', bitness: [32, 64].includes(value.bitness) ? value.bitness : null,
     nativeDlss: value.nativeDlss === true, nativeFg: value.nativeFg === true, nativeDlssFg: value.nativeDlssFg === true,
     antiCheat: value.antiCheat === true, routes,
-    recommendedRoute: routes.includes(value.recommendedRoute) ? value.recommendedRoute : '',
+    recommendedRoute: routes.includes(value.recommendedRoute) &&
+      installRoutes.preferredAvailableRoute(routes, value.recommendedRoute) === value.recommendedRoute ? value.recommendedRoute : '',
     driverHint: ['afmf', 'afmf-fullscreen'].includes(value.driverHint) ? value.driverHint : null,
     message: typeof value.message === 'string' ? value.message.slice(0, 500) : '',
   };

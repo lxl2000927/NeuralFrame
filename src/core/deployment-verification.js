@@ -4,8 +4,8 @@ const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { pathKey } = require('./path-key');
 const journal = require('./file-journal');
+const { binary } = require('../shared/component-files');
 
-const binary = file => /\.(dll|addon(?:32|64)?|asi|exe)$/i.test(file);
 const deployKinds = new Set(['install', 'enhanced', 'component-update', 'managed-batch-update']);
 const isDeployment = kind => deployKinds.has(kind);
 const retryable = new Set(['EBUSY', 'EPERM', 'EACCES', 'ETXTBSY']);

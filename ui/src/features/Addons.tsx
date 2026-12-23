@@ -57,6 +57,9 @@ export function Addons({
       ++generation.current;
     };
   }, [active, load, refreshToken, returnRevision]);
+  useEffect(() => {
+    if (!active && !busy) setPending(null);
+  }, [active, busy]);
   const run = async (fn: () => Promise<void>) => {
     if (locked.current) return;
     locked.current = true;
@@ -231,7 +234,7 @@ export function Addons({
       ) : (
         <Empty>{t("暂无可选组件文件。可添加 .addon 或 .addon64 文件。")}</Empty>
       )}
-      {pending && (
+      {active && pending && (
         <Modal
           title={t("添加附加组件")}
           closeDisabled={busy}

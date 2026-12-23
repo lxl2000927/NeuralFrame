@@ -7,10 +7,12 @@ import { Modal } from "./components";
 import { DownloadContext } from "./features/DownloadAction";
 import { createTransferProgress, type Transfer, type DownloadKind, type QueueItem } from "./transferProgress";
 import { getBridge } from "./bridge";
+import { readDownloadSources } from "./downloadSources.ts";
 import { errorText, size } from "./domain";
 import { groupImpactEntries, locateRows, shortenedGroup, toggleImpactLocation } from "./features/previewImpact";
 import type { ImpactLocation } from "./features/previewImpact";
 import { DeploymentIssuesPanel, PreflightCheckList } from "./features/PreflightChecks";
+import { libraryDownloadNotice } from "./features/componentVerification";
 import type { DownloadCancelOptions, NoticeTone, Preview, PreviewImpact, Result } from "./types";
 function FileChanges({ rows }: { rows: Preview["rows"] }) {
   const actions: Record<string, string> = {
@@ -522,16 +524,10 @@ export function useOperation(
         : t("操作完成。");
       if (result.recordWarning) onMessage(result.recordWarning, "info");
       else if (result.package && result.componentName && result.compatibility) {
-        const label=t(result.componentName)+" "+(result.componentVersion || result.package.version), state=result.compatibility;
-        if (state.assessment==="unsupported" || state.assessment==="route-version" || state.kind==="pending")
-          onMessage(t("{0} 已入库，待适配。{1}",[label,t(state.reason)]),"info");
-        else if (result.package.component==="dlss-nr")
-          onMessage(t("{0} 已入库。游戏页会按显卡架构筛选模型。",[label]),"ok");
-        else if (state.gameSelectable && state.kind==="route")
-          onMessage(t("{0} 已入库。{1}",[label,t(state.reason)]),"ok");
-        else if (state.gameSelectable || state.ready)
-          onMessage(t("{0} 已入库，可在匹配的游戏中选择。",[label]),"ok");
-        else onMessage(t("{0} 已入库。{1}",[label,t(state.reason)]),"info");
+        const label = t(result.componentName) + " " + (result.componentVersion || result.package.version);
+        const notice = libraryDownloadNotice(result.package.component, result.compatibility);
+        const args = notice.includeReason ? [label, t(result.compatibility.reason)] : [label];
+        onMessage(t(notice.template, args), notice.tone);
       }
       else onMessage(completion, "ok");
       onInventoryChanged?.();
@@ -544,8 +540,7 @@ export function useOperation(
       setBusy(false);
     }
   }
-  const sourceOptions = () => ({mirror:localStorage.getItem("neuralframe.githubMirror") || "",
-    priority:(localStorage.getItem("neuralframe.downloadSourcePriority") === "official" ? "official" : "mirror") as "mirror"|"official"});
+  const sourceOptions = () => readDownloadSources();
   const executeTransfer = (kind: DownloadKind, id: string, cached: boolean) => run(async () => {
     const bridge = getBridge();
     const sessionId = ++transferSession.current;

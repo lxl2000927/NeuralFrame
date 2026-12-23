@@ -74,8 +74,13 @@ export function BatchScan({games,onClose,onOpenGame,message}:{games:Game[];onClo
       if(trigger.current?.contains(event.target as Node)||menu.current?.contains(event.target as Node))return;
       setMenuOpen(false);
     };
+    const onBlur=()=>{setMenuOpen(false);};
     document.addEventListener("pointerdown",close,true);
-    return()=>document.removeEventListener("pointerdown",close,true);
+    window.addEventListener("blur",onBlur);
+    return()=>{
+      document.removeEventListener("pointerdown",close,true);
+      window.removeEventListener("blur",onBlur);
+    };
   },[menuOpen,menu,setMenuOpen]);
   useLayoutEffect(()=>{
     if(menuOpen) moveMenuFocus(menu.current,initialFocus.current);

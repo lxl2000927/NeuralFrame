@@ -100,7 +100,7 @@ export function Settings({
   libraryRevision?: number;
   onLibraryChange: () => Promise<void>;
   onLibraryReset: () => Promise<void>;
-  onSettingsReset: () => Promise<void>;
+  onSettingsReset: () => Promise<string | undefined>;
   onGroupingChange: (on: boolean) => void;
   fontScale: number;
   onFontScale: (value:number) => void;
@@ -115,6 +115,9 @@ export function Settings({
   const preferenceRevision = useRef(0);
   const [saving, setSaving] = useState(false);
   const [resetOpen, setResetOpen] = useState(false);
+  useEffect(() => {
+    if (!active && !operationBusy) setResetOpen(false);
+  }, [active, operationBusy]);
   const refresh = () => setRev((v) => v + 1);
   useEffect(() => {
     if (!active || preferenceWrite.current) return;
@@ -463,8 +466,9 @@ export function Settings({
                       )
                         return;
                       await getBridge().reset();
-                      await onSettingsReset();
-                      message(t("设置已重置。界面硬件加速设置将在重启后生效。"), "ok");
+                      const warning = await onSettingsReset();
+                      if (warning) message(warning, "error");
+                      else message(t("设置已重置。界面硬件加速设置将在重启后生效。"), "ok");
                     });
                   }}
                 >
@@ -475,8 +479,12 @@ export function Settings({
                 <button className="danger" disabled={operationBusy} onClick={() => setResetOpen(true)}>{t("查看重置选项")}</button>
               </Row>
             </div>
-            {resetOpen && <StorageReset onClose={() => setResetOpen(false)} onGamesChanged={onLibraryChange}
-              onReset={async () => { await onSettingsReset(); refresh(); }} />}
+            {active && resetOpen && <StorageReset onClose={() => setResetOpen(false)} onGamesChanged={onLibraryChange}
+              onReset={async () => {
+                const warning = await onSettingsReset();
+                refresh();
+                return warning;
+              }} />}
             <p className="path muted settings-state-path">
               {t("配置文件：")}
               {data.stateFile}

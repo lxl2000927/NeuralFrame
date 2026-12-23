@@ -8,7 +8,7 @@ import type { ResetGame, ResetProgress, ResetResult } from "../types";
 
 export function StorageReset({onClose, onReset, onGamesChanged}: {
   onClose: () => void;
-  onReset: () => Promise<void>;
+  onReset: () => Promise<string | undefined>;
   onGamesChanged: () => Promise<void>;
 }) {
   const [includeGames, setIncludeGames] = useState(false);
@@ -44,7 +44,7 @@ export function StorageReset({onClose, onReset, onGamesChanged}: {
       const response = await getBridge().resetWithCache(includeGames ? token : undefined);
       setResult(response);
       setGames(response.games || []);
-      if (response.ok) await onReset();
+      if (response.ok) setError((await onReset()) ?? "");
       else if (response.games?.some(game => game.restored)) await onGamesChanged();
     } catch (e) { setError(errorText(e)); }
     finally { applying.current = false; setPhase("result"); }
@@ -92,7 +92,10 @@ export function StorageReset({onClose, onReset, onGamesChanged}: {
         <span className={game.error ? "inline-note-error" : game.warning ? "inline-note-warn" : "muted"}>{game.error ? t(game.error) :
           game.restored ? [t("已还原"), t(game.warning)].filter(Boolean).join(" · ") : t("涉及 {0} 个文件", [game.files || 0])}</span>
       </li>)}</ul>}
-    {result?.ok && <p role="status">{t("设置已重置。界面硬件加速设置将在重启后生效。")} {t("已清理 {0} 个版本，释放约 {1}。", [result.removedPackages || 0, size(result.removedBytes || 0)])}</p>}
-    {(error || result?.message) && <p className="error" role="alert">{t(error || result?.message)}</p>}
+    {hasResults && result?.ok && <p role="status">
+      {!error && t("设置已重置。界面硬件加速设置将在重启后生效。")} {t("已清理 {0} 个版本，释放约 {1}。", [result.removedPackages || 0, size(result.removedBytes || 0)])}
+    </p>}
+    {error && <p className="error" role="alert">{t(error)}</p>}
+    {result?.message && <p className="error" role="alert">{t(result.message)}</p>}
   </Modal>;
 }

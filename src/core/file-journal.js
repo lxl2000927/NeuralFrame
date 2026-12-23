@@ -74,12 +74,13 @@ async function atomicJson(file, data) {
   }
 }
 const digest = file => require('./component-deploy').digest(file);
-async function captureFile(gameDir, target, {state, captured}, expected) {
+async function captureFile(gameDir, target, {state, captured, unwritten}, expected, deferred = false) {
   const rel = path.relative(gameDir, target);
   target = safePath(gameDir, rel);
   const key = pathKey(target);
   const first = captured.get(key);
   if (first) {
+    if (!deferred) unwritten.delete(key);
     // Retain the first rollback point, but record the latest intended bytes
     // before a subsequent stage can overwrite the same file.
     if (expected && first.expected !== expected) {
@@ -106,6 +107,7 @@ async function captureFile(gameDir, target, {state, captured}, expected) {
     entry.sha256 = await digest(copy);
   }
   state.files.push(entry);
+  if (deferred) unwritten.add(key);
   await atomicJson(pendingPath(gameDir), state);
   captured.set(key, entry);
 }
@@ -147,8 +149,25 @@ async function queueCapture(gameDir, save) {
   owner.captures = (owner.captures || owner.started).then(() => save(owner));
   await owner.captures;
 }
-function capture(gameDir, target, expected) {
-  return queueCapture(gameDir, owner => captureFile(gameDir, target, owner, expected));
+function capture(gameDir, target, expected, {deferWrite = false} = {}) {
+  return queueCapture(gameDir, owner => captureFile(gameDir, target, owner, expected, deferWrite));
+}
+
+// Only the live transaction knows that a precondition failed before our
+// first write. Never trust a disk receipt to opt out of restart recovery.
+async function guardedWrite(gameDir, target, write, exclusive = false) {
+  const owner = ownership.getStore();
+  if (!owner || !owns(gameDir)) return write();
+  const key = pathKey(target);
+  const firstWrite = owner.unwritten.delete(key);
+  try {
+    return await write();
+  } catch (cause) {
+    // Exclusive creation cannot have touched a file that already existed.
+    // Any other I/O failure may have left partial output and needs rollback.
+    if (firstWrite && exclusive && cause.code === 'EEXIST') owner.unwritten.add(key);
+    throw cause;
+  }
 }
 function validRestoreAdded(gameDir, entries) {
   if (!Array.isArray(entries) || !entries.length) return false;
@@ -279,7 +298,11 @@ async function recoverPending(gameDir, options) {
   const verifiedOriginals = await require('./journal-recovery').verifyRestoreOriginals(gameDir, state, options);
   // A delayed verifier can observe third-party changes even in the same
   // process. Preserve them just as we do when resuming after a restart.
-  if (options) await require('./journal-recovery').prepare(gameDir, state, options);
+  const unwritten = active.get(pathKey(gameDir))?.unwritten;
+  const rollbackFiles = unwritten?.size
+    ? state.files.filter(item => !unwritten.has(pathKey(safePath(gameDir, item.rel))))
+    : state.files;
+  if (options) await require('./journal-recovery').prepare(gameDir, { ...state, files: rollbackFiles }, options);
   // Once shared registration has started, the installed manifest owns its
   // cleanup. Preserve that manifest for Restore, including after a restart.
   if (state.phase === 'external-commit') {
@@ -297,7 +320,7 @@ async function recoverPending(gameDir, options) {
   const originalsByKey = verifiedOriginals?.length
     ? new Map(verifiedOriginals.map(entry => [pathKey(safePath(gameDir, entry.rel)), entry]))
     : null;
-  for (const item of [...state.files].reverse()) {
+  for (const item of [...rollbackFiles].reverse()) {
     const target = safePath(gameDir, item.rel);
     if (state.archiveRestore && pathKey(target) === manifest) {
       if (fs.existsSync(target)) throw error('errBackendRecovery', '归档恢复期间出现新的部署清单，已保留现场。');
@@ -323,7 +346,7 @@ async function recoverPending(gameDir, options) {
     try { await fs.promises.rmdir(safePath(gameDir, dir)); } catch {}
   }
   if (options?.verifyRollback && state.version === 2) {
-    for (const item of state.files) {
+    for (const item of rollbackFiles) {
       const target = safePath(gameDir, item.rel);
       if (item.existed ? await digest(target) !== item.sha256 : fs.existsSync(target))
         throw error('errBackendRecovery', '恢复后文件与快照不符，已保留恢复记录。');
@@ -372,7 +395,7 @@ async function group(gameDir, work, {beforeWrite, beforeCommit, archiveRestore, 
     version: 2, folder: `_DLSS5_Backup/.transactions/${crypto.randomUUID()}`, files: [], dirs: [],
     ...(archiveRestore && { archiveRestore: { name: archiveRestore.name, sha256: archiveRestore.sha256 } })
   };
-  const owner = { state, captured: new Map(), external: new Map(), afterSettlement: [], beforeWrite };
+  const owner = { state, captured: new Map(), unwritten: new Set(), external: new Map(), afterSettlement: [], beforeWrite };
   const recovery = beforeCommit || allowRestoreCheckpoint ? {verifyRollback:true} : undefined;
   active.set(key, owner);
   try {
@@ -446,4 +469,4 @@ async function transaction(gameDir, work, options) {
     return work();
   }, options);
 }
-module.exports = { safePath, capture, recordRestoreOriginals, validRestoreAdded, removeEmptyDirectory, group, transaction, recover, recoverForRestore, hasPendingRecovery, deferExternal, afterSettlement, pendingPath, atomicJson };
+module.exports = { safePath, capture, guardedWrite, recordRestoreOriginals, validRestoreAdded, removeEmptyDirectory, group, transaction, recover, recoverForRestore, hasPendingRecovery, deferExternal, afterSettlement, pendingPath, atomicJson };

@@ -5,7 +5,7 @@ const {parseBuilds} = require('./preset-builds');
 const VERSION = 1;
 const MAX_PRESET_BYTES = 160 * 1024;
 const classicRoutes = ['native','feeder','renodx','optiscaler'];
-const componentRoutes = ['anr','anr-addon','sm86','sm86-delta','xemfg','xemfg-optiscaler','optifg'];
+const componentRoutes = ['anr','anr-addon','sm86','sm86-delta','xemfg','xemfg-optiscaler','optifg','mfg-scene-feed'];
 const supportedRoutes = new Set([...classicRoutes,...componentRoutes,'encore','wuwa-proxy','streamline']);
 const PRIVATE_KEYS = new Set(['dir','directory','exePath','path','file','filePath','token','activity','logs','diagnosticLogging']);
 function fail(message) { throw Error(message); }
@@ -114,6 +114,7 @@ function settings(route,value, imported = false) {
     if (route.startsWith('anr')) graphicsFields.sceneCut=bool;
     if (route==='anr') graphicsFields.neural=bool;
     if (route==='xemfg') Object.assign(graphicsFields,{xeMode:oneOf('auto','compatibility'),mfgPackageId:packageId,intelPackageId:packageId});
+    if (route==='mfg-scene-feed') Object.assign(graphicsFields,{mfgPackageId:packageId,intelPackageId:packageId});
     if (route.startsWith('sm86')) {
       // A portable preset may refer to a build that has not been downloaded
       // on this machine. The installer resolves the exact digest at preview.

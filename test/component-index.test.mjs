@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {PROVIDERS} from '../src/core/component-definitions.js';
 import {ComponentUpdates} from '../src/core/component-updates.js';
+import {indexV3Url} from '../src/core/component-index-v3.js';
 import {repositories,endpoint,validateIndex,indexUrl,MAX_AGE,modelProvider,optionalRepository} from '../src/core/component-index.js';
 import {createAccess,metadataFetcher} from '../src/core/component-access.js';
 import {buildIndex,legacyIndex,githubReader} from '../scripts/build-component-index.cjs';
@@ -41,8 +42,11 @@ const root=t=>{
   t.after(()=>fs.rmSync(folder,{recursive:true,force:true}));
   return folder;
 };
+// Exercise the production fallback when the project still only publishes v2.
+const beforeV3=fetcher=>(url,options)=>url===indexV3Url(publicRepository)
+  ? new Response(null,{status:404}) : fetcher(url,options);
 function client(t,fetcher,access,packages=[]) {
-  return new ComponentUpdates({root:root(t),catalog:()=>({packages})},{publicRepository,fetcher,access});
+  return new ComponentUpdates({root:root(t),catalog:()=>({packages})},{publicRepository,fetcher:beforeV3(fetcher),access});
 }
 function seed(c,patch) {
   fs.writeFileSync(c.cache,JSON.stringify({...c.readIndex(),...patch}));
@@ -107,7 +111,8 @@ test('discover direct Pre-SR builds and both hotfix channels without leaking new
   const personal=await client(t,read,credential).check();
   const aggregated=await client(t,async()=>Response.json(index)).check();
   assert.deepEqual(aggregated.candidates,personal.candidates);
-  assert.equal(aggregated.candidates.filter(r=>r.version==='0.4.3-bugfix2').length,2);
+  assert.ok(index.repos[optionalRepository][0].assets.some(a=>a.name.startsWith('dlssg-0.4.3-bugfix2-complete-')));
+  assert.deepEqual(aggregated.candidates.filter(r=>r.version==='0.4.3-bugfix2').map(r=>r.provider),['sm86']);
   assert.ok(aggregated.candidates.some(r=>r.version==='0.10.10' && r.provider==='shyvortex-presr'));
   assert.ok(aggregated.candidates.some(r=>r.version==='0.8.93-presr'));
   for (const beforeRelease of [true,false]) {
@@ -116,7 +121,7 @@ test('discover direct Pre-SR builds and both hotfix channels without leaking new
     seed(migrating,{sourcesVersion:8,checkedAt:new Date(Date.parse(stamp)+(beforeRelease ? -60000 : 60000)).toISOString(),
       additionHistory:{sm86:full,'sm86-complete':full}});
     const first=await migrating.check();
-    assert.equal(first.freshAdditions.filter(r=>r.version==='0.4.3-bugfix2').length,beforeRelease?2:0);
+    assert.equal(first.freshAdditions.filter(r=>r.version==='0.4.3-bugfix2').length,beforeRelease?1:0);
     assert(!first.freshAdditions.some(r=>r.component==='optiscaler'));
     assert((await migrating.check()).cached);
   }
@@ -129,18 +134,18 @@ test('a missing optional distributor preserves its cached records without stoppi
   assert.throws(()=>validateIndex({...index,unavailable:mfg}));
   assert.throws(()=>validateIndex({...fixture,unavailable:optionalRepository}));
   const c=client(t,async()=>Response.json(index));
-  seed(c,{candidates:[{id:'prior',provider:'sm86-complete',component:'sm86',tag:'payloads'}]});
+  seed(c,{candidates:[{id:'prior',provider:'optiscaler-presr',component:'optiscaler',tag:'payloads'}]});
   const result=await c.check();
   assert.equal(result.versionSource,'public');
   assert.equal(result.candidates.find(i=>i.id==='prior')?.stale,true);
   assert.ok(result.candidates.some(i=>i.repo===mfg && !i.stale));
-  assert.deepEqual(result.errors.map(e=>e.provider),repositories.get(optionalRepository));
+  assert.deepEqual(result.errors.map(e=>e.provider),['optiscaler-presr','sm86-delta']);
   assert.equal(result.optionalSourceStaleCount,1);
   assert.deepEqual(result.unavailableRepos,[optionalRepository]);
   assert.equal(c.status().optionalSourceStaleCount,1);
   const cold=client(t,async()=>Response.json(index));
   assert.equal((await cold.check()).optionalSourceStaleCount,0);
-  const limited={provider:'sm86-complete',message:'GitHub 请求已限流'};
+  const limited={provider:'sm86-delta',message:'GitHub 请求已限流'};
   const other={provider:'sm86',message:'offline'};
   for (const error of [limited,other]) {
     seed(c,{errors:[...result.errors,error]});
@@ -175,7 +180,7 @@ for (const added of [true,false]) test('an older publication fills a missing dis
   assert.equal(latest.candidates.some(item=>item.tag==='v2.0'),added);
   assert.equal(latest.withdrawn.some(item=>item.packageId===pkg.id),!added);
   data=late;
-  const reopened=new ComponentUpdates(c.lib,{publicRepository,fetcher});
+  const reopened=new ComponentUpdates(c.lib,{publicRepository,fetcher:beforeV3(fetcher)});
   const result=await check(reopened);
   assert.equal(result.candidates.some(item=>item.tag==='v2.0'),added);
   assert.equal(result.withdrawn.some(item=>item.packageId===pkg.id),!added);
@@ -231,8 +236,8 @@ test('anonymous checks bypass a shared-IP cooldown with one request and revalida
   assert.deepEqual(a.candidates,b.candidates);
   assert.deepEqual(a.errors,[]);
   assert.deepEqual(a.freshAdditions,[]);
-  assert.equal(a.candidates.length,3);
-  assert.equal(a.candidates.filter(i=>i.downloadable).length,2);
+  assert.equal(a.candidates.length,2);
+  assert.equal(a.candidates.filter(i=>i.downloadable).length,1);
   assert.ok((await c.check()).cached);
   assert.deepEqual(calls,[[feed,{Accept:'application/json'}]]);
   seed(c,{nextCheckAt:0,indexCheckedAt:0});
@@ -258,7 +263,7 @@ test('a slow first public connection still populates the library with one unauth
   });
   const result=await c.check();
   assert.equal(result.versionSource,'public');
-  assert.equal(result.candidates.length,3);
+  assert.equal(result.candidates.length,2);
   assert.deepEqual(calls,[{url:feed,headers:{Accept:'application/json'}}]);
   assert.ok(timeout.mock.calls[0].arguments[0]<=30_000);
 });
@@ -276,7 +281,7 @@ test('invalid public data falls back to REST with the same candidates, then keep
   const offline=await c.check();
   assert.equal(offline.indexProblem,'unavailable');
   assert.equal(offline.lastCompleteAt,direct.lastCompleteAt);
-  assert.equal(offline.errors.length,Object.keys(PROVIDERS).length);
+  assert.deepEqual(offline.errors.map(e=>e.provider).sort(),Object.keys(PROVIDERS).filter(k=>![modelProvider,'sm86-complete'].includes(k)).sort());
   assert.ok(offline.candidates.every(i=>i.stale));
   assert.deepEqual(offline.candidates.map(i=>i.id),direct.candidates.map(i=>i.id));
 });
@@ -322,7 +327,7 @@ test('a rate-limited first run reports no last success and can recover using onl
   assert.ok(failed.apiNextCheckAt>Date.now()+300000);
   assert.deepEqual(failed.candidates,[]);
   seed(c,{indexCheckedAt:0});
-  c.fetcher=async u=>{assert.equal(u,feed);return Response.json(fixture);};
+  c.fetcher=beforeV3(async u=>{assert.equal(u,feed);return Response.json(fixture);});
   const recovered=await c.check();
   assert.equal(recovered.indexProblem,undefined);
   assert.ok(recovered.lastCompleteAt && recovered.candidates.length);
@@ -352,7 +357,7 @@ test('when upstream is paused a feed outage keeps the prior time and backs off u
   const offline=await c.check();
   assert.ok(offline.cached && offline.indexUnavailable && offline.nextCheckAt>Date.now());
   assert.equal(offline.checkedAt,fresh.checkedAt);
-  assert.equal(offline.candidates.length,3);
+  assert.equal(offline.candidates.length,2);
   assert.equal((await c.check()).indexUnavailable,true);
   assert.equal(calls,2);
   seed(c,{nextCheckAt:0});
@@ -368,22 +373,25 @@ test('switching to the default source cannot roll back a newer live result or co
   assert.equal(live.versionSource,'token');
   c.access=undefined;
   const calls=[];
-  c.fetcher=async u=>{calls.push(u);return Response.json({...fixture,generatedAt:new Date(Date.now()-60000).toISOString()});};
+  c.fetcher=beforeV3(async u=>{calls.push(u);return Response.json({...fixture,generatedAt:new Date(Date.now()-60000).toISOString()});});
   const cached=await c.check();
   assert.equal(cached.checkedAt,live.checkedAt);
   assert.equal(cached.cached,true);
   assert.deepEqual(calls,[feed]);
 });
 
-test('a missing public LFS pointer cannot retract a previously verified local model',async t=>{
+test('v2 keeps LFS pointers for older clients while the desktop ignores them without withdrawing local models',async t=>{
   const pkg={component:'dlss-nr',id:'model',files:[{rel:'nvngx_dlssnr.dll',sha256:digest,size:800}]};
   const c=client(t,async()=>Response.json(fixture),undefined,[pkg]);
-  await c.check();
-  assert.ok(c.readIndex().trackedReleases.some(r=>r.taggedModel));
+  assert.equal(fixture.pointers['v1.0'],ptr);
+  seed(c,{trackedReleases:[{provider:modelProvider,component:'dlss-nr',tag:'v1.0',packageId:'model',taggedModel:true,withdrawn:false}]});
+  const first=await c.check();
+  assert.ok(!first.candidates.some(r=>r.provider===modelProvider));
+  assert.ok(!c.readIndex().trackedReleases.some(r=>r.taggedModel));
   seed(c,{nextCheckAt:0,indexCheckedAt:0});
-  c.fetcher=async()=>Response.json({...fixture,pointers:{}});
+  c.fetcher=beforeV3(async()=>Response.json({...fixture,pointers:{}}));
   const result=await c.check();
-  assert.ok(result.candidates.find(i=>i.provider===modelProvider)?.stale);
+  assert.ok(!result.candidates.some(i=>i.provider===modelProvider));
   assert.deepEqual(result.withdrawn,[]);
 });
 
@@ -398,7 +406,7 @@ test('partial authenticated checks retain newer upstream releases and use the in
   const result=await c.check();
   assert.equal(result.versionSource,'mixed');
   assert.equal(result.candidates.find(c=>c.provider==='mfg').tag,'v2.0');
-  assert.equal(result.candidates.length,3);
+  assert.equal(result.candidates.length,2);
   assert.deepEqual(result.errors,[]);
   assert.equal(result.quota.remaining,4950);
   assert.ok(calls.filter(r=>r.u.startsWith(api)).every(r=>r.headers.Authorization==='Bearer '+token && r.redirect==='error'));
@@ -418,7 +426,7 @@ test('a revoked token reports the problem, stops scheduling REST calls and still
   assert.ok(attempts>0 && attempts<=3);
   assert.equal(result.accessProblem,'invalid');
   assert.equal(result.versionSource,'public');
-  assert.equal(result.candidates.length,3);
+  assert.equal(result.candidates.length,2);
   assert.deepEqual(result.errors,[]);
 });
 
@@ -429,10 +437,10 @@ test('a later public check keeps a newer direct observation after a restart, inc
   const mixed=await c.check();
   const second={...fixture,generatedAt:new Date(Date.now()-60*60000).toISOString()};
   seed(c,{nextCheckAt:0,apiNextCheckAt:0,indexCheckedAt:0});
-  const reopened=new ComponentUpdates(c.lib,{publicRepository,fetcher:async u=>{
+  const reopened=new ComponentUpdates(c.lib,{publicRepository,fetcher:beforeV3(async u=>{
     assert.equal(u,feed);
     return Response.json(second,{headers:{etag:'"second"'}});
-  }});
+  })});
   const result=await reopened.check();
   assert.equal(result.candidates.find(c=>c.provider==='mfg').tag,'v2.0');
   assert.equal(result.repositoryChecks[mfg].completeAt,mixed.checkedAt);

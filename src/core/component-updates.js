@@ -10,7 +10,8 @@ const {unpack,mapFiles}=require('./component-archive');
 const {sweepPartials}=require('./asset-download');
 const {additionVariant}=require('../shared/component-addition');
 const journal=require('./file-journal');
-const {repositories:providersByRepo,optionalRepository,endpoint,validateIndex,indexUrl,MAX_BYTES,MAX_AGE}=require('./component-index');
+const {optionalRepository,modelRepo,endpoint,validateIndex,indexUrl,MAX_BYTES,MAX_AGE}=require('./component-index');
+const {activeProviders,activeRepositories:providersByRepo,indexV3Url,parseIndexV3}=require('./component-index-v3');
 const {metadataFetcher,quotaOf}=require('./component-access');
 const MB=1024*1024;
 const SOURCES_VERSION = 9;
@@ -18,10 +19,11 @@ const CHECK_INTERVAL_MS = 5 * 60 * 1000;
 // A cold connection to raw GitHub can exceed ten seconds. Give the shared
 // feed time to finish before falling back to a request per upstream project.
 const PUBLIC_INDEX_TIMEOUT_MS = 20_000;
-const MODEL_PROVIDER = 'smartergamers-nr';
+// The public v1/v2 generator still needs both channels for released clients.
+// Keep their schema and archive validators separate from active discovery.
+const retired = new Set(Object.keys(PROVIDERS).filter(key=>!activeProviders.has(key)));
 const MODEL_NAME = 'nvngx_dlssnr.dll';
 const pinnedModels = [RANKFTW_NR_SFV2, RANKFTW_NR_310916];
-const MODEL_REPO = PROVIDERS[MODEL_PROVIDER].repo;
 const RATE_LIMIT='GitHub 请求已限流';
 
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -33,7 +35,7 @@ function validBatch(batch) {
 function validIndex(index) {
   return record(index) && Array.isArray(index.candidates) && index.candidates.every(candidate =>
     record(candidate) && typeof candidate.id === 'string' && typeof candidate.provider === 'string' &&
-    ['component', 'name', 'tag', 'version', 'url', 'sha256'].every(key => candidate[key] == null || typeof candidate[key] === 'string')) &&
+    ['component', 'name', 'tag', 'version', 'url', 'sha256', 'publishedAt', 'repo', 'releaseUrl'].every(key => candidate[key] == null || typeof candidate[key] === 'string')) &&
     Array.isArray(index.errors) && index.errors.every(error =>
       record(error) && typeof error.provider === 'string' && typeof error.message === 'string') &&
     (index.etags === undefined || record(index.etags) && Object.values(index.etags).every(value => typeof value === 'string')) &&
@@ -41,7 +43,8 @@ function validIndex(index) {
     (index.additionHistory === undefined || record(index.additionHistory) && Object.values(index.additionHistory).every(row =>
       record(row) && typeof row.full === 'boolean' && typeof row.latest === 'boolean' &&
       [row.latestTag,row.latestAt].every(value=>value === undefined || typeof value === 'string') &&
-      Array.isArray(row.seen) && row.seen.every(key=>typeof key === 'string'))) &&
+      Array.isArray(row.seen) && row.seen.every(key=>typeof key === 'string') &&
+      (row.seenHashes === undefined || Array.isArray(row.seenHashes) && row.seenHashes.every(value=>typeof value === 'string')))) &&
     (index.trackedReleases === undefined || Array.isArray(index.trackedReleases) && index.trackedReleases.every(row =>
       record(row) && ['provider','component','tag','packageId'].every(key => typeof row[key] === 'string') && typeof row.withdrawn === 'boolean' &&
       (row.assetNames === undefined || Array.isArray(row.assetNames) && row.assetNames.every(name => typeof name === 'string'))));
@@ -76,6 +79,19 @@ function noteObservation(checks, repo, at, coverage, source) {
   checks[repo] = {at, coverage, source, completeAt:coverage === 'full' ? at : checks[repo]?.completeAt};
 }
 
+function expiredPublicRepos(index, now = Date.now()) {
+  const expired = new Set();
+  if (index.versionSource !== 'public' && index.versionSource !== 'mixed') return expired;
+  const checks = repositoryChecks(index);
+  for (const repo of providersByRepo.keys()) {
+    const row = checks[repo];
+    if (!row || (row.source !== 'public' && index.versionSource !== 'public')) continue;
+    const atMs = Date.parse(row.at);
+    if (!Number.isFinite(atMs) || now - atMs > MAX_AGE) expired.add(repo);
+  }
+  return expired;
+}
+
 function rateLimitDeadline(response, now) {
   const exhausted = response.headers.get('x-ratelimit-remaining') === '0';
   const retry = response.headers.get('retry-after');
@@ -108,16 +124,10 @@ function validReleaseTag(tag) {
   return typeof tag === 'string' && /^[\w.-]+(?:\/[\w.-]+)*$/.test(tag) &&
     tag.split('/').every(part => part !== '.' && part !== '..');
 }
-function taggedModelPath(tag) {
-  return validReleaseTag(tag) ? `${MODEL_REPO}/refs/tags/${tag}/resources/payload/streamline/${MODEL_NAME}` : null;
-}
-function validDownloadUrl(candidate, provider) {
-  if (allowedAsset(candidate.url,provider.repo,candidate.tag,candidate.name)) return true;
-  const tagged = candidate.provider === MODEL_PROVIDER && candidate.name === MODEL_NAME && taggedModelPath(candidate.tag);
-  return !!tagged && candidate.url === 'https://media.githubusercontent.com/media/' + tagged;
-}
+const releaseTimestamp = value => typeof value === 'string' ? value : undefined;
 function candidates(releases,provider) {
   const def = PROVIDERS[provider], component = componentFor(provider), out = [];
+  if (!component) return out;
   for (const release of releases) {
     if (def.versionTag) {
       const version = def.versionTag.exec(release.name)?.[1];
@@ -133,7 +143,7 @@ function candidates(releases,provider) {
     const releaseUrl = `https://github.com/${def.repo}/releases/tag/${encodeURIComponent(release.tag_name)}`;
     if (def.recordTag?.test(release.tag_name) && !release.hasAssets && Array.isArray(release.assets) && !release.assets.length) {
       out.push({id:hash(JSON.stringify([provider,release.tag_name])), component,provider,repo:def.repo,
-        tag:release.tag_name,name:'',url:releaseUrl,releaseUrl,releaseOnly:true,prerelease:!!release.prerelease,size:0,sha256:null,downloadable:false,publishedAt:release.published_at});
+        tag:release.tag_name,name:'',url:releaseUrl,releaseUrl,releaseOnly:true,prerelease:!!release.prerelease,size:0,sha256:null,downloadable:false,publishedAt:releaseTimestamp(release.published_at)});
     }
     for (const asset of release.assets || []) {
       const match = def.asset.exec(asset.name);
@@ -155,66 +165,18 @@ function candidates(releases,provider) {
       } else if (component === 'anr' || component === 'anr-addon') {
         version = release.tag_name.replace(/^FG-V\./i,'');
       }
-      const sha = /^sha256:([a-f0-9]{64})$/i.exec(asset.digest || '')?.[1].toLowerCase();
+      const sha = typeof asset.digest === 'string' && /^sha256:([a-f0-9]{64})$/i.exec(asset.digest)?.[1].toLowerCase();
       out.push({
         id:hash(JSON.stringify([provider,release.id,asset.id,asset.digest])),
         component,provider,repo:def.repo,tag:release.tag_name,name:asset.name,url:asset.browser_download_url,
         releaseUrl,version,prerelease:!!release.prerelease,
-        size:asset.size,sha256:sha || null,publishedAt:def.releaseTag ? asset.created_at : release.published_at,
+        size:asset.size,sha256:sha || null,publishedAt:releaseTimestamp(def.releaseTag ? asset.created_at : release.published_at),
         downloadable:!!sha && Number.isSafeInteger(asset.size) && asset.size > 0 && asset.size <= 512 * MB
       });
     }
   }
   return def.releaseTag ? out.sort((a,b)=>(b.publishedAt || '').localeCompare(a.publishedAt || '')) : out;
 }
-async function taggedModel(release, fetcher, allowContentsFallback = true, parentSignal) {
-  const tagged = taggedModelPath(release.tag_name);
-  if (!tagged) throw fail('不支持的版本标签');
-  // Some networks can reach GitHub's API and LFS downloads but cannot resolve
-  // the raw-content host. The Contents endpoint returns the same tagged pointer.
-  let response;
-  try {
-    response = await fetcher('https://raw.githubusercontent.com/' + tagged, {signal:requestSignal(parentSignal, 15000)});
-  } catch (error) {
-    if (!allowContentsFallback) throw error;
-  }
-  let pointer;
-  if (!response || (allowContentsFallback && response.status === 404)) {
-    await response?.body?.cancel();
-    const url = `https://api.github.com/repos/${MODEL_REPO}/contents/resources/payload/streamline/${MODEL_NAME}?ref=${encodeURIComponent(release.tag_name)}`;
-    response = await fetcher(url,{signal:requestSignal(parentSignal, 15000),headers:{Accept:'application/vnd.github+json'}});
-    if (response.status === 404) {
-      await response.body?.cancel();
-      throw Object.assign(fail('模型指针返回 HTTP 404'), {missingModel:true});
-    }
-    if (response.ok) {
-      const file = JSON.parse((await bounded(response,16 * 1024)).toString());
-      if (file.type !== 'file' || file.encoding !== 'base64' || typeof file.content !== 'string') throw fail('无效的 Git LFS 模型指针');
-      pointer = Buffer.from(file.content,'base64').toString().trimEnd();
-    }
-  }
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw fail('模型指针返回 HTTP ' + response.status);
-  }
-  if (pointer === undefined) pointer = (await bounded(response, 1024)).toString().trimEnd();
-  return pointerCandidate(release,pointer);
-}
-function pointerCandidate(release,pointer) {
-  const tagged=taggedModelPath(release.tag_name);
-  if (!tagged) throw fail('不支持的版本标签');
-  const match = /^version https:\/\/git-lfs\.github\.com\/spec\/v1\r?\noid sha256:([a-f0-9]{64})\r?\nsize (\d+)$/.exec(pointer);
-  if (!match) throw fail('无效的 Git LFS 模型指针');
-  const [,sha256,length] = match, size = Number(length);
-  if (!Number.isSafeInteger(size) || size < 1 || size > 512*MB) throw fail('模型文件大小超出范围');
-  return {
-    id:hash(JSON.stringify([MODEL_PROVIDER,release.id,MODEL_NAME,sha256])),component:'dlss-nr',provider:MODEL_PROVIDER,
-    repo:MODEL_REPO,tag:release.tag_name,name:MODEL_NAME,url:'https://media.githubusercontent.com/media/' + tagged,
-    releaseUrl:`https://github.com/${MODEL_REPO}/releases/tag/${encodeURIComponent(release.tag_name)}`,
-    publishedAt:release.published_at,sha256,size,downloadable:true
-  };
-}
-
 // The public latest-release page and its asset list are available independently
 // of the REST history index. Only GitHub's published digest can admit a file.
 async function publishedRelease(repo, providers, previous, fetcher, parentSignal) {
@@ -267,49 +229,12 @@ async function publishedRelease(repo, providers, previous, fetcher, parentSignal
   }
   if (!hasReleaseLink) throw fail('无法识别发布文件列表');
   const release = {id:tag, tag_name:tag, assets};
-  let found = providers.flatMap(key=>candidates([release],key));
-  if (repo === MODEL_REPO && !found.some(c=>c.downloadable)) found = [await taggedModel(release,fetcher,false,parentSignal)];
+  const found = providers.flatMap(key=>candidates([release],key));
   const items = found.map(c => {
     const existing = previous.find(p => p.provider === c.provider && p.url === c.url && p.sha256 === c.sha256);
     return existing ? {...c,id:existing.id,publishedAt:existing.publishedAt} : c;
   });
   return {coverage:fixedTag ? 'full' : 'latest',tag,items};
-}
-function isTaggedModel(candidate) {
-  return candidate.provider === MODEL_PROVIDER && candidate.url === 'https://media.githubusercontent.com/media/' + taggedModelPath(candidate.tag);
-}
-async function smarterGamersModels(releases, fetcher, previous, trackedModelTags, errors, parentSignal, pointers) {
-  const results = await mapLimit(releases.filter(stable), 3, async release => {
-    parentSignal?.throwIfAborted();
-    const assets = candidates([release], MODEL_PROVIDER);
-    const standalone = assets.some(c => c.downloadable);
-    const tag = release.tag_name;
-    if (standalone && !trackedModelTags.has(tag)) return {items:assets};
-    try {
-      if (pointers && !pointers.has(tag)) {
-        // The public snapshot does not probe a separate LFS file when a
-        // release has its own asset. Its absence cannot retract a local copy.
-        const prior=previous.filter(c=>c.tag===tag && isTaggedModel(c));
-        return {items:standalone || !prior.length ? assets : prior.map(c=>({...c,stale:true})),failedTag:tag};
-      }
-      const pointer = pointers ? pointerCandidate(release,pointers.get(tag))
-        : await taggedModel(release,fetcher,true,parentSignal);
-      // Standalone assets remain the download choices; a previously tracked pointer
-      // is independent evidence that a cached model is still published.
-      return standalone ? {items:assets,pointer} : {items:[pointer]};
-    } catch (error) {
-      parentSignal?.throwIfAborted();
-      if (error.missingModel) return {items:assets};
-      return {items:standalone ? assets : previous.filter(c => c.tag === tag).map(c => ({...c, stale:true})),
-        failedTag:tag,error:tag + ' · ' + error.message};
-    }
-  });
-  parentSignal?.throwIfAborted();
-  const failed = results.flatMap(result => result.error ? [result.error] : []);
-  if (failed.length) errors.push({provider:MODEL_PROVIDER, message:failed.join(' / ')});
-  return {items:results.flatMap(result => result.items), pointers:results.flatMap(result => result.pointer ? [result.pointer] : []),
-    failedTags:new Set(results.map(result=>result.failedTag).filter(Boolean)),
-    standaloneOnly:results.every(result => result.items.some(item => item.downloadable && !isTaggedModel(item)))};
 }
 function pinnedModelFor(candidate) {
   return pinnedModels.find(p => candidate.provider === p.provider && candidate.url === p.url && candidate.sha256 === p.sha256);
@@ -390,6 +315,7 @@ function previousAdditionHistory(index) {
   if (index.additionHistory) return index.additionHistory;
   const history = {};
   for (const provider of Object.keys(PROVIDERS)) {
+    if (retired.has(provider)) continue;
     const rows = index.candidates.filter(item=>item.provider === provider);
     const previouslyChecked = index.sourcesVersion === SOURCES_VERSION ||
       (index.sourcesVersion===8 && !PROVIDERS[provider].versionedTag) ||
@@ -428,6 +354,27 @@ function newerThanLatest(candidate, lastTag, observed, beforeKnownTag) {
   return numberedTag.test(lastTag) && numberedTag.test(candidate.tag) &&
     candidate.tag.replace(/^v/i,'').localeCompare(lastTag.replace(/^v/i,''),'en',{numeric:true}) > 0;
 }
+// Filter every read, including offline launches and the first check after an
+// upgrade. Retiring a feed must never mark a local package as withdrawn.
+function activeMetadata(index) {
+  const active=row=>!retired.has(row.provider);
+  const result={...index,candidates:index.candidates.filter(active)};
+  for (const field of ['errors','trackedReleases']) if (index[field]) result[field]=index[field].filter(active);
+  if (index.additionHistory) result.additionHistory=Object.fromEntries(Object.entries(index.additionHistory).filter(([key])=>!retired.has(key)));
+  for (const field of ['etags','repositoryChecks']) if (index[field]) {
+    result[field]={...index[field]};
+    delete result[field][modelRepo];
+  }
+  for (const field of ['recentAdditions','recentModelAdditions']) {
+    const batch=index[field];
+    if (!batch) continue;
+    const items=batch.items.filter(item=>item.repo.toLowerCase()!==modelRepo.toLowerCase() &&
+      !(item.component==='sm86' && item.repo.toLowerCase()===optionalRepository.toLowerCase()));
+    if (items.length) result[field]={...batch,items};
+    else delete result[field];
+  }
+  return result;
+}
 function recordAdditions(old, index, observations, checkedAt) {
   const history = {...previousAdditionHistory(old)};
   const hadBaseline = Object.keys(history).length > 0;
@@ -449,7 +396,7 @@ function recordAdditions(old, index, observations, checkedAt) {
         seen.add(entry.key);
         // The old parser skipped hotfix names even after a complete scan.
         // Backfill them without announcing historical releases as new.
-        if (old.sourcesVersion<9 && (provider==='sm86' || provider==='sm86-complete') &&
+        if (old.sourcesVersion<9 && provider==='sm86' &&
             /-bugfix\d*$/.test(candidate.version) && Date.parse(candidate.publishedAt)<=Date.parse(old.checkedAt)) continue;
         if (prior?.full || prior?.latest && (coverage === 'latest' || candidate.tag === lastTag ||
             newerThanLatest(candidate,lastTag,observed,lastIndex >= 0 ? i < lastIndex : undefined)))
@@ -477,10 +424,9 @@ function trackLocalReleases(tracked, candidates, lookup) {
     const key = JSON.stringify([item.provider, item.tag, pkg.id]);
     const row = tracked.get(key);
     const assetNames = new Set(releaseAssetNames(row));
-    const tagged = isTaggedModel(item);
-    if (!tagged) assetNames.add(item.name);
+    assetNames.add(item.name);
     tracked.set(key, {provider:item.provider, component:item.component, tag:item.tag, packageId:pkg.id,
-      assetNames:[...assetNames], taggedModel:tagged || !!row?.taggedModel, withdrawn:row?.withdrawn || false});
+      assetNames:[...assetNames], withdrawn:row?.withdrawn || false});
   }
 }
 class ComponentUpdates{
@@ -488,7 +434,10 @@ class ComponentUpdates{
     this.lib=library;
     this.fetcher=fetcher;
     this.onProgress=onProgress;
-    this.publicUrl=publicRepository && indexUrl(publicRepository);
+    this.publicFeeds=publicRepository ? [
+      {url:indexV3Url(publicRepository),schema:3},
+      {url:indexUrl(publicRepository),schema:2}
+    ].filter(feed=>feed.url) : [];
     this.access=access;
     this.cache=path.join(library.root,'updates.json');
     this.busy=false;
@@ -513,12 +462,13 @@ class ComponentUpdates{
     // This is replaceable release metadata, not the installed package catalog.
     // Keep viewing read-only; the next explicit check rebuilds the damaged cache.
     if (!validIndex(index)) return emptyIndex(true);
+    index=activeMetadata(index);
     if (index.sourcesVersion === SOURCES_VERSION) return {...index,repositoryChecks:repositoryChecks(index)};
     // Reparse the releases when provider rules change, even for unchanged GitHub ETags.
     return {...index, nextCheckAt:index.errors.some(e => e.message === 'GitHub 请求已限流') ? index.nextCheckAt : 0,
       candidates:index.candidates.filter(c => Object.hasOwn(PROVIDERS,c.provider)),
       errors:index.errors.filter(e => Object.hasOwn(PROVIDERS,e.provider)),
-      indexCheckedAt:0,etags:{}};
+      indexCheckedAt:0,etags:{},indexEtag:undefined,indexEtagUrl:undefined,indexSchema:undefined};
   }
   withLocalModels(index,packages=this.lib.catalog().packages) {
     const {MODEL_DATABASE} = require('./neural-models');
@@ -530,9 +480,21 @@ class ComponentUpdates{
     delete publicIndex.optionalSourceStaleCount;
     // A failed refresh changes the display, not the underlying observations.
     // Keep cached rows intact so a valid 304 can restore their original status.
-    if (index.versionSource==='public' && Date.now()-Date.parse(index.indexGeneratedAt)>MAX_AGE) {
+    const now=Date.now();
+    if (index.versionSource==='public' && now-Date.parse(index.indexGeneratedAt)>MAX_AGE) {
       publicIndex.indexUnavailable=true;
       publicIndex.indexProblem ??= 'expired';
+    }
+    const expiredRepos=expiredPublicRepos(index,now);
+    if (expiredRepos.size) {
+      const existingErrors=new Set(publicIndex.errors.map(e=>e.provider));
+      const addedErrors=[];
+      for (const repo of expiredRepos) {
+        for (const provider of providersByRepo.get(repo) || []) {
+          if (!existingErrors.has(provider)) addedErrors.push({provider,message:'上游版本数据已超过 24 小时，保留上次记录。'});
+        }
+      }
+      if (addedErrors.length) publicIndex.errors=[...publicIndex.errors,...addedErrors];
     }
     if (this.access) {
       publicIndex.access=this.access.status();
@@ -544,12 +506,13 @@ class ComponentUpdates{
         publicIndex.errors=publicIndex.errors.filter(e=>e.message!==RATE_LIMIT && e.message!=='GitHub Token 验证失败');
       }
     }
+    const isStaleCandidate=c=>!!c.stale || expiredRepos.has(PROVIDERS[c.provider]?.repo || c.repo);
     // A missing optional publisher affects several channels. Report it once,
     // keeping rate limits and outages of any other source visible separately.
     if (publicIndex.errors.length && publicIndex.errors.every(e =>
       PROVIDERS[e.provider]?.repo === optionalRepository && e.message !== RATE_LIMIT && e.message !== 'GitHub Token 验证失败')) {
       publicIndex.optionalSourceStaleCount = index.candidates.filter(c =>
-        c.stale && PROVIDERS[c.provider]?.repo === optionalRepository).length;
+        isStaleCandidate(c) && PROVIDERS[c.provider]?.repo === optionalRepository).length;
     }
     if (publicIndex.errors.length)
       publicIndex.unavailableRepos = [...new Set(publicIndex.errors.map(e=>PROVIDERS[e.provider]?.repo).filter(Boolean))];
@@ -583,7 +546,7 @@ class ComponentUpdates{
           path.basename(file.path).toLowerCase() === f.rel.toLowerCase() && file.sha256 === f.sha256)))
       ));
       const checking=archiveOnly || compatibility.patchCheck && ['verify','unsupported'].includes(compatibility.assessment);
-      const metadata = {cachedPackageId:cached?.id, ...(publicIndex.indexUnavailable && {stale:true}),
+      const metadata = {cachedPackageId:cached?.id, ...((publicIndex.indexUnavailable || expiredRepos.has(PROVIDERS[c.provider]?.repo || c.repo)) && {stale:true}),
         ...(requiresArchiveDownload && {requiresArchiveDownload:true}),
         compatibility, engine, pairedPackId:checking ? undefined : paired?.id};
       if (c.component !== 'dlss-nr') return {...c, ...metadata};
@@ -595,12 +558,25 @@ class ComponentUpdates{
   status(packages,{enginesOnly=false}={}) {
     const index=this.readIndex();
     if (!enginesOnly) return this.withLocalModels(index,packages);
-    // The version picker displays the first current upstream release for each
-    // selectable engine. Do not transfer or resolve every unrelated release.
+    // Keep all current selectable engine releases so the version picker can
+    // offer both cached and supported uncached versions, while skipping unrelated feeds.
     const components=new Set(['encore','mfg-universal']);
-    const latest=index.candidates.filter(c=>!c.stale && components.delete(c.component));
-    const {checkedAt, candidates, errors}=this.withLocalModels({...index,candidates:latest},packages);
-    return {checkedAt,candidates,errors};
+    const engineCandidates=index.candidates.filter(c=>!c.stale && components.has(c.component));
+    const {checkedAt, candidates, errors, withdrawn}=this.withLocalModels({...index,candidates:engineCandidates},packages);
+    // Preserve the first release as an update hint, even if unsupported.
+    // Only approved alternatives belong in the lightweight picker response.
+    const seen=new Set();
+    const usable=candidates.filter(c=>{
+      if (c.stale) return false;
+      if (seen.has(c.component)) return c.engine?.verified && c.engine.compatible;
+      seen.add(c.component);
+      return true;
+    });
+    return {checkedAt,candidates:usable,errors,withdrawn};
+  }
+  optiscalerStatus() {
+    const {candidates,trackedReleases = []} = this.readIndex();
+    return {candidates:candidates.filter(c=>c.component === 'optiscaler'),withdrawn:withdrawnIds(trackedReleases)};
   }
   withdrawnPackageIds() {
     return withdrawnIds(this.readIndex().trackedReleases || []);
@@ -620,43 +596,117 @@ class ComponentUpdates{
     finally {this.busy=false;}
   }
   async publicReleases(old,signal,direct) {
-    const headers={Accept:'application/json'};
-    const age=Date.now()-Date.parse(old.indexGeneratedAt);
-    const canReuse=!direct && old.versionSource==='public' && old.sourcesVersion===SOURCES_VERSION &&
-      !old.errors.length && old.indexEtag && age>=-300000 && age<MAX_AGE;
-    if (canReuse) headers['If-None-Match']=old.indexEtag;
-    const response=await this.fetcher(this.publicUrl,{headers,signal:requestSignal(signal,PUBLIC_INDEX_TIMEOUT_MS),
-      redirect:'error',credentials:'omit',cache:'no-store'});
-    if (response.status===304 && canReuse) {
-      const now=Date.now();
-      if (now-Date.parse(old.indexGeneratedAt)>MAX_AGE) return {problem:'expired'};
-      return {index:{...old,checkedAt:new Date(now).toISOString(),nextCheckAt:now+CHECK_INTERVAL_MS},observations:[]};
-    }
-    if (!response.ok) {await response.body?.cancel();return {problem:'unavailable'};}
-    let snapshot;
-    try {
-      const bytes=await bounded(response,MAX_BYTES);
-      try {snapshot=validateIndex(JSON.parse(bytes.toString()));}
-      catch (error) {return {problem:error.code==='INDEX_EXPIRED' ? 'expired' : 'invalid'};}
-    } catch (error) {
+    let fallbackProblem;
+    let combinedProblem;
+    let repoExpiredOnly=false;
+    const recordProblem=(problem,{repoOnly=false}={})=>{
+      if (!combinedProblem || (combinedProblem==='unavailable' && problem!=='unavailable')) {
+        combinedProblem=problem;
+        repoExpiredOnly=problem==='expired' && repoOnly;
+      }
+    };
+    const snapshotRepoAt=(snapshot,repo)=>snapshot.repoStates
+      ? snapshot.repoStates.get(repo)?.checkedAt
+      : (snapshot.repos.has(repo) ? snapshot.generatedAt : undefined);
+    for (const {url,schema} of this.publicFeeds) {
       signal.throwIfAborted();
-      return {problem:error.code==='errComponentLibrary' ? 'invalid' : 'unavailable'};
+      const headers={Accept:'application/json'};
+      const nowBefore=Date.now();
+      const age=nowBefore-Date.parse(old.indexGeneratedAt);
+      const canReuse=!direct && old.versionSource==='public' && old.sourcesVersion===SOURCES_VERSION &&
+        !old.errors.length && old.indexEtag && old.indexEtagUrl===url && age>=-300000 && age<MAX_AGE &&
+        expiredPublicRepos(old,nowBefore).size===0;
+      if (canReuse) headers['If-None-Match']=old.indexEtag;
+      let response;
+      try {
+        response=await this.fetcher(url,{headers,signal:requestSignal(signal,PUBLIC_INDEX_TIMEOUT_MS),
+          redirect:'error',credentials:'omit',cache:'no-store'});
+      } catch {
+        signal.throwIfAborted();
+        recordProblem('unavailable');
+        if (schema===3) fallbackProblem='unavailable';
+        continue;
+      }
+      if (response.status===304 && canReuse) {
+        const now=Date.now();
+        const envelopeExpired=now-Date.parse(old.indexGeneratedAt)>MAX_AGE;
+        const reposExpired=expiredPublicRepos(old,now).size>0;
+        if (envelopeExpired || reposExpired) {
+          recordProblem('expired',{repoOnly:!envelopeExpired && reposExpired});
+          if (schema===3) fallbackProblem='expired';
+          continue;
+        }
+        const nextIndex={...old,checkedAt:new Date(now).toISOString(),nextCheckAt:now+CHECK_INTERVAL_MS,
+          indexSchema:schema,indexUrl:url,indexEtagUrl:url};
+        if (fallbackProblem && schema===2) {
+          nextIndex.indexFallbackFrom=3;
+          nextIndex.indexFallbackReason=fallbackProblem;
+        } else {
+          delete nextIndex.indexFallbackFrom;
+          delete nextIndex.indexFallbackReason;
+        }
+        return {index:nextIndex,observations:[]};
+      }
+      if (!response.ok) {
+        await response.body?.cancel();
+        recordProblem('unavailable');
+        if (schema===3) fallbackProblem='unavailable';
+        continue;
+      }
+      let snapshot;
+      try {
+        const bytes=await bounded(response,MAX_BYTES);
+        try {
+          const parsed=JSON.parse(bytes.toString());
+          snapshot=schema===3 ? parseIndexV3(parsed) : validateIndex(parsed);
+        } catch (error) {
+          const problem=error.code==='INDEX_EXPIRED' ? 'expired' : 'invalid';
+          recordProblem(problem);
+          if (schema===3) fallbackProblem=problem;
+          continue;
+        }
+      } catch (error) {
+        signal.throwIfAborted();
+        const problem=error.code==='errComponentLibrary' ? 'invalid' : 'unavailable';
+        recordProblem(problem);
+        if (schema===3) fallbackProblem=problem;
+        continue;
+      }
+      // Do not roll an authoritative direct check back to an older scheduled publication.
+      const checks=repositoryChecks(old);
+      if ([...providersByRepo.keys()].every(repo=>{
+        const repoAt=snapshotRepoAt(snapshot,repo);
+        return repoAt && Date.parse(checks[repo]?.completeAt)>Date.parse(repoAt) &&
+          (!snapshot.repoStates || snapshot.repoStates.get(repo)?.status==='ok');
+      })) {
+        if (old.errors.length || direct?.size) return null;
+        // A successful live check can be newer than this two-hourly snapshot.
+        // Keep it without spending another anonymous request or changing its date.
+        return {cached:true,index:{...old,nextCheckAt:Date.now()+CHECK_INTERVAL_MS},observations:[]};
+      }
+      const collected=await this.collectReleases(old,signal,{snapshot,direct});
+      const etag=response.headers.get('etag');
+      collected.index.indexGeneratedAt=snapshot.generatedAt;
+      collected.index.indexSchema=snapshot.schema || schema;
+      collected.index.indexUrl=url;
+      if (fallbackProblem && schema===2) {
+        collected.index.indexFallbackFrom=3;
+        collected.index.indexFallbackReason=fallbackProblem;
+      } else {
+        delete collected.index.indexFallbackFrom;
+        delete collected.index.indexFallbackReason;
+      }
+      // A response ETag describes one complete publication, never a merged or degraded set.
+      if (!collected.retained && !direct?.size && !collected.index.errors.length && etag && etag.length<=256) {
+        collected.index.indexEtag=etag;
+        collected.index.indexEtagUrl=url;
+      } else {
+        delete collected.index.indexEtag;
+        delete collected.index.indexEtagUrl;
+      }
+      return collected;
     }
-    // Do not roll an authoritative direct check back to an older scheduled publication.
-    const checks=repositoryChecks(old);
-    if ([...providersByRepo.keys()].every(repo=>Date.parse(checks[repo]?.completeAt)>Date.parse(snapshot.generatedAt))) {
-      if (old.errors.length || direct?.size) return null;
-      // A successful live check can be newer than this two-hourly snapshot.
-      // Keep it without spending another anonymous request or changing its date.
-      return {cached:true,index:{...old,nextCheckAt:Date.now()+CHECK_INTERVAL_MS},observations:[]};
-    }
-    const collected=await this.collectReleases(old,signal,{snapshot,direct});
-    const etag=response.headers.get('etag');
-    collected.index.indexGeneratedAt=snapshot.generatedAt;
-    // A response ETag describes one complete publication, never a merged set.
-    if (!collected.retained && !direct?.size && !collected.index.errors.length && etag && etag.length<=256)
-      collected.index.indexEtag=etag;
-    return collected;
+    return {problem:combinedProblem || 'unavailable',...(repoExpiredOnly && {repoExpiredOnly:true})};
   }
   async check({published = false} = {}) {
     if (this.pendingCheck) return this.pendingCheck;
@@ -667,7 +717,7 @@ class ComponentUpdates{
     const nextCheckAt = sameAccess ? old.nextCheckAt ?? (Date.parse(old.checkedAt) + CHECK_INTERVAL_MS) : 0;
     const throttled = Date.now() < nextCheckAt;
     const restPaused=sameAccess && Date.now() < (old.apiNextCheckAt || nextCheckAt);
-    const tryPublic=this.publicUrl && (!throttled || !old.indexCheckedAt || Date.now()-old.indexCheckedAt>=CHECK_INTERVAL_MS);
+    const tryPublic=this.publicFeeds.length>0 && (!throttled || !old.indexCheckedAt || Date.now()-old.indexCheckedAt>=CHECK_INTERVAL_MS);
     const needsPublished = index => published && index.errors.some(e=>e.message === RATE_LIMIT) &&
       !(Date.now() - Date.parse(index.publishedCheck?.at) < (index.publishedCheck?.checked ? CHECK_INTERVAL_MS : 60000));
     const cached=()=>({ok:true,...this.withLocalModels(old),nextCheckAt,cached:true,freshAdditions:[]});
@@ -681,14 +731,14 @@ class ComponentUpdates{
       let direct;
       // A shared IP's REST cooldown must not block the independent public feed.
       // Explicit credentials opt into live upstream checks with the feed as backup.
-      let attemptedPublic=false, indexProblem;
+      let attemptedPublic=false, indexProblem, repoExpiredOnly=false;
       const shared=async()=>{
         if (!tryPublic || attemptedPublic) return null;
         attemptedPublic=true;
         let result;
         try {result=await this.publicReleases(old,signal,direct);}
         catch {signal.throwIfAborted();indexProblem='unavailable';return null;}
-        if (result?.problem) {indexProblem=result.problem;return null;}
+        if (result?.problem) {indexProblem=result.problem;repoExpiredOnly=!!result.repoExpiredOnly;return null;}
         if (!result) return null;
         const fromApi=index!==old || restPaused;
         Object.assign(result.index,{
@@ -719,7 +769,8 @@ class ComponentUpdates{
         if (attemptedPublic) {
           const now=Date.now();
           const retained={...old,indexCheckedAt:now,apiNextCheckAt:old.apiNextCheckAt || nextCheckAt,
-            indexProblem,indexUnavailable:indexProblem ? true : undefined,
+            indexProblem:repoExpiredOnly ? undefined : indexProblem,
+            indexUnavailable:!repoExpiredOnly && indexProblem ? true : undefined,
             ...(!throttled && {nextCheckAt:now+CHECK_INTERVAL_MS})};
           signal.throwIfAborted();
           await journal.atomicJson(this.cache,retained);
@@ -754,8 +805,7 @@ class ComponentUpdates{
         for (const [key,row] of tracked) {
           if (!covered(row) || confirmed.has(key)) continue;
           // An asset without a digest cannot establish which cached build it contains.
-          // A standalone model release does not enumerate independent Git LFS pointers.
-          if (row.taggedModel || items.some(item => item.provider === row.provider && item.tag === row.tag &&
+          if (items.some(item => item.provider === row.provider && item.tag === row.tag &&
               !item.sha256 && releaseAssetNames(row).includes(item.name))) continue;
           tracked.set(key,{...row,withdrawn:true});
         }
@@ -841,23 +891,57 @@ class ComponentUpdates{
     const results = await mapLimit([...providersByRepo], 3, async ([repo, providers]) => {
       // A scheduled snapshot may predate a just-published version. Only fill
       // failed repositories when an authenticated live check partly succeeded.
+      const repoState=snapshot?.repoStates?.get(repo);
+      const snapshotAt=snapshot ? (snapshot.repoStates ? repoState?.checkedAt : (snapshot.repos.has(repo) ? snapshot.generatedAt : undefined)) : undefined;
+      const localObservedAt=Date.parse(checks[repo]?.at);
+      const snapshotGeneratedAt=snapshot ? Date.parse(snapshot.generatedAt) : NaN;
       const live = direct?.get(repo);
       if (live && (live.coverage==='full' || !snapshot.repos.has(repo) ||
-          Date.parse(checks[repo]?.at)>Date.parse(snapshot.generatedAt))) return live;
+          (snapshot.repoStates && repoState?.status!=='ok') ||
+          localObservedAt>Date.parse(snapshotAt))) return live;
       const previous = old.candidates.filter(item => providers.includes(item.provider));
       const tracked = new Map((old.trackedReleases || []).filter(row => providers.includes(row.provider) && localIds.has(row.packageId))
         .map(row => [JSON.stringify([row.provider, row.tag, row.packageId]), row]));
       trackLocalReleases(tracked, previous, lookup);
-      if (snapshot?.repos.has(repo) && Date.parse(checks[repo]?.at)>Date.parse(snapshot.generatedAt)) {
+      if (snapshot?.repoStates) {
+        const snapshotAtMs=Date.parse(snapshotAt);
+        const repoErrorMessage=()=>repoState?.error==='expired'
+          ? '上游版本数据已超过 24 小时，保留上次记录。'
+          : repo===optionalRepository
+            ? '可选定制包来源暂时不可用，保留上次记录。'
+            : repoState?.status==='invalid'
+              ? '公共索引中该仓库数据校验失败，保留上次记录。'
+              : repoState?.status==='missing'
+                ? '公共索引缺少该仓库记录，保留上次记录。'
+                : '上游版本数据陈旧，保留上次记录。';
+        if (repoState?.status==='ok' && localObservedAt>snapshotAtMs) {
+          return {retained:true,items:previous,tracked:[...tracked.values()],
+            errors:old.errors.filter(error=>providers.includes(error.provider))};
+        }
+        if (repoState?.status!=='ok' && localObservedAt>snapshotGeneratedAt) {
+          return {retained:true,items:previous,tracked:[...tracked.values()],
+            errors:old.errors.filter(error=>providers.includes(error.provider))};
+        }
+        if (repoState?.status==='stale') {
+          const repoErrors=providers.map(provider=>({provider,message:repoErrorMessage()}));
+          if (localObservedAt>snapshotAtMs) {
+            return {retained:true,items:previous.map(item=>({...item,stale:true})),
+              tracked:[...tracked.values()],errors:repoErrors};
+          }
+          const rows=providers.flatMap(key=>candidates(snapshot.repos.get(repo) || [],key));
+          return {providers,coverage:'partial',repoCheckedAt:repoState.checkedAt,completeAt:repoState.checkedAt,
+            items:rows.map(item=>({...item,stale:true})),tracked:[...tracked.values()],errors:repoErrors};
+        }
+        if (repoState?.status==='missing' || repoState?.status==='invalid') {
+          const repoErrors=providers.map(provider=>({provider,message:repoErrorMessage()}));
+          return {items:previous.map(item=>({...item,stale:true})),tracked:[...tracked.values()],errors:repoErrors};
+        }
+      } else if (snapshot?.repos.has(repo) && localObservedAt>Date.parse(snapshot.generatedAt)) {
         // Keep the candidates AND their local withdrawal evidence together.
         // An older response must not generate a second addition notification.
         return {retained:true,items:previous,tracked:[...tracked.values()],
           errors:old.errors.filter(error=>providers.includes(error.provider))};
       }
-      const trackedModelTags = new Set([...tracked.values()].filter(row => row.taggedModel ||
-        (row.provider === MODEL_PROVIDER && row.taggedModel === undefined && row.assetName === MODEL_NAME)).map(row => row.tag));
-      // A release-list ETag cannot validate the independently served Git LFS pointers.
-      const useEtag = !trackedModelTags.size && !previous.some(isTaggedModel);
       const repoErrors = [];
       const def = PROVIDERS[providers[0]];
       const base = endpoint(repo);
@@ -869,7 +953,7 @@ class ComponentUpdates{
             throw fail('可选定制包来源暂时不可用，保留上次记录。');
           for (const row of snapshot.repos.get(repo)) entries.set(def.versionTag ? row.name : row.tag_name,row);
         } else for (let page = 1; ; page++) {
-          const response = await readPage(page === 1 ? base : base + '&page=' + page, page === 1 && useEtag && etags[repo]);
+          const response = await readPage(page === 1 ? base : base + '&page=' + page, page === 1 && etags[repo]);
           if (response.status === 304) return {providers,coverage:'full',items:previous.map(item => ({...item, stale:false})), tracked:[...tracked.values()], errors:repoErrors};
           const data = JSON.parse((await bounded(response, 12 * MB)).toString());
           const rows = def.releaseTag && data?.tag_name === def.releaseTag ? [data] : data;
@@ -899,13 +983,12 @@ class ComponentUpdates{
       }
       if (incomplete && !repoErrors.length) for (const provider of providers) repoErrors.push({provider,message:'版本列表分页错误'});
       const releases = [...entries.values()];
-      const models = repo === MODEL_REPO && await smarterGamersModels(releases, fetcher, previous, trackedModelTags, repoErrors, parentSignal, snapshot?.pointers);
-      const rows = models ? models.items : providers.flatMap(key => candidates(releases, key));
+      const rows = providers.flatMap(key => candidates(releases, key));
       const items = incomplete ? partialCandidates(rows,previous,old.additionHistory,providers) : rows;
-      if (singlePageTag && !repoErrors.length && !trackedModelTags.size && (!models || models.standaloneOnly)) etags[repo] = singlePageTag;
+      if (singlePageTag && !repoErrors.length) etags[repo] = singlePageTag;
       else delete etags[repo];
       const published = new Map();
-      trackLocalReleases(published, [...items.filter(item => !item.stale), ...(models ? models.pointers : [])], lookup);
+      trackLocalReleases(published, items.filter(item => !item.stale), lookup);
       for (const [key,row] of published) if (!tracked.has(key)) tracked.set(key,row);
       const records = [...tracked].map(([key,row]) => {
         if (incomplete) return row;
@@ -913,8 +996,7 @@ class ComponentUpdates{
         if (!release || !stable(release)) return {...row,withdrawn:true};
         const names = releaseAssetNames(row);
         const current = published.get(key);
-        if (current) return {...current,assetNames:[...new Set([...names,...current.assetNames])],taggedModel:current.taggedModel || !!row.taggedModel};
-        if (models && models.failedTags.has(row.tag)) return row;
+        if (current) return {...current,assetNames:[...new Set([...names,...current.assetNames])]};
         const def = PROVIDERS[row.provider];
         if (!Array.isArray(release.assets) || release.assets.some(asset =>
           (names.length ? names.includes(asset.name) : def.asset.test(asset.name)) &&
@@ -927,9 +1009,11 @@ class ComponentUpdates{
         const combined = partialCandidates(live.items.filter(item=>!item.stale),items,old.additionHistory,providers,false);
         const known = new Map(records.map(row=>[JSON.stringify([row.provider,row.tag,row.packageId]),row]));
         trackLocalReleases(known,combined,lookup);
-        return {providers,coverage:'partial',completeAt:snapshot.generatedAt,items:combined,tracked:[...known.values()],errors:[]};
+        return {providers,coverage:'partial',completeAt:snapshotAt || snapshot.generatedAt,items:combined,tracked:[...known.values()],errors:[]};
       }
-      return {providers,coverage:incomplete || repoErrors.length ? 'partial' : 'full',items, tracked:records, errors:repoErrors};
+      return {providers,coverage:incomplete || repoErrors.length ? 'partial' : 'full',
+        ...(snapshot?.repoStates && snapshotAt && {repoCheckedAt:snapshotAt}),
+        items, tracked:records, errors:repoErrors};
     });
     parentSignal?.throwIfAborted();
     const items = results.flatMap(result => result.items);
@@ -940,7 +1024,8 @@ class ComponentUpdates{
     for (const observation of observations) {
       const repo = PROVIDERS[observation.providers[0]].repo;
       const fromIndex = snapshot && !direct?.has(repo);
-      noteObservation(checks,repo,fromIndex ? snapshot.generatedAt : result.checkedAt,observation.coverage,fromIndex ? 'public' : 'direct');
+      const observedAt = fromIndex ? (observation.repoCheckedAt || snapshot.generatedAt) : result.checkedAt;
+      noteObservation(checks,repo,observedAt,observation.coverage,fromIndex ? 'public' : 'direct');
       if (observation.completeAt) checks[repo].completeAt=observation.completeAt;
     }
     const mixed=snapshot && Object.values(checks).some(row=>row.source==='direct');
@@ -955,7 +1040,7 @@ class ComponentUpdates{
   async download(id,{mirror='',priority='mirror'}={}){if(this.busy)throw fail('组件更新正在进行');this.busy=true;this.controller=new AbortController();let temp;
     await sweepPartials(this.lib.root).catch(()=>{});
     try{const c=pinnedModels.find(p=>p.id===id) || this.readIndex().candidates.find(c=>c.id===id),provider=c&&PROVIDERS[c.provider];
-      if(!c||!provider||componentFor(c.provider)!==c.component||!c.downloadable||!provider.asset?.test(c.name)||!validDownloadUrl(c,provider)||!/^([a-f0-9]{64})$/.test(c.sha256))throw fail('下载记录无效或缺少 SHA-256，请重新检查更新');
+      if(!c||!provider||componentFor(c.provider)!==c.component||!c.downloadable||!provider.asset?.test(c.name)||!allowedAsset(c.url,provider.repo,c.tag,c.name)||!/^([a-f0-9]{64})$/.test(c.sha256))throw fail('下载记录无效或缺少 SHA-256，请重新检查更新');
       this.onProgress({stage:'prepare',name:c.name,loaded:0,total:c.size});
       const pinned = pinnedModelFor(c);
       const patches=require('./component-patches'), policy=require('./component-patch-policy');
@@ -1002,7 +1087,6 @@ class ComponentUpdates{
       this.onProgress({stage:'verify',name:c.name,loaded:c.size,total:c.size});
       const signal = this.controller.signal;
       signal.throwIfAborted();
-      const modelRelease = c.provider === MODEL_PROVIDER;
       let files,assessment,record=knownPatch;
       if (/\.zip$/i.test(c.name) && !retainArchive && (!provider.keepArchive || checkPatch)) {
         const dest=safe(temp,'unpacked');
@@ -1025,12 +1109,12 @@ class ComponentUpdates{
           assessment={issue:'preparation'};
         }
       }
-      if (!files) files = {[modelRelease ? MODEL_NAME : c.name]:archive};
+      if (!files) files = {[c.name]:archive};
       if (pinned && require('./neural-models').inspectNeuralModelBinary(files[MODEL_NAME]).sha256 !== pinned.modelSha256) {
         throw fail('RankFTW 发布包内的模型 DLL 指纹不匹配');
       }
       const runtimeVersion=record?.runtime?.version;
-      const p=await this.lib.importPackage({component:c.component,version:modelRelease || pinned ? undefined : runtimeVersion || c.version || c.tag,files,source:provider.repo,releaseUrl:c.releaseUrl,archiveSha256:c.sha256,patchArchive:!!assessment?.issue || retainArchive,trustedAdapter:false},signal);
+      const p=await this.lib.importPackage({component:c.component,version:pinned ? undefined : runtimeVersion || c.version || c.tag,files,source:provider.repo,releaseUrl:c.releaseUrl,archiveSha256:c.sha256,patchArchive:!!assessment?.issue || retainArchive,trustedAdapter:false},signal);
       if (assessment) await patches.save(this.lib.userData,c,assessment);
       return this.downloaded(p,c);
     }catch(e){

@@ -1,0 +1,78 @@
+name: Public component index v3
+
+on:
+  schedule:
+    - cron: '47 */2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-component-index-v3
+  cancel-in-progress: false
+
+jobs:
+  publish-v3:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: '26'
+      - name: Load previous validated v3 index if present
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          branch=refs/heads/component-index-v3
+          remote_head=$(git ls-remote --heads origin "$branch")
+          previous=
+          if [[ -n "$remote_head" ]]; then
+            git fetch --no-tags --depth=1 origin "$branch"
+            previous=$(git rev-parse FETCH_HEAD)
+            files=$(git ls-tree --name-only "$previous")
+            if [[ ! "$files" =~ ^versions-v3\.json$ ]]; then
+              echo "Unexpected files on the component-index-v3 branch" >&2
+              exit 1
+            fi
+            git show "$previous:versions-v3.json" > "$RUNNER_TEMP/previous-v3.json"
+          fi
+          printf '%s\n' "$previous" > "$RUNNER_TEMP/v3-previous-head"
+      - name: Build and validate decoupled v3 release metadata
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/build-component-index-v3.cjs "$RUNNER_TEMP/versions-v3.json" "$RUNNER_TEMP/previous-v3.json"
+      - name: Publish only the validated v3 JSON to component-index-v3 branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh auth setup-git
+          branch=refs/heads/component-index-v3
+          parent=()
+          export GIT_INDEX_FILE="$RUNNER_TEMP/component-index-v3.gitindex"
+          git read-tree --empty
+          previous=$(cat "$RUNNER_TEMP/v3-previous-head")
+          remote_head=$(git ls-remote --heads origin "$branch" | cut -f1)
+          if [[ "$remote_head" != "$previous" ]]; then
+            echo "The v3 index changed during generation. Retry with the current snapshot." >&2
+            exit 1
+          fi
+          if [[ -n "$previous" ]]; then
+            parent=(-p "$previous")
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          blob=$(git hash-object -w "$RUNNER_TEMP/versions-v3.json")
+          git update-index --add --cacheinfo "100644,$blob,versions-v3.json"
+          tree=$(git write-tree)
+          commit=$(git commit-tree "$tree" "${parent[@]}" -m 'Refresh decoupled public component metadata (v3)')
+          git push origin "$commit:$branch"

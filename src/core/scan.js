@@ -16,7 +16,7 @@ const {isReporter, isSteamMiles} = require('./steam-identity');
 const SKIP_DIRS = new Set([
   '_dlss5_backup', 'reshade-shaders', 'host64', 'node_modules', '.git',
   // Private component folders can also ship helper EXEs and render libraries.
-  'dlssg_sm86', 'optiscaler', 'rtx-encore-runtimes', 'rtxmfg-xess',
+  'dlssg_sm86', 'optiscaler', 'rtx-encore-runtimes', 'rtxmfg-xess', 'rtxmfg-streamline', 'mfg-unlocker',
   '.rtx-fg-nr', '.rtx-fg-runtimes', '.rtx-fg-v3', 'apex neural rendering fg',
   // Asset trees contain tens of thousands of files but never the runtime DLL
   // or executable we need. Skipping them lets packaged Unreal games be scanned
@@ -1039,7 +1039,7 @@ async function scanGame(gameDir, preferredExe) {
         install.optiscaler.installed = installedExe?.bitness === 64 &&
           require('./optiscaler').installed(installedExe.path, install.api, install.optiscaler);
         if (install.optiscaler.installed) {
-          install.optiscaler.settings=require('./optiscaler-settings').read(installedExe.path,install.optiscaler.version);
+          Object.assign(install.optiscaler,require('./optiscaler-settings').inspect(installedExe.path,install.optiscaler.version,install.api));
           const missing=require('./optiscaler-acceleration').missing(installedExe.path,install.optiscaler.version,install.optiscaler.settings);
           if (missing.length) install.optiscaler.missingAcceleration=missing;
         }

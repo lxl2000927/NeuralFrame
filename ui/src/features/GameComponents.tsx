@@ -1,33 +1,67 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, LockKeyhole } from "lucide-react";
 import { dateTime, t } from "../i18n";
 import { getBridge } from "../bridge";
+import { isLockableFile } from "../../../src/shared/component-files.js";
 import { Loading, Row } from "../components";
-import { errorText, gameRouteLabels } from "../domain";
+import { errorText, gamePathKey, gameRouteLabels } from "../domain";
 import { baseName } from "./pipelineFiles";
 import { fileDrift } from "./fileTargets";
 import { Facts } from "./TechnicalFacts";
-import { GameComponentVersions, canPreviewComponentSelection } from "./GameComponentVersions";
+import { GameComponentVersions, canPreviewComponentSelection, type RoutePolicyContext } from "./GameComponentVersions";
+import { ENGINE_COMPONENTS, OPTISCALER_COMPONENT } from "../../../src/shared/game-version-policy.js";
 import { ActionMenu } from "./GraphicsActions";
 import type { useRestoreStatus } from "./useRestoreStatus";
 import type { DeploymentOperation, Run } from "./Games";
 import type { Inventory, Library, MessageFn } from "../types";
 
+const MAX_CACHED_LIBRARIES = 16;
+const cachedGameLibraries = new Map<string, Library>();
+
+function readCachedGameLibrary(dir: string): Library | undefined {
+  const key = gamePathKey(dir);
+  const hit = cachedGameLibraries.get(key);
+  if (!hit) return undefined;
+  cachedGameLibraries.delete(key);
+  cachedGameLibraries.set(key, hit);
+  return hit;
+}
+
+function writeCachedGameLibrary(dir: string, library: Library) {
+  const key = gamePathKey(dir);
+  cachedGameLibraries.delete(key);
+  cachedGameLibraries.set(key, library);
+  if (cachedGameLibraries.size > MAX_CACHED_LIBRARIES) {
+    cachedGameLibraries.delete(cachedGameLibraries.keys().next().value!);
+  }
+}
+
+export function clearCachedGameLibrary(dir: string) {
+  cachedGameLibraries.delete(gamePathKey(dir));
+}
+
 // A quick cache miss should not flash placeholder rows between games. The
 // container exposes busy state immediately and unmount cancels the timer.
-export function GamePanelLoading({ text }: { text: string }) {
+export function GamePanelLoading({ text, footer }: { text: string; footer?: ReactNode }) {
   const [visible, setVisible] = useState(false);
   useEffect(() => {
     const timer = window.setTimeout(() => setVisible(true), 120);
     return () => window.clearTimeout(timer);
   }, []);
-  return visible ? <Loading text={text} skeleton="table" /> : null;
+  return visible ? (
+    <>
+      <Loading text={text} skeleton="table" delay={0} />
+      {footer}
+    </>
+  ) : null;
 }
 
 export type ComponentActionState = {
   canPreview: boolean;
+  revalidating?: boolean;
   blockedReason?: string;
   hasRollback: boolean;
+  canRollback: boolean;
   overrides: number;
   preview: () => void;
   rollback?: () => void;
@@ -53,6 +87,10 @@ export function GameComponents({
   presetName,
   onChange,
   onActionState,
+  routePolicy,
+  onPolicySaved,
+  onPreviewOptiScaler,
+  onPreviewEngine,
 }: {
   active: boolean;
   combination: string[];
@@ -79,14 +117,23 @@ export function GameComponents({
   onChange: (pending: Record<string, string>) => void;
   onActionState?: (state: ComponentActionState) => void;
   onInventory: (value: Inventory | null) => void;
+  routePolicy?: RoutePolicyContext;
+  onPolicySaved?: () => void;
+  onPreviewOptiScaler?: () => void;
+  onPreviewEngine?: (component: "encore" | "mfg-universal", optionValue: string) => void;
 }) {
   const [rev, setRev] = useState(0);
   const [locking, setLocking] = useState(false);
+  const lockingRef = useRef(false);
   const request = useMemo(() => ({ dir, rev, active, refreshToken }), [dir, rev, active, refreshToken]);
-  const [read, setRead] = useState<{ request: typeof request; library?: Library; error?: string }>();
-  const library = read?.library;
-  const current = active && read?.request === request;
-  const error = current && read?.error;
+  const [read, setRead] = useState<{ dir: string; request?: typeof request; library?: Library; error?: string }>(() => {
+    const cached = readCachedGameLibrary(dir);
+    return cached ? { dir, library: cached } : { dir };
+  });
+  const current = active && read.request === request;
+  const error = current && read.error;
+  const library = read.dir === dir ? read.library : readCachedGameLibrary(dir);
+  const revalidating = Boolean(!busy && library && !current && !error);
   useEffect(() => {
     if (!request.active) return;
     let alive = true;
@@ -95,13 +142,15 @@ export function GameComponents({
         if (alive) {
           if (!l.ok || !l.inventory?.ok)
             throw Error(l.message || l.inventory?.message || t("组件读取失败"));
-          setRead({ request, library: l });
+          writeCachedGameLibrary(request.dir, l);
+          setRead({ dir: request.dir, request, library: l });
           onInventory(l.inventory);
         }
       })
       .catch((e) => {
         if (alive) {
-          setRead({ request, error: errorText(e) });
+          clearCachedGameLibrary(request.dir);
+          setRead({ dir: request.dir, request, error: errorText(e) });
           onInventory(null);
         }
       });
@@ -124,15 +173,22 @@ export function GameComponents({
     () => (presetName ? Object.fromEntries(Object.entries(pending).filter(([, id]) => id)) : selection),
     [presetName, pending, selection],
   );
-  const canPreview = useMemo(
-    () => current && canPreviewComponentSelection(library, inventory?.rows, previewSelection, gpuSm, nvidiaPresent),
-    [current, library, inventory?.rows, previewSelection, gpuSm, nvidiaPresent],
+  const previewEligible = useMemo(
+    () => canPreviewComponentSelection(library, inventory?.rows, previewSelection, gpuSm, nvidiaPresent, pending, Boolean(presetName)),
+    [library, inventory?.rows, previewSelection, gpuSm, nvidiaPresent, pending, presetName],
   );
+  const savedReplaceablePoliciesCount = useMemo(
+    () => Object.entries(library?.profile?.policies || {}).filter(([k, v]) =>
+      !ENGINE_COMPONENTS.includes(k as "encore" | "mfg-universal") && k !== OPTISCALER_COMPONENT && v?.mode && v.mode !== "recommended").length,
+    [library?.profile?.policies],
+  );
+  const canPreview = current && previewEligible && !inventory?.lock;
   const previewBlockedReason = useMemo(() => {
     if (!current || canPreview) return undefined;
-    if (!Object.keys(pending).length && !Object.keys(saved).length) return t("当前没有可预览的版本变更");
+    if (inventory?.lock) return t("当前组合已锁定，请先解除锁定。");
+    if (!Object.keys(pending).length && !Object.keys(saved).length && !savedReplaceablePoliciesCount) return t("当前没有可预览的版本变更");
     return t("存在不可用的组件版本选择（对应文件未部署或包不在组件库），请先改回「跟随推荐组合」");
-  }, [current, canPreview, pending, saved]);
+  }, [current, canPreview, pending, saved, savedReplaceablePoliciesCount, inventory?.lock]);
   const triggerPreview = useCallback(() => {
     if (!canPreview) return;
     void applyReviewed(token => getBridge().libraryApply(dir, token, pending, "patch", presetName), inventory?.exePath).then(ok => {
@@ -140,6 +196,7 @@ export function GameComponents({
     });
   }, [canPreview, dir, pending, presetName, onChange, inventory, applyReviewed]);
   const rollbackId = current ? library?.rollback?.id : undefined;
+  const displayRollbackId = library?.rollback?.id;
   const triggerRollback = useMemo(
     () =>
       rollbackId
@@ -151,17 +208,21 @@ export function GameComponents({
         : undefined,
     [dir, rollbackId, onChange, inventory, applyReviewed],
   );
-  const overrides = Object.keys(saved).length;
+  const overrides = new Set([...Object.keys(saved), ...Object.entries(library?.profile?.policies || {})
+    .filter(([id, policy]) => !ENGINE_COMPONENTS.includes(id as "encore" | "mfg-universal") &&
+      id !== OPTISCALER_COMPONENT && policy.mode !== "recommended").map(([id]) => id)]).size;
   useLayoutEffect(() => {
     onActionState?.({
       canPreview,
+      revalidating: revalidating && previewEligible,
       blockedReason: previewBlockedReason,
-      hasRollback: Boolean(rollbackId),
+      hasRollback: Boolean(displayRollbackId),
+      canRollback: Boolean(rollbackId),
       overrides,
       preview: triggerPreview,
       rollback: triggerRollback,
     });
-  }, [onActionState, canPreview, previewBlockedReason, rollbackId, overrides, triggerPreview, triggerRollback]);
+  }, [onActionState, canPreview, revalidating, previewEligible, previewBlockedReason, displayRollbackId, rollbackId, overrides, triggerPreview, triggerRollback]);
   const restoreRow = (
     <div className="restore-row" data-has-backup={recovery?.canRestore || undefined}>
       {recovery?.error ? <span className="error" role="alert">
@@ -183,14 +244,19 @@ export function GameComponents({
       </button>
     </div>
   );
-  if (error || !inventory || !library) {
-    const state = error ? (
-      <div className="error">
-        {t(error)}
-        <button onClick={refreshAll}>{t("重试")}</button>
-      </div>
-    ) : <GamePanelLoading text={t("读取组件与版本记录…")} />;
-    return <>{state}{restoreRow}</>;
+  if (error) {
+    return (
+      <>
+        <div className="error">
+          {t(error)}
+          <button onClick={refreshAll}>{t("重试")}</button>
+        </div>
+        {restoreRow}
+      </>
+    );
+  }
+  if (!inventory || !library) {
+    return <GamePanelLoading text={t("读取组件与版本记录…")} footer={restoreRow} />;
   }
   const lockIssues = inventory.rows.filter(row => row.lockState === "drift").length;
   const changedFiles = inventory.rows.filter(fileDrift).length;
@@ -200,8 +266,10 @@ export function GameComponents({
   const missingCount = inventory.rows.length - presentCount;
   const pendingUpdates = Object.keys(pending).length;
   const nativeNeuralRows = inventory.rows.filter(row => row.present && row.nativeNeural);
+  const hasLockableFiles = inventory.rows.some(isLockableFile);
+  const canToggleLock = Boolean(current && !error && !busy && !locking && (inventory.lock || hasLockableFiles));
   return (
-    <div className="tab-panel-body">
+    <div className="tab-panel-body" data-revalidating={revalidating ? "true" : undefined}>
       <div className="section-toolbar">
         <h2 data-verification-target="files">{t("已安装组件与文件")}</h2>
         <ActionMenu><button disabled={busy} onClick={refreshAll}>{t("重新检测文件")}</button></ActionMenu>
@@ -225,7 +293,7 @@ export function GameComponents({
         ["目标程序", executable && <span title={executable} data-copyable>{baseName({rel:executable})}</span>],
         ["已部署方案", deployedRoute ? t(gameRouteLabels[deployedRoute] || deployedRoute) : t("未记录")],
         ["文件范围", sharedFiles ? t("游戏目录 · 跨游戏共享 {0} 项", [sharedFiles]) : t("本游戏目录")],
-        ["回滚记录", t(!current ? "正在读取" : rollbackId ? "有可回滚记录" : "暂无记录")],
+        ["回滚记录", t(displayRollbackId ? "有可回滚记录" : "暂无记录")],
       ]} />
       {pendingStack && <p className="component-stack-pending">
         <strong>{t("画质页草稿 · 共享运行库")}</strong> <span data-copyable>{pendingStack}</span>
@@ -250,22 +318,29 @@ export function GameComponents({
           hint={
             lockIssues
               ? t("检测到 {0} 项文件偏离锁定或缺失，建议核对下方状态", [lockIssues])
-              : t("锁定后，管理器会阻止组件文件被替换")
+              : current && !inventory.lock && !hasLockableFiles
+                ? t("当前没有可锁定的组件文件。")
+                : t("锁定后，管理器会阻止组件文件被替换")
           }
         >
           <button
-            disabled={busy || locking || (!inventory.lock && !inventory.rows.some(row => row.present))}
+            disabled={!canToggleLock}
             onClick={() => {
-              if (locking) return;
+              if (!canToggleLock || lockingRef.current) return;
+              const nextLock = !inventory.lock;
+              lockingRef.current = true;
               setLocking(true);
               void getBridge()
-                .componentLock(dir, !inventory.lock)
+                .componentLock(dir, nextLock)
                 .then((r) => {
                   if (!r.ok) throw Error(r.message);
                   refresh();
                 })
                 .catch((e) => message(errorText(e), "error"))
-                .finally(() => setLocking(false));
+                .finally(() => {
+                  lockingRef.current = false;
+                  setLocking(false);
+                });
             }}
           >
             <LockKeyhole size={16} />
@@ -273,10 +348,13 @@ export function GameComponents({
           </button>
         </Row>
       </div>
-      <GameComponentVersions dir={dir} message={message} library={library} rows={inventory.rows} selection={selection} pending={pending}
+      <GameComponentVersions key={dir} preset={Boolean(presetName)} dir={dir} message={message} library={library} rows={inventory.rows} pending={pending}
         combination={combination} gpuSm={gpuSm} nvidiaPresent={nvidiaPresent} manageNeuralInGraphics={manageNeuralInGraphics}
         focusFixedModel={focusFixedModel} onOpenGraphics={onOpenGraphics} busy={busy || !current} onChange={onChange}
-        onBrowse={onBrowse}/>
+        onBrowse={onBrowse} routePolicy={routePolicy}
+        onPolicySaved={() => { clearCachedGameLibrary(dir); refresh(); onPolicySaved?.(); }}
+        onPreviewOptiScaler={onPreviewOptiScaler}
+        onPreviewEngine={onPreviewEngine}/>
       {restoreRow}
     </div>
   );

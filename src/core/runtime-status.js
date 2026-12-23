@@ -237,14 +237,24 @@ class RuntimeStatus {
     // Untagged log lines in another executable's folder cannot be attributed to this process.
     if (executables.every(exe => key(exe) === key(proc.exe))) folders.add(dir);
     if (candidates.find(exe => key(exe.path) === key(proc.exe))?.bitness === 32) folders.add(path.join(bin,'host64'));
+    const cfgPaths = require('./mfg-config-paths');
     const files = new Map();
-    for (const folder of folders) for (const name of [...logs,'RTXMFG-Universal.status.json']) {
-      const file = path.join(folder,name);
-      files.set(key(file),file);
+    for (const folder of folders) {
+      for (const name of [...logs,'RTXMFG-Universal.status.json']) {
+        const file = path.join(folder,name);
+        files.set(key(file),file);
+      }
+      for (const modStatus of [path.join(folder, cfgPaths.MOD_FOLDER, cfgPaths.STATUS)]) {
+        files.set(key(modStatus), modStatus);
+      }
+      for (const entry of cfgPaths.discoverModLogs(folder, 3)) {
+        files.set(key(entry.file), entry.file);
+      }
     }
     // A shared status file carries a PID and is checked against the live session below.
-    const rootStatus = path.join(dir,'RTXMFG-Universal.status.json');
-    files.set(key(rootStatus),rootStatus);
+    for (const rootStatus of cfgPaths.statusCandidates(dir)) {
+      files.set(key(rootStatus), rootStatus);
+    }
     // RTXMFG 1.7 may publish diagnostics in per-executable temporary folders.
     // Only status files with the exact PID (and process birth when provided)
     // are accepted. No recursive disk scan and no arbitrary log paths followed.

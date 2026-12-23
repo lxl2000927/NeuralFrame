@@ -189,7 +189,10 @@ button.select-trigger:is(:active, [aria-expanded="true"]):enabled {
   box-shadow: var(--material-edge), 0 13px 42px -12px rgb(5 17 35 / 38%), 0 3px 10px -4px rgb(5 17 35 / 19%);
   transform-origin: top center;
 }
-:root :is(.select-popup, .action-menu-items)[data-side="above"], :root .batch-export-menu { transform-origin: bottom center; }
+:root .select-popup[data-side="above"] { transform-origin: bottom center; }
+:root .action-menu-items { transform-origin: top right; }
+:root .action-menu-items[data-side="above"] { transform-origin: bottom right; }
+:root .batch-export-menu { transform-origin: bottom left; }
 :root .select-option, :root :is(.action-menu-items, .batch-export-menu) button { border-radius: calc(var(--menu-round) - 6px); }
 .select-empty { color: var(--muted); padding: 8px 12px; }
 .sliding-pill, .segment-thumb::before { border-radius: var(--control-round); }

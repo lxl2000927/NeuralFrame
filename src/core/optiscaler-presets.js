@@ -1,28 +1,20 @@
 'use strict';
 
-// Native presets belong to the player. Only project the four parameters
-// shared with the manager, never import switches, paths or arbitrary INI keys.
+// Only project parameters supported by this exact host. Never import the
+// model switch, file paths or arbitrary INI keys.
 const fs=require('node:fs');
 const path=require('node:path');
 const {safePath}=require('./file-journal');
-const {fields,presetsSupported}=require('../shared/optiscaler-controls');
+const {nrFields,presetsSupported}=require('../shared/optiscaler-controls');
+const {readNr}=require('./optiscaler-settings');
 const {getIni}=require('./feeder-config');
 const {parseConfig,configText}=require('./xemfg-optiscaler');
 const limit=64, maxBytes=64*1024;
-const keys={dlssnr:['presetversion',...Object.keys(fields).map(key=>key.toLowerCase())]};
-
-function parameters(bytes) {
+function parameters(bytes,version) {
+  const keys={dlssnr:['presetversion',...Object.keys(nrFields(version)).map(key=>key.toLowerCase())]};
   const text=parseConfig(new TextDecoder('utf-8',{fatal:true}).decode(bytes),keys);
   if (!text || getIni(text,'DlssNr','PresetVersion')!=='1') return null;
-  const values={};
-  for (const [key,allowed] of Object.entries(fields)) {
-    const raw=getIni(text,'DlssNr',key)?.toLowerCase();
-    if (raw==null) continue;
-    const value=key==='RunBeforeSR' ? ({'1':'true','0':'false'}[raw] || raw)
-      : /^\d+(?:\.\d+)?$/.test(raw) ? String(Number(raw)) : raw;
-    if (allowed.includes(value)) values[key]=value;
-  }
-  return values;
+  return readNr(text,version,true);
 }
 
 // Called only for an inspected, installed host in the detail view. Bound both
@@ -55,7 +47,7 @@ async function inspect(gameDir,install) {
         const buffer=Buffer.alloc(stat.size);
         const {bytesRead}=await handle.read(buffer,0,stat.size,0);
         if (bytesRead!==stat.size) continue;
-        const values=parameters(buffer);
+        const values=parameters(buffer,host.version);
         if (values) result.items.push({name:entry.name.slice(0,-4),values});
       } catch { /* A damaged or concurrently renamed preset does not hide the others. */ }
       finally { await handle?.close(); }

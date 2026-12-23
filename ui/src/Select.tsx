@@ -73,10 +73,13 @@ export function Select({
     const place = (r: DOMRect) => {
       const below = innerHeight - margin - r.bottom - gap, above = r.top - margin - gap;
       const upward = below < naturalHeight && above > below;
+      const placedLeft = Math.max(margin, Math.min(r.left, innerWidth - margin - width));
+      const originX = Math.round(Math.max(16, Math.min(width - 16, r.left + r.width / 2 - placedLeft)));
       panel.dataset.side = upward ? "above" : "below";
       panel.style.maxHeight = `${Math.max(0, Math.min(heightLimit, upward ? above : below))}px`;
-      panel.style.left = `${Math.max(margin, Math.min(r.left, innerWidth - margin - width))}px`;
+      panel.style.left = `${placedLeft}px`;
       panel.style.top = `${upward ? r.top - gap - panel.offsetHeight : r.bottom + gap}px`;
+      panel.style.transformOrigin = `${originX}px ${upward ? "bottom" : "top"}`;
       bounds = r;
     };
     place(bounds);
@@ -150,6 +153,9 @@ export function Select({
   useEffect(() => {
     if (disabled) dismiss();
   }, [disabled, dismiss]);
+  useEffect(() => {
+    if (!editable) trigger.current?.removeAttribute("title");
+  }, [caption, editable]);
   const begin = () => {
     setQuery(null);
     const preferred = all.findIndex(([key]) => key === value && !disabledValues.includes(key));
@@ -252,7 +258,12 @@ export function Select({
           onClick={() => { trigger.current?.focus({ preventScroll: true }); if (visible) setOpen(false); else begin(); }}>
           <ChevronDown size={15} aria-hidden="true"/>
         </button>
-      </div> : <button {...common} className="select-trigger" type="button" title={caption}
+      </div> : <button {...common} className="select-trigger" type="button"
+        onPointerEnter={event => {
+          const labelNode = event.currentTarget.querySelector("span");
+          if (labelNode && labelNode.scrollWidth > labelNode.clientWidth + 1) event.currentTarget.title = caption;
+          else event.currentTarget.removeAttribute("title");
+        }}
         onClick={() => { if (visible) setOpen(false); else begin(); }}>
         <span>{caption}</span><ChevronDown size={15} aria-hidden="true"/>
       </button>}

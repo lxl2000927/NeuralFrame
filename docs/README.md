@@ -1,7 +1,7 @@
 # NeuralFrame 使用手册
 <a id="neuralframe-使用与开发手册"></a>
 
-适用于 **NeuralFrame 0.1.9 · Windows x64**。第一次使用时，先添加游戏并选中实际渲染的 EXE；游戏页会按它的图形 API、可用输入和本机显卡列出方案。[项目首页](../README.md) · [下载与校验](#下载安装) · [开发与构建指南](development.md)
+适用于 **NeuralFrame 0.2.0 · Windows x64**。第一次使用时，先添加游戏并选中实际渲染的 EXE；游戏页会按它的图形 API、可用输入和本机显卡列出方案。[项目首页](../README.md) · [下载与校验](#下载安装) · [开发与构建指南](development.md)
 
 ## 目录
 
@@ -9,7 +9,7 @@
 | --- | --- |
 | [安装与首次配置](#安装与首次配置) | [找游戏](#找游戏与检查兼容性) · [预览并应用](#配置与应用) |
 | [游戏适配与补帧路线](#游戏适配与补帧路线) | [原生 DLSS-G](#原生-dlss-g) · [Radeon 与无原生补帧](#radeon-与没有原生补帧的游戏) · [RTX Encore](#rtx-encore-部署指南) |
-| [组件来源与用途](#组件来源与用途) | [下载与导入](#下载入库与历史版本) · [模型对照](#模型列表怎么看) · [插件和运行库](#插件与帧生成) |
+| [组件来源与用途](#组件来源与用途) | [下载与导入](#下载入库与其他版本) · [模型对照](#模型列表怎么看) · [插件和运行库](#插件与帧生成) |
 | [画质与补帧参数](#画质与补帧参数) | [资源开销与模型](#渲染资源开销与神经渲染) · [引擎倍率](#帧生成) · [鸣潮](#鸣潮独立加载) |
 | [游戏内面板](#游戏内面板) | [Home 单遍调校](#home-单遍调校) · [F7 与 F8](#f7-监控与-f8-实时控制) · [Feeder](#feeder-实时参数) |
 | [诊断、恢复与设置](#诊断恢复与设置) | [验证输出或回滚](#运行诊断回滚与恢复) · [数据迁移、清理与更新](#桌面设置与数据) |
@@ -22,13 +22,13 @@
 
 ### 下载安装
 
-| 0.1.9 发布文件 | 什么时候选 |
+| 0.2.0 发布文件 | 什么时候选 |
 | --- | --- |
-| [Windows x64 安装版](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.9/NeuralFrame-0.1.9-Setup-x64.exe) | 需要选择安装目录、创建快捷方式、从系统卸载。 |
-| [Windows x64 便携版](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.9/NeuralFrame-0.1.9-Portable-x64.exe) | 直接运行单个 EXE。用户设置和组件缓存仍使用应用数据目录。 |
-| [带原生组件的源码包](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.9/NeuralFrame-0.1.9-Source.zip) | 从源码运行或重新打包时，需要中文面板、预加载器和 F8 桥接。[构建步骤](development.md) |
+| [Windows x64 安装版](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.2.0/NeuralFrame-0.2.0-Setup-x64.exe) | 需要选择安装目录、创建快捷方式、从系统卸载。 |
+| [Windows x64 便携版](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.2.0/NeuralFrame-0.2.0-Portable-x64.exe) | 直接运行单个 EXE。用户设置和组件缓存仍使用应用数据目录。 |
+| [带原生组件的源码包](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.2.0/NeuralFrame-0.2.0-Source.zip) | 从源码运行或重新打包时，需要中文面板、预加载器和 F8 桥接。[构建步骤](development.md) |
 
-需要核对文件时，在 PowerShell 运行 `Get-FileHash .\NeuralFrame-0.1.9-Setup-x64.exe -Algorithm SHA256`，按文件名对照发行清单。便携版和源码包用相同方法。[SHA-256 清单](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.1.9/SHA256SUMS.txt)
+需要核对文件时，在 PowerShell 运行 `Get-FileHash .\NeuralFrame-0.2.0-Setup-x64.exe -Algorithm SHA256`，按文件名对照发行清单。便携版和源码包用相同方法。[SHA-256 清单](https://github.com/lxl2000927/NeuralFrame/releases/download/v0.2.0/SHA256SUMS.txt)
 
 ### 找游戏与检查兼容性
 
@@ -45,7 +45,7 @@
 
 1. 在「游戏 → 画质与补帧 → 安装与运行环境」核对 EXE、位数与图形 API。先看推荐方案；需要改用其他引擎时，按游戏能提供的输入选择。[游戏适配与补帧路线](#游戏适配与补帧路线)
 2. 选择模型、渲染资源开销和补帧参数。在「当前方案组合」对照已部署值、待应用值及共用运行库。需要复用配置时可保存或导出预设，载入预设会先生成可撤销的草稿。[画质与补帧参数](#画质与补帧参数)
-3. 关闭游戏，按提示准备组件，再点「预览并应用」。核对目标目录和变更文件后确认。若要固定版本，在「组件与版本 → 自定义组件版本」打开对应组件的版本框，输入版本号筛选，点选或按回车加入配置草稿。核对后再应用，组合稳定后可锁定。[下载与选版](#下载入库与历史版本)
+3. 关闭游戏，按提示准备组件，再点「预览并应用」。核对目标目录和变更文件后确认。若要固定版本，在「组件与版本 → 自定义组件版本」打开对应组件的版本框，输入版本号筛选，点选或按回车加入配置草稿。核对后再应用，组合稳定后可锁定。[下载与选版](#下载入库与其他版本)
 4. 重启游戏并进入实际场景，在「部署验证」检查本次会话的文件、已加载模块及输出。要核对倍率或撤销部署，可直接打开[运行诊断、回滚与恢复](#运行诊断回滚与恢复)。
 
 ## 游戏适配与补帧路线
@@ -54,8 +54,8 @@
 
 | 本机情况 | 首先查看 |
 | --- | --- |
-| Radeon，游戏没有原生补帧 | 按 DX12、Vulkan 和是否已有 OptiScaler 宿主选择。[Radeon 输入与路线表](#radeon-与没有原生补帧的游戏) |
-| RTX，游戏没有原生 DLSS 超分 | 游戏页列出 Feeder、RenoDX DLSS Tool 等适配方式。无原生帧生成的 64 位离线游戏还可查看 [RTX Encore](#rtx-encore-部署指南)。 |
+| Radeon 或 Intel Arc，游戏没有原生补帧 | 无原生 DLSS 的 64 位 DX11 / DX12 游戏可手动试用 MFG 场景输入。其他情况按渲染 API、超分输入和现有宿主选择。[显卡输入与路线表](#radeon-与没有原生补帧的游戏) |
+| RTX，游戏没有原生 DLSS 超分 | 游戏页列出 Feeder、RenoDX DLSS Tool 等适配方式。无原生帧生成的 64 位离线游戏还可查看 [MFG 场景输入](#radeon-与没有原生补帧的游戏)与 [RTX Encore](#rtx-encore-部署指南)。 |
 | 游戏能启用原生 DLSS-G | 查看显卡适用的 NVIDIA MFG、ANR 或 sm86 插件，再比较引擎的倍率设置。[组件与发布者](#插件与帧生成) · [倍率表](#帧生成) |
 
 ### 安装环境
@@ -68,13 +68,21 @@
 | ReShade 加载文件 | 适用路线可在 `dxgi.dll`、`d3d11.dll` 之间选择，决定游戏通过哪个文件加载 ReShade。可选项受渲染接口限制。 |
 | OptiScaler 构建 / 引擎版本 | 指定部署的宿主或插件版本。历史版能否使用取决于对应文件指纹与设置协议；更换版本前先查看现有配置是否兼容。[组件来源](#组件来源与用途) |
 
-### OptiScaler 0.10.11
+### OptiScaler 0.10.17、0.10.16 与 0.10.11
 
-已安装 0.10.11 的游戏可以在「画质与补帧」打开主程序旁的 `nr-presets` 文件夹。先在游戏中按 Insert 进入 DLSS Neural Rendering 保存命名预设。管理器可将渲染顺序、模型工作分辨率、渲染次数和首轮强度填入草稿，预览确认后才写入。载入预设不会开启 NR，切换构建和还原部署均保留玩家预设。
+在「游戏 → 画质与补帧」选择 OptiScaler 路线和构建版本。简体中文菜单版需要先在组件库下载对应的中文构建。选择 0.10.17 原版或 0.10.16 后，将渲染次数设为 2 或 3 次，即可展开「分轮画质与计算复用」。修改后请预览并应用，参数不会自动开启神经渲染。
 
-完整预设和画面校准在游戏内操作。校准需要 DX12 且 NR 正在运行，取消可还原参数，提前停止可保留当前最佳值。该版预设不包含逐通道分辨率和通道借用。
+[ShyVortex 0.10.17 原版](https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/releases/tag/v0.10.17) 修正了由游戏控制 XeMFG 时的插帧上限。在 `OptiScaler.ini` 的 `[XeMFG]` 段中，`Source=Game` 时 `MaxInterpolatedFrames` 表示每个渲染帧最多插入的帧数，可设为 1 至 5。默认值 `3` 对应最高 4×，要限制在 3× 可设为 `2`。`Source=OptiScaler` 沿用原有规则。更换版本时会保留已有设置。
 
-Windows 的 RTX 20/30 系列可为 **ShyVortex 0.10.11 原版** 单独选择超分加速（SR）和光线重建加速（RR）。RR 还需要 R580 或更新驱动。优先复用已校验的 [sm86 0.4.3-bugfix2 原包](https://github.com/sdli1995/dlssg_for_sm86/releases/tag/0.4.3-bugfix2)，缺少缓存时先显示下载清单。应用后在游戏菜单启用 RTX 20/30 MFG 解锁器，保存并重启游戏。扩展使用 OptiScaler 私有目录，保留游戏原生 DLSS。简体中文菜单版采用不同的宿主文件，不能混装此原版扩展。
+准备简体中文菜单版时，程序可以从本机已缓存的 ShyVortex 原版中复制 6 个配套的 Streamline DLL。每个文件都要通过路径、大小和 SHA-256 校验。两个版本各自保留文件副本和许可，缺少的组件仍需下载或导入。
+
+- **分轮画质**。第二轮、第三轮可以分别调整强度、风格和模型预设。「更多画质与缩放设置」还可调整局部细节、缩小滤镜、放大方式、独立超分和外围压缩。选择「重复上一轮改动」会跳过本轮模型计算。
+- **计算复用**。各轮沿用首轮分辨率与缩放时，可选择只复用 Transformer 或复用 1/32、1/16、1/8、1/4、1/2 及以下的计算。范围越大，画面变化可能越明显。任何正在计算的轮次单独设置分辨率或缩放都会使整组复用失效。可用「恢复首轮分辨率与缩放」清除该轮的独立设置。
+- **生效条件**。复用需要 DX12 或经过 DX12 的桥接路径，原生 Vulkan 不支持。OptiScaler 会核对模型文件指纹，仅部分 310.8 和 310.9.16 文件符合条件。未匹配时仍运行完整模型。请在游戏内按 Insert，查看 DLSS Neural Rendering 对应轮次的 Pass borrowing 状态。[上游说明](https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/releases/tag/v0.10.16)
+
+这三个版本均可读取游戏主程序旁 `nr-presets` 文件夹中的命名预设。0.10.11 可填入渲染顺序、模型工作分辨率、渲染次数和首轮强度。0.10.16 和 0.10.17 还可填入可识别的分轮设置。切换构建与还原部署均保留玩家预设。完整预设和画面校准在游戏内操作。校准需要 DX12 且 NR 正在运行，取消可还原参数，提前停止可保留当前最佳值。
+
+Windows 的 RTX 20/30 系列可为 **ShyVortex 0.10.11、0.10.16 或 0.10.17 原版** 单独选择超分加速（SR）和光线重建加速（RR）。RR 还需要 R580 或更新驱动。优先复用已校验的 [sm86 0.4.3-bugfix2 原包](https://github.com/sdli1995/dlssg_for_sm86/releases/tag/0.4.3-bugfix2)，缺少缓存时先显示下载清单。应用后在游戏菜单启用 RTX 20/30 MFG 解锁器，保存并重启游戏。扩展使用 OptiScaler 私有目录，保留游戏原生 DLSS。简体中文菜单版采用不同的宿主文件，不能混装此原版扩展。
 
 ### 原生 DLSS-G
 
@@ -86,7 +94,7 @@ Steam 版《漫威蜘蛛侠：迈尔斯·莫拉莱斯》以 AppID `1817190`、St
 
 ### Radeon 与没有原生补帧的游戏
 
-游戏页的「画质与补帧」会按所选的 64 位游戏程序显示可用组件。XeMFG 默认使用 MFG Unlocker 1.7.2 和 Intel XeFG，下载 1.7.3 后也可在游戏页选用，OptiFG 则使用 OptiScaler 宿主自带的 AMD FSR 帧生成。遇到带反作弊保护的游戏会停止部署。[XeMFG 上游安装说明](https://github.com/dashdogy/MFG-Unlocker/blob/v1.7.2/docs/install.md) · [OptiFG 输入和输出设置](https://github.com/Dagherbou/OptiScaler_DLSSNR/blob/v0.2.0-patch1/OptiScaler.ini#L16-L38)
+游戏页的「画质与补帧」会按所选的 64 位游戏程序显示可用组件。XeMFG 默认使用 MFG Unlocker 1.7.2 和 Intel XeFG，也可手动选择已验证的 1.7.3、1.8.0 或 [1.8.1](https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.8.1)。OptiFG 使用 OptiScaler 宿主自带的 AMD FSR 帧生成。遇到带反作弊保护的游戏会停止部署。[XeMFG 上游安装说明](https://github.com/dashdogy/MFG-Unlocker/blob/v1.7.2/docs/install.md) · [OptiFG 输入和输出设置](https://github.com/Dagherbou/OptiScaler_DLSSNR/blob/v0.2.0-patch1/OptiScaler.ini#L16-L38)
 
 | 游戏和已有组件 | 可选路线 | 游戏内操作 |
 | --- | --- | --- |
@@ -95,9 +103,14 @@ Steam 版《漫威蜘蛛侠：迈尔斯·莫拉莱斯》以 AppID `1817190`、St
 | Vulkan，游戏实际开放 DLSS 超分或光线重建输入 | 独立 XeMFG | 启用游戏提供的对应模式。只有 XeSS、FSR 或 DLSS-G 文件时，独立路线缺少可读的 Vulkan 输入。 |
 | DX12，已有已识别的 OptiScaler 10 宿主、配套 Intel 运行库和可用的超分输入 | XeMFG 插件 | 配置使用 Upscaler 输入、XeFG 输出，在 OptiScaler 游戏内菜单设置倍率。Vulkan 的插件路线另需作者适配版宿主。 |
 | DX12，已有 0.2.0-patch1 或 0.8.92-presr 宿主及配套 AMD 运行库，游戏提供可读取的超分输入，包括部分以 DLL 提供 FSR 2 或 FSR 3.0 的游戏 | OptiFG · AMD FSR 帧生成 | 在游戏中启用超分，在 OptiScaler 菜单查看补帧状态。该路线复用宿主的 AMD 运行库。 |
+| 64 位 DX11 或 DX12 游戏，没有原生 DLSS，显卡为 RTX 20–50、受支持的 Radeon 或 Intel Arc | 手动选择「MFG 场景输入（实验性 · 无 DLSS）」和已验证的 1.8.0 或 1.8.1 包。可指定 2× 到 6× 的初始倍率。 | 重启游戏，按 Backspace 检查深度、运动矢量和补帧状态。是否能启用取决于游戏提供的场景数据。 |
 | 游戏缺少上述输入，Windows 使用受支持的 Radeon RX 显卡或 Radeon 700M / 800M 系列核显 | 驱动补帧 AFMF | 在 AMD Software 中按游戏开启。RX 6000 系列需要独占全屏。 |
 
-独立路线会在游戏程序旁放置 `version.dll` 和 `RTXMFG-XeSS` 目录。重启游戏后按 Backspace，可在 XeMFG 菜单中查看输入和运行状态。部分游戏只加载上游列出的其他文件名，管理器的独立部署目前只覆盖能加载 `version.dll` 的游戏。插件路线复用已安装的宿主，保留玩家的其他 INI 设置。[上游逐游戏加载兼容表](https://github.com/dashdogy/MFG-Unlocker/blob/v1.7.2/docs/compatibility.md#games)
+NeuralFrame 的[实验性场景输入](https://github.com/dashdogy/MFG-Unlocker/blob/v1.8.1/docs/scene-feed.md)需要手动选择，即使它是唯一可用的方案。RTX 需要完整的 1.8.0 或 1.8.1 发布包，其中的 `RTXMFG-Streamline` 含 `sl.interposer.dll` 和两份许可说明。AMD 和 Intel 使用 `RTXMFG-XeSS` 下的 Intel XeSS SDK 3.0.2 帧生成与低延迟运行库。这条路线目前仅开放 64 位 DX11 和 DX12 游戏，模拟器不在支持范围内。
+
+1.8.0 和 1.8.1 在游戏程序旁的 `MFG-Unlocker` 子目录保存 `RTXMFG-Universal.json` 和 `RTX40MFG-UI.ini`。切换版本前请退出游戏。若新旧位置有同名配置冲突，先分别备份并确认需要保留的文件，再重新预览。游戏内关闭 XeMFG 后，配置中的 `xemfgFrames=1` 表示关闭。
+
+常规独立 XeMFG 会在游戏程序旁放置 `version.dll` 和 `RTXMFG-XeSS` 目录。重启游戏后按 Backspace，可在 XeMFG 菜单中查看输入和运行状态。部分游戏只加载上游列出的其他文件名，管理器的独立部署目前只覆盖能加载 `version.dll` 的游戏。插件路线复用已安装的宿主，保留玩家的其他 INI 设置。[上游逐游戏加载兼容表](https://github.com/dashdogy/MFG-Unlocker/blob/v1.7.2/docs/compatibility.md#games)
 
 独立 XeMFG 无法读取内置的 FSR 2 或 FSR 3.0。OptiFG 对旧 FSR 的自动识别要求匹配的超分库和 DX12 后端。静态集成、DX11 版 XeSS 或单独的 FG 库都不足以确认该路线。DX12 的 XeMFG 还需要显卡和驱动支持 Shader Model 6.4。缺少深度或合适的运动矢量时，实际补帧可能无法启动。缺少无 HUD 画面时，界面会随场景一起插值。[OptiFG 如何读取超分输入](https://github.com/Dagherbou/OptiScaler_DLSSNR/blob/v0.2.0-patch1/OptiScaler/inputs/FG/Upscaler_Inputs_Dx12.cpp) · [XeMFG 输入与限制](https://github.com/dashdogy/MFG-Unlocker/blob/v1.7.2/docs/xemfg.md) · [OptiScaler 宿主要求](https://github.com/dashdogy/MFG-Unlocker/blob/v1.7.2/docs/optiscaler.md) · [AMD AFMF 条件](https://www.amd.com/en/products/software/adrenalin/afmf.html)
 
@@ -146,13 +159,13 @@ Encore 用于 Windows 上的 64 位离线 RTX 游戏，支持 DX11、DX12 和 Vu
 3. sm86 的四项原生运行库更新默认关闭。SR、RR、FG 的 310.9.16 版本直接取自 [NVIDIA DLSS](https://github.com/NVIDIA/DLSS/tree/9981c6350dc58c0ce21f024fd65e31e851c31689)。Streamline 2.14.16 使用 [RankFTW 精简包](https://github.com/RankFTW/rhi-repo/releases/tag/streamline-2.14.16.0-v2)，其中 11 个 DLL 逐个与 [NVIDIA SDK](https://github.com/NVIDIA-RTX/Streamline/releases/tag/v2.14.16) 比对，许可从上游获取。
 4. 若定制渠道暂时不可用，组件页会保留上次记录并标明刷新情况。原包仍可检索。已由其他管理器接管的文件继续按原规则保护。
 
-### 下载、入库与历史版本
+### 下载、入库与其他版本
 
 页面顶部的「公共索引」统计远端发布记录，包含仅提供说明的历史版本。列表会把发布记录与软件配套包、本机已有版本合并。分类栏的「全部」包含软件内置组件，右侧的「显示」只统计当前筛选范围，默认折叠软件内置组件。点击「软件内置」可单独查看，也可以在列表底部选择「显示软件内置组件」。
 
 | 入口 | 用途 |
 | --- | --- |
-| 组件 → 检查更新 | 默认读取[公共版本索引 v2](https://raw.githubusercontent.com/lxl2000927/NeuralFrame/component-index/versions-v2.json)，无需登录。旧客户端仍可读取 [v1 索引](https://raw.githubusercontent.com/lxl2000927/NeuralFrame/component-index/versions-v1.json)。索引计划每两小时生成一次，页面分别显示生成和检查时间。展开「历史版本」查看同一组件的其他构建。 |
+| 组件 → 检查更新 | 默认优先读取公共版本索引 v3，无需登录。某个来源暂时不可用时，其他来源仍可更新。将鼠标移到「公共索引」查看异常来源及上次成功时间，展开「其他版本」查看其余构建。 |
 | 下载源设置 → 版本查询 | 需要直接查询上游时，可选填自己的 GitHub Token。只需公共仓库的读取权限。验证通过后，Token 仅加密保存在本机，只用于 GitHub API 的额度和版本查询。可随时更换或移除。 |
 | 下载入库 / 导入 | 为本机组件库准备发布包、单个 DLL 或插件。导入时先选组件类型，再选文件。进入对应游戏的「组件与版本」选择要应用的版本。 |
 | 下载源设置 | 无镜像时直连 GitHub。填写自定义镜像前缀后选择「GitHub 优先」或「镜像优先」，首选源失败时回退。文件身份仍依官方元数据和本版固定清单核对。 |
@@ -161,18 +174,35 @@ Encore 用于 Windows 上的 64 位离线 RTX 游戏，支持 DX11、DX12 和 Vu
 | 组件 → 删除版本 | 勾选一个或多个本地版本，再点击「删除所选版本」。列表会标出受保护的版本；游戏选择、部署或回滚记录正在引用的版本无法删除。 |
 | 附加组件 | 添加自己的 `.addon` 或 `.addon64`，填写名称、标签与说明。同名文件一次可启用一个；下次通过 64 位「原生 DLSS + ReShade」安装时附带。移除条目会保留原文件。 |
 
-短时间重复检查会复用本机结果。公共索引失效或超过 24 小时时，程序会尝试匿名查询。若已设置 Token，程序优先查询上游，用公共索引补齐查询失败的仓库。遇到限流时会尽量从发布页核对最新版本，并保留已缓存的历史记录。仅有发布记录、缺少校验值的版本仍无法直接下载。
+短时间重复检查会复用本机结果。若 v3 尚未发布、校验失败或整体超过 24 小时，程序会尝试[兼容索引 v2](https://raw.githubusercontent.com/lxl2000927/NeuralFrame/component-index/versions-v2.json)，再尝试直接查询或保留本机缓存。单个来源过期时，其历史记录会标记为旧数据。若已设置 Token，程序优先查询上游，用公共索引补齐查询失败的仓库。遇到限流时会尽量从发布页核对最新版本，并保留已缓存的历史记录。仅有发布记录、缺少校验值的版本仍无法直接下载。
 
 #### 版本核验
 
-检查更新时，已知版本会标明「下载后可在游戏页选择」，需要检查实际文件的版本标为「下载后自动核验」。核验通过后可到游戏页选版，待适配的版本可在详情中查看原因。确认游戏的部署预览后才写入游戏目录。
+组件列表优先展示当前筛选范围内程序已支持的最新稳定版。展开「其他版本」后，首行和下载目标保持不变。若上游发布了更高的版本，但软件尚未验证，会单独提示「另有更新未验证」。同一版本号可能有不同来源、语言或用途，选用前请核对具体构建。列表首行只决定优先展示哪一版，各游戏仍按各自的路线和偏好选版。
+
+- 「程序已支持」表示 NeuralFrame 已知道如何部署该构建。能否在某款游戏中选用，还取决于路线、显卡和目标文件。
+- 「下载后自动核验」适用于已有核验规则的版本。下载后会检查实际文件，核验失败时可在详情查看原因。
+- 「未验证」表示 NeuralFrame 尚未核对该构建的部署条件。你在本机试用成功不会改变这个标记。要确认某次运行加载了什么，请查看游戏页的「运行诊断」。
+- 配套文件随相应路线一起准备。预发布版、已撤回版本和过期来源中的新记录不会自动替换稳定版。
+
+#### 为每款游戏选择版本
+
+打开「游戏 → 组件与版本」，在「自定义组件版本」或「引擎与 OptiScaler 版本策略」中选择。
+
+| 策略 | 下次预览时如何选择 |
+| --- | --- |
+| 跟随推荐组合 / 跟随推荐 | 使用当前路线的推荐组合。清除版本指定不会立即还原游戏文件。 |
+| 跟随最新兼容 | 从符合这款游戏部署条件的稳定版中选取最新构建。刷新组件库不会自行替换游戏文件。 |
+| 固定版本 | 选择具体构建。指定版本不可用时会提示重新选择。 |
+
+可替换文件的「仅保存策略」只保存本游戏的偏好。引擎和 OptiScaler 在选择时保存偏好。未缓存的可选版本会先请求下载，核验后再生成预览。核对目标游戏、文件和版本，确认后才会写入。预览后若目标版本或偏好改变，请重新预览。若要把动态选择存为可分享的预设，先应用该选择，或改选已缓存的具体版本。
 
 组合按游戏路线选择。例如在「XeMFG 独立帧生成」中，可同时选择支持 XeMFG 的 MFG 引擎和已核验的 Intel XeSS 帧生成与 XeLL 版本。「XeMFG · OptiScaler 插件」使用宿主的配套文件。若草稿里选的引擎或 SDK 已从组件库删除，重新选择本地版本或推荐组合后即可预览。
 
 - DLSS SR、FG、RR 的 310.9 系列补丁会核对来源、实际文件版本和加载接口。原生 FG、RR 还要匹配游戏上的原生 DLL。固定配套的多帧生成路线继续检查自己的支持范围。
 - 独立 XeMFG 支持选择同一 Intel XeSS SDK 3.0 系列中经核验的 XeSS 帧生成与 XeLL 组合。检查覆盖两份 DLL、公共接口头文件和随包许可。XeMFG 的 OptiScaler 插件路线使用游戏宿主的运行库。
-- Feeder 1.17 和 1.19 系列会比对客户端、宿主、着色器、辅助插件和 Vulkan 层。功能文件一致的重打包版本可选用对应运行库组合，协议或文件有变化时显示待适配。Streamline 历史包可在组件页查看及留存。
-- RenoDX 神经渲染和多通道插件会核对插件指纹和包内文件。仅调整说明文件的重打包版本可在对应游戏中选择，插件本体或依赖变化则显示待适配。游戏页会把部署文件完全相同的已核验版本列在同一选项中。
+- Feeder 1.17 和 1.19 系列会比对客户端、宿主、着色器、辅助插件和 Vulkan 层。功能文件一致的重打包版本可选用对应运行库组合，协议或文件有变化时标为「未验证」或显示核验失败原因。Streamline 历史包可在组件页查看及留存。
+- RenoDX 神经渲染和多通道插件会核对插件指纹和包内文件。仅调整说明文件的重打包版本可在对应游戏中选择，插件本体或依赖变化则标为「未验证」或显示核验失败原因。游戏页会把部署文件完全相同的已核验版本列在同一选项中。
 
 配套包的来源、大小和 SHA-256 记录在清单中。检查更新可发现其他发布版本，文件核验结果决定能否在游戏页选用。清除自定义版本指定后，下次应用会恢复跟随推荐组合。[配套包清单](../src/core/runtime-catalog.json) · [版本发现规则](../src/core/component-definitions.js) · [版本身份与适配](../src/core/component-compatibility.js)
 
@@ -184,13 +214,13 @@ Encore 用于 Windows 上的 64 位离线 RTX 游戏，支持 DX11、DX12 和 Vu
 | DLSS 帧生成（FG） · `nvngx_dlssg.dll` | 在受支持的路线中生成中间帧。原生路线需要游戏的 DLSS-G 接口提供运动矢量、深度等输入。与 SR 分开记录，可在游戏页分别核对磁盘版本。 | NVIDIA 提供运行库，RankFTW 发布库提供部分可发现版本。[NVIDIA DLSS](https://github.com/NVIDIA/DLSS) · [组件发布源](https://github.com/RankFTW/rhi-repo/releases) |
 | DLSS 光线重建（RR） · `nvngx_dlssd.dll` | 在游戏接入 RR 时重建有噪声的光追画面。原生游戏可选择已核验的 310.9 系列运行库，固定配套路线使用各自的组合。 | [NVIDIA DLSS](https://github.com/NVIDIA/DLSS) · [RankFTW 历史包](https://github.com/RankFTW/rhi-repo/releases?q=dlssd) · [本版配套清单](../src/core/runtime-catalog.json) |
 | NVIDIA Streamline · `sl.interposer.dll`、`sl.common.dll` 等 | 在游戏与各功能运行库间传递输入。DLSS-G 模块负责接入补帧，Reflex 和 PCL 模块按路线配套。管理器按组合处理 2.13 与 2.14.16。 | [NVIDIA Streamline](https://github.com/NVIDIA-RTX/Streamline) · [DLSS-G 集成说明](https://github.com/NVIDIA-RTX/Streamline/blob/v2.14.16/docs/ProgrammingGuideDLSS_G.md) |
-| DLSS 神经渲染（NR） · `nvngx_dlssnr.dll` | 由兼容插件调用模型处理画面。选择时同时核对发布者、DLL 指纹和 GPU 架构；同名模型可能包含不同内核。 | [SmarterGamers 发布包](https://github.com/SmarterGamers/SmarterGamers-DLSS5-Swapper/releases) · [RankFTW 发布包](https://github.com/RankFTW/rhi-repo/releases) · [模型目录](../src/core/neural-models.js) |
+| DLSS 神经渲染（NR） · `nvngx_dlssnr.dll` | 由兼容插件调用模型处理画面。选择时同时核对发布者、DLL 指纹和 GPU 架构；同名模型可能包含不同内核。 | [NeuralFrame 配套包清单](../src/core/runtime-catalog.json) · [RankFTW 发布包](https://github.com/RankFTW/rhi-repo/releases) · [模型目录](../src/core/neural-models.js) |
 
 #### 模型列表怎么看
 
 | 界面中的模型 | 版本身份与适用范围 |
 | --- | --- |
-| 310.8.SF-v2 · SmarterGamers / RankFTW | 两个独立文件，目录中的 DLL 版本分别为 310.8.0.0、310.8.2.0。均记录 sm_75、86、89、120，归档和 DLL 各有自己的指纹。 |
+| 310.8.SF-v2 · NeuralFrame / RankFTW | NeuralFrame 的配套包 `nr-3108` 沿用原模型 ID 和文件指纹，详情保留 [SmarterGamers 上游署名](https://github.com/SmarterGamers/SmarterGamers-DLSS5-Swapper)。配套包和 RankFTW 版的 DLL 版本分别为 310.8.0.0、310.8.2.0。均记录 sm_75、86、89、120，归档和 DLL 各有自己的指纹。 |
 | 310.9.16 · RankFTW | 独立的 NR 模型，目录记录以上四种架构。选择同版本号的 SR 或 FG 运行库需要到运行库设置中操作。 |
 | 310.8.0-RTX40 / 310.8.SF | 早期 Ada 移植版的目录记录为 sm_89、120；ShortFuse v1 另有 sm_75、86。可通过本地导入识别对应文件。 |
 | 310.8.Lecram / 310.8.0 Stock | 目录标为 Blackwell sm_120。Stock 条目没有固定 DLL 指纹，遇到只有目录记录的模型，以实际文件检查和游戏页的适配结果为准。 |
@@ -202,15 +232,15 @@ Encore 用于 Windows 上的 64 位离线 RTX 游戏，支持 DX11、DX12 和 Vu
 | RenoDX 神经渲染插件 | `renodx-dlss5.addon64` 在 ReShade 路线中调用 NR 模型，提供结构、色调、遮罩等画面控制。配套 8.5.0-rc10，模型单独选。 | ShortFuse 维护实现，RankFTW 提供构建。[RenoDX](https://github.com/clshortfuse/renodx) · [8.5.0-rc10](https://github.com/RankFTW/rhi-repo/releases/tag/renodx-dlss5-8.5.0-rc10) |
 | RenoDX 多通道插件 / DLSS Tool | `renodx-dlss.addon64` 为多通道处理或适配的呈现路线提供另一种入口。配套 SF 26.1003.2350，游戏页依 EXE 位数和 API 列出路线。 | [ShortFuse / RenoDX](https://github.com/clshortfuse/renodx) · [RankFTW 多通道构建](https://github.com/RankFTW/rhi-repo/releases/tag/renodx-dlss-SF-26.1003.2350) |
 | MFG 多帧生成插件 · RenoDX | `renodx-mfgunlock.addon64` 通过 ReShade 插件管理社区补帧。配套 1.5.5。RTX 20–40 的支持依后端和游戏而异，RTX 50 使用原生 MFG 控制。详情中的测试机型与驱动对应具体版本。 | [mavismmg / MFGAdaUnlock-RenoDx](https://github.com/mavismmg/MFGAdaUnlock-RenoDx) · [1.5.5 版本说明](https://github.com/mavismmg/MFGAdaUnlock-RenoDx/blob/1.5.5/docs/releases/1.5.5.md) |
-| MFG 多帧生成插件 · Universal | `MFGUnlocker.dll` 提供独立加载、游戏内补帧控制和部分路线的 NR。《鸣潮》推荐 1.7.2，保留原游戏运行库。OptiScaler 的 DLSS MFG 插件有单独的 1.7.0 配套包；XeMFG 默认使用 1.7.2。下载 1.7.3 后，可在《鸣潮》独立加载器、独立 XeMFG 和 XeMFG 的 OptiScaler 插件路线中选择。 | [1.7.3](https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.3) · [dashdogy / MFG-Unlocker 1.7.2](https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.2) · [1.7.0](https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.0) |
+| MFG 多帧生成插件 · Universal | `MFGUnlocker.dll` 提供独立加载、游戏内补帧控制和部分路线的 NR。《鸣潮》推荐 1.7.2，保留原游戏运行库。OptiScaler 的 DLSS MFG 插件有单独的 1.7.0 配套包；XeMFG 默认使用 1.7.2。《鸣潮》独立加载器、独立 XeMFG 和 XeMFG 的 OptiScaler 插件路线均可手动选择已验证的 1.7.3、1.8.0 或 1.8.1。实验性场景输入需选择已验证且支持该功能的 1.8 系列包。 | [1.8.1](https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.8.1) · [1.8.0](https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.8.0) · [1.7.3](https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.3) · [dashdogy / MFG-Unlocker 1.7.2](https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.2) · [1.7.0](https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.0) |
 | Intel XeSS 帧生成与 XeLL | SDK 3.0.2 的 `libxess_fg.dll` 提供 XeFG 帧生成，`libxell.dll` 提供低延迟运行库。独立 XeMFG 搭配 MFG Unlocker 工作；插件模式还须识别可用的 OptiScaler 10 宿主与配套 Intel 文件。Radeon 能否使用取决于游戏开放的输入。 | [Intel XeSS SDK 3.0.2](https://github.com/intel/xess/releases/tag/v3.0.2) · [XeMFG 接入说明](https://github.com/dashdogy/MFG-Unlocker/blob/v1.7.2/docs/xemfg.md) |
-| ANR FG · 完整包 | 带宿主、ANR 提供程序、模型与配置。0.1.9 配套 B20，目标是有原生 DLSS-G 输入的 64 位 DX12 / Vulkan 游戏。支持的 Radeon 等 FP16 显卡可使用 ANR 补帧；联用 DLSS 神经渲染还须原生 DLSS 超分和兼容 NVIDIA GPU。 | [apex-compute / ANR](https://github.com/apex-compute/ANR) · [B20 完整包与插件包](https://github.com/apex-compute/ANR/releases/tag/FG-V.B20) |
+| ANR FG · 完整包 | 带宿主、ANR 提供程序、模型与配置。0.2.0 配套 B20，目标是有原生 DLSS-G 输入的 64 位 DX12 / Vulkan 游戏。支持的 Radeon 等 FP16 显卡可使用 ANR 补帧；联用 DLSS 神经渲染还须原生 DLSS 超分和兼容 NVIDIA GPU。 | [apex-compute / ANR](https://github.com/apex-compute/ANR) · [B20 完整包与插件包](https://github.com/apex-compute/ANR/releases/tag/FG-V.B20) |
 | ANR FG · OptiScaler Add-on | 同作者的轻量插件包，只补齐 ANR 提供程序与模型。管理器先检查目标 EXE 能加载的现有宿主是否支持自定义提供程序。完整包和 Add-on 分别记录 B01–B20 历史。 | [apex-compute / ANR 发布历史](https://github.com/apex-compute/ANR/releases) |
-| Dlssg_for_sm86 · 标准版 | 适用于有 DLSS-G 输入的 64 位 DX12 游戏。新配置默认选择作者的 0.4.3-bugfix2。0.4.3、0.4.2 原版和同版本定制包可单独选择。回退到 0.4.2 时隐藏新版专有的补帧质量、光线重建和扩展超分选项。 | [sdli1995 原包](https://github.com/sdli1995/dlssg_for_sm86/releases/tag/0.4.3-bugfix2) · [RTX-FG-Manager 定制包](https://github.com/pandaligx/RTX-FG-Manager/releases/tag/payloads) |
+| Dlssg_for_sm86 · 标准版 | 适用于有 DLSS-G 输入的 64 位 DX12 游戏。新配置默认选择作者的 0.4.3-bugfix2。也可选择 0.4.3、0.4.2 原版。已使用 RTXManager 标准版的游戏可在原程序上继续修改参数、切换到原版或还原。组件库仅在本地保留缓存时展示旧版，切换后无法重新选择旧定制版。回退到 0.4.2 时隐藏新版专有的补帧质量、光线重建和扩展超分选项。 | [sdli1995 原包](https://github.com/sdli1995/dlssg_for_sm86/releases/tag/0.4.3-bugfix2) · [历史定制包来源](https://github.com/pandaligx/RTX-FG-Manager/releases/tag/payloads) |
 | Dlssg_for_sm86 R3 · 三角洲 / 迈尔斯 | 默认配套 `0.4.2+rtxfg.3`，也可下载并选择 `0.4.3+rtxfg.1`。三角洲渲染程序可走 DX12 或 Vulkan，使用私有运行库。Steam 版《迈尔斯》走 DX12，并可同步该游戏的 NVIDIA 倍率。Pipo sm86-10 另有独立的版本资料。 | [pandaligx / RTX-FG-Manager](https://github.com/pandaligx/RTX-FG-Manager/releases/tag/payloads) · [Pipo 独立发布](https://github.com/pipotoufikxyz-lgtm/dlssg_for_sm86-MFG-version/releases/tag/sm86-10) |
-| XeMFG 配套 OptiScaler 10 宿主 | 从作者的 MFG 1.7.2 配套发布获取 DLL、许可和源码说明。仅在勾选「同步更新已识别的 OptiScaler 宿主」时才替换。旧版已验证的签名宿主仍可识别。 | [dashdogy / OptiScaler](https://github.com/dashdogy/OptiScaler/releases/tag/mfgunlocker-v1.7.2) |
+| XeMFG 配套 OptiScaler 10 宿主 | 从作者的 MFG 1.7.2 配套发布获取 DLL、许可和源码说明。仅在勾选「同步更新已识别的 OptiScaler 宿主」时才替换。可识别游戏已有的 [1.8.0 配套宿主](https://github.com/dashdogy/OptiScaler/releases/tag/mfgunlocker-v1.8.0) 或 [1.8.1 配套宿主](https://github.com/dashdogy/OptiScaler/releases/tag/mfgunlocker-v1.8.1)，供 DX12 XeFG 使用。这两个宿主不提供 Vulkan XeFG 或旧版 DLSSG 动态倍率功能。 | [dashdogy / OptiScaler](https://github.com/dashdogy/OptiScaler/releases/tag/mfgunlocker-v1.7.2) |
 | RTX Encore | 为缺少原生帧生成的离线 RTX 游戏提供可选后端。可分别配置帧生成、NR 和附加超分。下载 2.5.2 后可在游戏页的 Encore 引擎版本中选择。默认推荐 2.5.1，修复部分 DX12 游戏在 ReShade 与 DLSS 超分并用时启动崩溃。自 2.5.0 起支持 MWSR、NIS、FSR 1 和空间抗锯齿；2.3.0、2.4.1、2.4.2 保留各自支持的设置。 | SilyNoMeta 发布原始引擎包。[2.5.2](https://github.com/SilyNoMeta/rtx-encore/releases/tag/v2.5.2) · [RTX Encore 2.5.1](https://github.com/SilyNoMeta/rtx-encore/releases/tag/v2.5.1) · [本项目接入范围](#rtx-encore-部署指南) |
-| OptiScaler · DLSS-NR / Pre-SR Multipass | 默认构建仍为 0.2.0-patch1，保留 0.1.1.5 和 0.8.92-presr。0.9.97、0.10.0、0.10.10 和 0.10.11 均可选 ShyVortex 原版或 RTXManager 简体中文菜单版。选择原版后可在应用内用中文调整参数，游戏内菜单保持原样。首次安装这些版本时默认关闭神经渲染，可在游戏页另选模型。 | [Dagherbou](https://github.com/Dagherbou/OptiScaler_DLSSNR) · [Pre-SR Multipass](https://github.com/jlrouzies-fr/OptiScaler-DLSSNR-PreSR-Multipass) · [ShyVortex](https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/releases/tag/v0.10.11) · [简体中文菜单版](https://github.com/pandaligx/RTX-FG-Manager/releases/tag/payloads) |
+| OptiScaler · DLSS-NR / Pre-SR Multipass | 默认构建仍为 0.2.0-patch1，保留 0.1.1.5 和 0.8.92-presr。0.9.97、0.10.0、0.10.10、0.10.11 和 0.10.16 均可选 ShyVortex 原版或 RTXManager 简体中文菜单版。0.10.17 仅提供 ShyVortex 原版。选择原版后可在应用内用中文调整参数，游戏内菜单保持原样。首次安装这些版本时默认关闭神经渲染，可在游戏页另选模型。 | [Dagherbou](https://github.com/Dagherbou/OptiScaler_DLSSNR) · [Pre-SR Multipass](https://github.com/jlrouzies-fr/OptiScaler-DLSSNR-PreSR-Multipass) · [ShyVortex](https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/releases/tag/v0.10.17) · [简体中文菜单版](https://github.com/pandaligx/RTX-FG-Manager/releases/tag/payloads) |
 | OptiFG · AMD FSR 帧生成 | 使用已识别 OptiScaler 宿主随附的 AMD 运行库。64 位 DX12 游戏开启宿主能读取的时间超分后，管理器配置 Upscaler 输入和 FSR FG 输出。该路线复用已有文件。 | [OptiScaler 宿主配置](https://github.com/Dagherbou/OptiScaler_DLSSNR/blob/v0.2.0-patch1/OptiScaler.ini) · [本项目游戏条件](#游戏适配与补帧路线) |
 | AFMF · 驱动补帧 | AMD 驱动直接生成中间帧。符合条件时游戏页提供 AMD Software 设置指引，开关由用户在驱动里按游戏设置。 | [AMD Fluid Motion Frames](https://www.amd.com/en/products/software/adrenalin/afmf.html) |
 
@@ -285,22 +315,27 @@ Encore 用于 Windows 上的 64 位离线 RTX 游戏，支持 DX11、DX12 和 Vu
 | 独立 XeMFG · 接入方式 | RTX 20–50、DX12 且检测到原生 Streamline 帧生成时可选。自动模式优先使用游戏里的帧生成开关。兼容模式写入 `xemfgStreamline=2`，使用交换链。选回自动会移除这一覆盖值。 |
 | sm86 · 更新游戏现有运行库 | SR、RR、FG、Streamline 四项默认关闭。勾选后按所选 EXE 寻找原件，在预览中列出变更。Streamline 会在已集成的目录中补齐依赖插件和许可说明。取消某项再应用可单独还原，三角洲的私有文件单独管理。 |
 | Steam 版《迈尔斯》· R3 倍率 | 例如 4× 会将 `MaxGeneratedFrames` 和该游戏 NVIDIA 配置的插入帧数设为 3。「跟随驱动默认」写入 0 并交还原驱动值。还原时会保留玩家之后在驱动中改过的数值。 |
-| XeMFG 插件 · 更新宿主 | 默认复用游戏现有的 OptiScaler 10。勾选后备份识别到的宿主主 DLL，并在原加载位置安装 1.7.2 配套版本。完整还原会恢复原宿主。 |
+| XeMFG 插件 · 更新宿主 | 默认复用游戏现有的 OptiScaler 10。勾选后备份识别到的宿主主 DLL，并在原加载位置安装 1.7.2 配套版本。已有 1.8.0 或 1.8.1 配套宿主时保留现有文件，管理器不会自动降级。完整还原会恢复原宿主。 |
 | XeMFG 插件 / OptiFG · 输入和输出 | 插件使用 OptiScaler 的 Upscaler 输入，输出分别为 Intel XeFG 或 AMD FSR FG。在游戏中启用宿主可读取的时间超分，用 Insert 打开宿主菜单查看状态和调节其提供的选项。OptiFG 会关闭宿主已启用的 DLSS NR，并在自动或 DLSS 超分后端上改用 FidelityFX。 |
+| MFG 场景输入 · 初始固定倍率 | 可保持游戏内设置，或指定 2×–6×。按 Backspace 核对实际状态。场景输入需要手动选择支持该功能的已验证版本，首次安装不会自动套用。 |
 | AFMF | 由 AMD Software 按游戏启停，管理器提供符合条件时的入口。RX 6000 系列需要独占全屏。 |
 
-[游戏与显卡输入条件](#游戏适配与补帧路线) · [ANR 与 sm86 配置映射](../src/core/optional-graphics.js) · [XeMFG 与 OptiFG 控件](../ui/src/features/FrameGenerationPanel.tsx)
+[游戏与显卡输入条件](#游戏适配与补帧路线) · [ANR 与 sm86 配置映射](../src/core/optional-graphics.js) · [XeMFG、OptiFG 与场景输入控件](../ui/src/features/FrameGenerationPanel.tsx)
 
 ### 鸣潮独立加载
 
-「神经渲染高级参数」控制独立 MFG 插件。桌面端保存后要预览、应用并重启游戏。游戏自带的 SR / FG / Streamline 在对应页面只读。
+若 RTXManager 正在管理加载器、神经渲染模型或共用配置，请先在 RTXManager 中还原对应组件，再到 NeuralFrame 重新预览。旧版 NeuralFrame 已经联动过的安装可以在记录、文件和原始备份核对通过后继续调整或还原。准备组件时如果文件发生变化，本次应用会停止，请先核对变化再重新预览。
+
+「画质与补帧」里的神经渲染区域可以对照配置文件中的「已保存」和当前草稿的「待应用」，查看模型、画质与调校差异。补帧区域保留倍率、使用限制和日志入口，关闭神经渲染也能查看。修改后需预览、应用并重启游戏。
+
+打开「运行诊断」核对本次运行实际加载的组件和回读值。游戏未运行、进程不匹配或记录已过期时，请重新检测。游戏自带的 SR、FG 和 Streamline 保持只读。
 
 | 参数 | 取值与作用 |
 | --- | --- |
 | 神经渲染模型策略 | Model A、B、C，对应引擎策略 0、1、2。实际使用的 `nvngx_dlssnr.dll` 仍由「神经渲染模型」选择。 |
 | 结构强度 / 色调强度 | 各 0–2，界面步长 0.05，档位默认皆为 1。前者调纹理与轮廓处理程度，后者调明暗色调的处理程度。 |
 | 人物强度 / 人物遮罩 | 强度 −1–2，步长 0.05；档位默认 −1。遮罩开关决定是否单独处理人物区域，手工调整时可在同一人物近景对照。 |
-| 插件诊断日志 | 1.7.1、1.7.2 和 1.7.3 均可记录插件初始化和运行状态。该开关仅保存在本机。 |
+| 插件诊断日志 | 1.7.1、1.7.2、1.7.3、1.8.0 和 1.8.1 均可记录插件初始化和运行状态。该开关仅保存在本机。 |
 | 重置神经渲染调校 | 恢复当前档位的性能和外观默认值。已经调好人物与色调时，可只应用需要改动的参数。 |
 
 [独立路线设置映射](../src/core/wuwa-profile.js) · [界面控件](../ui/src/features/StandaloneTuning.tsx)
@@ -433,6 +468,7 @@ Windows x64 按运行方式选择安装包或便携包。手动下载的文件�
 
 | 版本 | 主要变化 | 完整发行说明 |
 | --- | --- | --- |
+| 0.2.0 | 支持按游戏跟随推荐、跟随最新兼容或固定组件版本，接入 OptiScaler 0.10.16 / 0.10.17 和 MFG Unlocker 1.8.0 / 1.8.1。新增无 DLSS 游戏的实验性场景输入，整合鸣潮参数回读，修复换版、回退与跨游戏状态问题。 | [v0.2.0](https://github.com/lxl2000927/NeuralFrame/releases/tag/v0.2.0) |
 | 0.1.9 | 加强首次备份和还原中断后的文件校验。修复组件停用、游戏切换、目标程序选择、模型索引保存和诊断状态刷新问题。 | [v0.1.9](https://github.com/lxl2000927/NeuralFrame/releases/tag/v0.1.9) |
 | 0.1.8 | 增加安装前检查、部署文件复核和精简诊断报告。改进组件版本来源与限流提示、游戏配置草稿、恢复流程和液态玻璃交互，支持可选后台预下载。 | [v0.1.8](https://github.com/lxl2000927/NeuralFrame/releases/tag/v0.1.8) |
 | 0.1.7 | 修复分项应用回退补帧、多程序撤销、模型预设、Encore 比例和备份状态。支持批量管理组件版本，更新首页导航与 F8 桥接。 | [v0.1.7](https://github.com/lxl2000927/NeuralFrame/releases/tag/v0.1.7) |

@@ -8,7 +8,8 @@ import { sampleTime } from "./RuntimeComparison";
 import { ComponentLink } from "./ComponentLink";
 import { componentForFile, deployedProvider } from "./componentReferences";
 import type { Details, Draft, MfgAdvanced, Model, ResourcePreset, Status } from "../types";
-import { StandaloneStatus } from "./StandaloneStatus";
+import { StandaloneNeuralDiff } from "./StandaloneStatus";
+import { computeStandaloneNeuralProfile, describeStandaloneMfgLimit, type StandaloneNeuralProfile } from "./standaloneProfile";
 import { frameModeLabel } from "./PendingSetting";
 import { PendingFieldFeedback } from "./PendingFieldFeedback";
 import {
@@ -46,17 +47,41 @@ function targetProgram(exePath?: string, pid?: number): Fact {
   return ["目标程序", file ? <span title={exePath}>{file}{pid ? " · PID " + pid : ""}</span> : t("未识别"), !!file];
 }
 
-function MultiplierReading({ dir, exePath, active, onRuntime, showMeasurements, runtime:reading, runtimeContext, returnRevision }: ReadingProps & {
+function MultiplierReading({ dir, exePath, active, onRuntime, showMeasurements, runtime:reading, runtimeContext, returnRevision, protectedGame = false, status, draftMode = "off", mfgSupported = true, mfgIssue, noNvidia = false }: ReadingProps & {
   dir: string;
   exePath?: string;
   active: boolean;
   showMeasurements: boolean;
+  protectedGame?: boolean;
+  status?: Status;
+  draftMode?: string;
+  mfgSupported?: boolean;
+  mfgIssue?: string | null;
+  noNvidia?: boolean;
 }) {
   const now = useVerificationClock(active, [reading?.checkedAt, reading?.mfg.at, reading?.mfg.fpsAt]);
   const { error, busy, refresh } = useRuntimeProbe({ dir, active, target:exePath,
     revision:returnRevision, afterApply:runtimeContext.appliedAt, onRuntime });
   const { matched, other, fresh, running, mfg, fps, fpsPending, fpsExpired, applied } = runtimeReadings(reading, exePath, now, runtimeContext);
   const stale = !!reading && (!fresh || mfg.expired);
+  const liveValid = !error && matched && !stale && mfg.timed;
+  const liveApplied = !error ? applied : undefined;
+  const liveFps = !error ? fps : null;
+  const presentations = liveValid && reading?.mfg.providerPresentations != null ? reading.mfg.providerPresentations : null;
+  const dynamicSupport = liveValid && reading?.mfg.requestedMode === "dynamic"
+    ? (reading.mfg.dynamicSupported == null ? "等待运行库确认" : reading.mfg.dynamicSupported ? "运行库支持" : "当前运行库不支持，未作为动态生效")
+    : null;
+  const limit = protectedGame && status
+    ? describeStandaloneMfgLimit({
+        status,
+        draftMode,
+        mfgSupported,
+        mfgIssue,
+        noNvidia,
+        liveMfg: reading?.mfg,
+        liveTimed: liveValid,
+      })
+    : null;
   // Keep the controls stationary as a sample arrives or expires. Empty values
   // are distinct from a reported 0 FPS or a confirmed 1× reading.
   const waiting = showMeasurements ? "—" : undefined;
@@ -66,20 +91,34 @@ function MultiplierReading({ dir, exePath, active, onRuntime, showMeasurements, 
     : fpsPending ? t(fpsPending)
     : reading?.mfg.state === "active" && !mfg.output ? t("采样时间未确认")
     : t(reading?.mfg.label || "等待本次运行采样"));
+  const sampleTone = error || (matched && !stale && reading?.mfg.state === "error")
+    ? "danger"
+    : liveValid && reading?.mfg.state === "limited"
+      ? "warn"
+      : !error && mfg.output
+        ? "ok"
+        : "muted";
+  const rows: Fact[] = [
+    targetProgram(exePath, !error && matched ? reading?.process?.pid : undefined),
+    ["补帧采样", <span className="sample-actions">
+      <span aria-live="polite" data-copyable={!!error || !!other}>{label}</span>
+      {reading && !error && <small title={dateTime(reading.checkedAt)}>{sampleTime(reading.checkedAt)}</small>}
+      <button type="button" disabled={busy} onClick={refresh}>{t("刷新检测")}</button>
+    </span>,
+      false, sampleTone],
+    ["插件接受", liveApplied ? frameModeLabel(liveApplied) : waiting, false, liveApplied ? undefined : "muted"],
+    ...(protectedGame ? [
+      ["实际呈现", presentations != null ? t("{0} 帧", [presentations]) : waiting, false, presentations != null ? "ok" : "muted"] as Fact,
+      ["动态补帧支持", dynamicSupport ? t(dynamicSupport) : waiting, false,
+        dynamicSupport === "运行库支持" ? "ok" : dynamicSupport?.includes("不支持") ? "warn" : "muted"] as Fact,
+    ] : []),
+    ["基础 / 插件输出 FPS", liveFps ? liveFps.source.toFixed(1) + " → " + liveFps.output.toFixed(1) : !error && fpsExpired ? t("帧率采样已过期") : waiting, !!liveFps, liveFps ? undefined : "muted"],
+    ["采样输出比", liveFps?.ratio ? "≈ " + liveFps.ratio.toFixed(2) + "×" : waiting, !!liveFps?.ratio, liveFps?.ratio ? "ok" : "muted"],
+    ...(limit ? [["倍率限制", t(limit.text, limit.params), false, limit.tone] as Fact] : []),
+  ];
   return (
     <div className="multiplier-reading">
-      <Facts rows={[
-        targetProgram(exePath, matched ? reading?.process?.pid : undefined),
-        ["补帧采样", <span className="sample-actions">
-          <span aria-live="polite" data-copyable={!!error || !!other}>{label}</span>
-          {reading && <small title={dateTime(reading.checkedAt)}>{sampleTime(reading.checkedAt)}</small>}
-          <button type="button" disabled={busy} onClick={refresh}>{t("刷新检测")}</button>
-        </span>,
-          false, error || (matched && !stale && reading?.mfg.state === "error") ? "danger" : mfg.output ? "ok" : "muted"],
-        ["插件接受", applied ? frameModeLabel(applied) : waiting, false, applied ? undefined : "muted"],
-        ["基础 / 插件输出 FPS", fps ? fps.source.toFixed(1) + " → " + fps.output.toFixed(1) : fpsExpired ? t("帧率采样已过期") : waiting, !!fps, fps ? undefined : "muted"],
-        ["采样输出比", fps?.ratio ? "≈ " + fps.ratio.toFixed(2) + "×" : waiting, !!fps?.ratio, fps?.ratio ? "ok" : "muted"],
-      ]}/>
+      <Facts rows={rows}/>
     </div>
   );
 }
@@ -101,7 +140,7 @@ export function Modes({ label, value, options, onChange, disabledValues = [] }: 
   </div>;
 }
 
-export function GraphicsPanels({ status, details, exePath, base, draft, onChange, onApply, gameDir, active = true, onRuntime, runtime, runtimeContext, returnRevision, neuralAdvanced, advancedDraft, engineControl, selectedEngineName, alternative, onResetTuning, resetPending, mfgSupported = true, mfgIssue, neuralApplyIssue, mfgApplyIssue, nativeDlss, nrRoute, hostStack = false, modelOverrideNote }: ReadingProps & {
+export function GraphicsPanels({ status, details, exePath, base, draft, onChange, onApply, gameDir, active = true, onRuntime, runtime, runtimeContext, returnRevision, neuralAdvanced, advancedDraft, standaloneNeural: providedStandaloneNeural, engineControl, selectedEngineName, alternative, onResetTuning, resetPending, mfgSupported = true, mfgIssue, neuralApplyIssue, mfgApplyIssue, nativeDlss, nrRoute, hostStack = false, modelOverrideNote }: ReadingProps & {
   status: Status; details?: Details; exePath?: string; base?: Draft | null; draft: Draft;
   onChange: (patch: Partial<Draft>) => void;
   onApply: (scope: "neural" | "mfg") => void;
@@ -111,6 +150,7 @@ export function GraphicsPanels({ status, details, exePath, base, draft, onChange
   active?: boolean;
   neuralAdvanced?:ReactNode; engineControl?:ReactNode; onResetTuning?:()=>void; resetPending?:boolean;
   advancedDraft?: MfgAdvanced;
+  standaloneNeural?: StandaloneNeuralProfile | null;
   selectedEngineName?:string; mfgSupported?:boolean; mfgIssue?:string|null; nativeDlss?:boolean; nrRoute?:string; hostStack?:boolean;
   alternative?:{ controls:ReactNode; details:ReactNode; neuralControl?:ReactNode; supportedModes:string; blocked:boolean; blockedReason?:string };
   modelOverrideNote?: { current: string; pinned: boolean; pending?: string; willReplace?: boolean; onOpenComponents: () => void; onClearPending: () => void };
@@ -126,17 +166,11 @@ export function GraphicsPanels({ status, details, exePath, base, draft, onChange
   const blackwell = mfg?.gpuSupport?.nativeX3X4 === true;
   const autoTier = resolveDraftResourceTier(status, "auto");
   const effectiveTier = resolveDraftResourceTier(status, draft.resourcePreset);
-  const profile = status.standaloneProfile;
-  const target = {...(resetPending ? profile?.defaults ?? profile?.target : profile?.target)};
-  if (resetPending || draft.resourcePreset !== (base?.resourcePreset ?? status.resourcePreset)) {
-    target.dlss5ResolutionScale = effectiveTier === "full" ? 100 : 75;
-    target.dlss5ResolutionScaleAuto = false;
-  }
-  for (const [field, setting] of Object.entries({model:"dlss5Model", structure:"dlss5StructureIntensity",
-    tone:"dlss5ToneIntensity", characterMask:"dlss5CharacterMask", character:"dlss5CharacterIntensity"} as const)) {
-    const value = advancedDraft?.[field as keyof MfgAdvanced];
-    if (value !== undefined) target[setting] = value;
-  }
+  const standaloneNeural = providedStandaloneNeural !== undefined
+    ? providedStandaloneNeural
+    : (protectedGame && status.standaloneProfile
+      ? computeStandaloneNeuralProfile({ status, base, draft, advancedDraft, resetPending, targetInspected })
+      : null);
   const singlePassResource = Boolean(protectedGame || onResetTuning);
   const resourceTierSummary = workingResolution(effectiveTier, !protectedGame);
   const resourceModePrefix = draft.resourcePreset === "auto"
@@ -150,7 +184,7 @@ export function GraphicsPanels({ status, details, exePath, base, draft, onChange
   const neuralUnavailable = noNvidia || (protectedGame && !mfgSupported);
   const models = [...(nr?.availableModels || [])];
   if (!models.some(item => item.id === "310.8.SF-v2")) {
-    models.push({id:"310.8.SF-v2",name:"310.8.SF-v2 · SmarterGamers",role:"latest_compatible",downloadable:true,architectures:["75","86","89","120"]});
+    models.push({id:"310.8.SF-v2",name:"310.8.SF-v2 · NeuralFrame",role:"latest_compatible",downloadable:true,architectures:["75","86","89","120"]});
   }
   if (targetInspected && model?.id && !models.some(item => item.id === model.id)) models.push(model);
   const recommendedId = recommendedNeuralModelId(nr,gpu?.architecture?.sm);
@@ -304,7 +338,7 @@ export function GraphicsPanels({ status, details, exePath, base, draft, onChange
     ["支持模式", alternative?.supportedModes || t(noNvidia || !mfgSupported ? "暂无可用倍率" : detectedModes)],
     savedModeFact,
   ];
-  if (shouldShowMfgTargetProgram({ protectedGame, gameDir, exePath, status, details })) {
+  if ((!targetInspected || !gameDir) && shouldShowMfgTargetProgram({ protectedGame, gameDir, exePath, status, details })) {
     mfgFacts.push(targetProgram(exePath));
   }
   const compatibility = targetInspected && (
@@ -435,6 +469,7 @@ export function GraphicsPanels({ status, details, exePath, base, draft, onChange
           : <p className="module-note">{t("神经渲染模型与下方共享底层运行库独立选择。选项是待应用配置，进入游戏后才能验证加载与效果。")}</p>}
         {protectedGame && !mfgSupported && mfgIssue && <p className="module-note">{t(mfgIssue)}</p>}
         {neuralAdvanced && <fieldset disabled={!!neuralUnavailable}>{neuralAdvanced}</fieldset>}
+        {protectedGame && standaloneNeural && <StandaloneNeuralDiff profile={standaloneNeural} />}
         {!protectedGame && onResetTuning && <section className="module-compat module-advanced" aria-label={t("神经渲染高级微调")}>
           <h3>{t("神经渲染高级微调")}</h3>
           <div className="module-fields">
@@ -476,9 +511,11 @@ export function GraphicsPanels({ status, details, exePath, base, draft, onChange
         <span className={`module-badge ${mfg?.status === "verified" ? "ok" : mfg?.status === "incompatible" ? "warn" : ""}`}>{mfg?.status === "incompatible" && <TriangleAlert size={13} aria-hidden="true"/>}{t(noNativeDlss && !alternative && !showMfgControls ? "当前引擎不可用" : mfg?.statusBadge || "尚未测试")}</span>
       </header>
       {targetInspected && <Facts rows={mfgFacts}/>}
-      {targetInspected && !protectedGame && gameDir && (
+      {targetInspected && gameDir && (
         <MultiplierReading key={gameDir} dir={gameDir} exePath={exePath} active={active} onRuntime={onRuntime}
           runtime={runtime} runtimeContext={runtimeContext} returnRevision={returnRevision}
+          protectedGame={Boolean(protectedGame)} status={status} draftMode={draft.mfgMode}
+          mfgSupported={mfgSupported} mfgIssue={mfgIssue} noNvidia={noNvidia}
           showMeasurements={!!alternative || showMfgControls} />
       )}
       </div>
@@ -580,9 +617,5 @@ export function GraphicsPanels({ status, details, exePath, base, draft, onChange
         </div>}
       </div>
     </section>}
-    {protectedGame && status.standaloneProfile && <StandaloneStatus key={gameDir} dir={gameDir} exePath={exePath}
-      profile={{ ...status.standaloneProfile, target }}
-      enabled={draft.neuralMode !== 'off'} active={active} runtime={runtime} runtimeContext={runtimeContext}
-      returnRevision={returnRevision} onRuntime={onRuntime} />}
   </div>;
 }

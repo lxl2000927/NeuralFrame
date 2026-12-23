@@ -95,7 +95,7 @@ test('payload: verified RR download is reusable after restart and updates only m
   const bad=await f.updates.download(extra.id);
   assert.equal(bad.compatibility.assessment,'unsupported');assert.equal(bad.package.files[0].rel,extra.name);
   assert.ok(!restarted.compatibility(bad.package).ready);
-  await assert.rejects(restarted.validateSelection({'dlss-rr':bad.package.id}),/适配/);
+  await assert.rejects(restarted.validateSelection({'dlss-rr':bad.package.id}),/无法单独替换（验证未通过）/);
 });
 test('payload: an FG patch with changed bytes must pass publisher and PE version checks and cannot feed classic MFG',async t=>{
   const f=fixture(t),name='nvngx_dlssg.dll';
@@ -198,7 +198,7 @@ test('payload: Feeder repacks inherit an exact stack only when the full function
   const other=await f.add('feeder','v1.19.2','DLSS5-Feeder-1.19.2.zip',zip(modified));
   const bad=await f.updates.download(other.id);
   assert.equal(bad.compatibility.assessment,'unsupported');assert.equal(bad.package.files[0].rel,other.name);
-  await assert.rejects(f.library.validateSelection({feeder:good.package.id}),/适配/);
+  await assert.rejects(f.library.validateSelection({feeder:good.package.id}),/在游戏页通过对应安装路线应用/);
   f.archives.clear();
   const again=await f.updates.download(other.id);assert.ok(!again.compatibility.gameSelectable);
   assert.deepEqual(f.updates.status().candidates.map(c=>c.compatibility.assessment),['route','unsupported']);
@@ -214,7 +214,7 @@ test('an unknown SDK series stays downloadable as an archive without offering in
   assert.equal(downloaded.compatibility.assessment,'unsupported');
   assert.equal(downloaded.package.files[0].rel,row.name);
   assert.ok(!downloaded.compatibility.gameSelectable);
-  await assert.rejects(f.library.validateSelection({'xemfg-intel':downloaded.package.id}),/适配/);
+  await assert.rejects(f.library.validateSelection({'xemfg-intel':downloaded.package.id}),/无法单独替换（未验证）/);
 });
 // Use the full official SDK when available. Regular regression runs also exercise
 // paired selection, ownership and restoration below using the shipped members.

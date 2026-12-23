@@ -1,11 +1,11 @@
 import { useLayoutEffect, useReducer } from "react";
 import { getBridge } from "../bridge";
-import { errorText } from "../domain";
+import { errorText, gamePathKey } from "../domain";
 import type { Details, Status } from "../types";
 import { createInspectionStore, type InspectionResult } from "./inspectionCache";
 
-const detailsStore = createInspectionStore<Details>({ formatError: errorText });
-const statusStore = createInspectionStore<Status>({ formatError: errorText });
+const detailsStore = createInspectionStore<Details>({ formatError: errorText, normalizeDir: gamePathKey });
+const statusStore = createInspectionStore<Status>({ formatError: errorText, normalizeDir: gamePathKey });
 
 const listeners = new Set<(dir: string) => void>();
 
@@ -13,7 +13,8 @@ const listeners = new Set<(dir: string) => void>();
 export function useInspectionRevision(dir: string) {
   const [revision, update] = useReducer((value: number) => value + 1, 0);
   useLayoutEffect(() => {
-    const notify = (changed: string) => { if (changed === dir) update(); };
+    const target = gamePathKey(dir);
+    const notify = (changed: string) => { if (gamePathKey(changed) === target) update(); };
     listeners.add(notify);
     return () => { listeners.delete(notify); };
   }, [dir]);
@@ -43,7 +44,7 @@ function useInspection<T extends InspectionResult>(
   refreshToken: number,
 ) {
   const [, update] = useReducer((value: number) => value + 1, 0);
-  const key = JSON.stringify([dir, profile, refreshToken]);
+  const key = JSON.stringify([gamePathKey(dir), profile, refreshToken]);
   const rendered = store.get(key);
   const valueAtRender = rendered?.value;
   useLayoutEffect(() => {

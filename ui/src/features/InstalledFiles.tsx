@@ -7,6 +7,7 @@ import { errorText } from "../domain";
 import { diskFileStatus, fileDrift, fileTargets, sameDigest } from "./fileTargets";
 import { groupDiskFiles } from "./pipelineFiles";
 import { componentForFile } from "./componentReferences";
+import { optionTargetsRow, type PolicyOption } from "../../../src/shared/game-version-policy.js";
 import { CopyChip } from "./CopyChip";
 import { ComponentLink } from "./ComponentLink";
 import type { FileRow, Library, MessageFn } from "../types";
@@ -25,9 +26,20 @@ function summarizeVersions(group: FileRow[], read: (row: FileRow) => string, can
   )}</span>;
 }
 
-export function InstalledFiles({dir, rows, library, selection, pending, saved, message, busy, versionFor, modelInGraphics, onVersion}: {
+export type PlannedFilePolicy = {
+  option?: PolicyOption;
+  version: string;
+  cached: boolean;
+  pending: boolean;
+  clearing: boolean;
+  mode: string;
+  alreadyInstalled?: boolean;
+};
+
+export function InstalledFiles({dir, rows, library, selection, pending, saved, plannedPolicies, message, busy, versionFor, modelInGraphics, onVersion}: {
   dir: string; rows: FileRow[]; library: Library; selection: Record<string, string>;
   pending: Record<string,string>; saved: Record<string,string>;
+  plannedPolicies?: Record<string, PlannedFilePolicy>;
   message: MessageFn; busy: boolean; modelInGraphics: boolean;
   versionFor: (row: FileRow) => string | undefined;
   onVersion: (component: string) => void;
@@ -38,6 +50,11 @@ export function InstalledFiles({dir, rows, library, selection, pending, saved, m
     () => fileTargets(packages, selection, pending, saved), [packages, selection, pending, saved],
   );
   const groups = useMemo(() => groupDiskFiles(rows), [rows]);
+  function planFor(row: FileRow) {
+    const component = componentForFile(row);
+    const plan = component ? plannedPolicies?.[component] : undefined;
+    return plan?.option && !optionTargetsRow(plan.option, row) ? undefined : plan;
+  }
   function diskStatus(row: FileRow) {
     return diskFileStatus(row, matchingSources(row));
   }
@@ -56,6 +73,13 @@ export function InstalledFiles({dir, rows, library, selection, pending, saved, m
       const {choice} = selectedTarget(row);
       if (choice) choices.add(choice.clearing ? t("待取消指定") :
         [t(choice.pending ? "待应用" : "已指定"), t(choice.pkg.source) || choice.pkg.version].join(" · "));
+      else if (plannedPolicies) {
+        const plan = planFor(row);
+        if (plan) {
+          choices.add(plan.clearing ? t("待取消指定")
+            : [t(plan.pending ? "待应用" : plan.mode === "latest" ? "跟随最新兼容" : "已指定"), plan.cached ? plan.version : t("按需下载")].join(" · "));
+        }
+      }
     }
     return <td className="file-sources">
       {[...owners].map(value => <span key={value}>{value}</span>)}
@@ -76,6 +100,11 @@ export function InstalledFiles({dir, rows, library, selection, pending, saved, m
       return label;
     }
     if (mismatch) return t("所选文件位数不匹配");
+    if (plannedPolicies) {
+      const plan = planFor(row);
+      if (plan?.clearing) return t("跟随推荐组合");
+      if (plan) return plan.cached ? plan.version : `${plan.version}（${t("按需下载")}）`;
+    }
     if (row.routeSha256) {
       const value = sameDigest(row.routeSha256, row.sha256) && row.version || "SHA-256 " + row.routeSha256.slice(0, 12);
       return t("{0}（安装记录）", [value]);
@@ -92,6 +121,11 @@ export function InstalledFiles({dir, rows, library, selection, pending, saved, m
     }
     if (mismatch) return "mismatch";
     if (choice?.clearing) return "update";
+    if (plannedPolicies) {
+      const plan = planFor(row);
+      if (plan?.clearing) return "update";
+      if (plan) return plan.alreadyInstalled ? "recorded" : "update";
+    }
     if (row.routeSha256 || row.recordedVersion) return "recorded";
     return "idle";
   }

@@ -2,12 +2,13 @@ import {useEffect,useLayoutEffect,useRef,useState} from "react";
 import {Download,Save,Trash2,Upload} from "lucide-react";
 import {Empty, Modal} from "../components";
 import {getBridge} from "../bridge";
-import {dateTime,t} from "../i18n";
+import {dateTime,t,tWithLiterals} from "../i18n";
 import {errorText,gameRouteLabels} from "../domain";
 import {readPresets, savePresets} from "../presetStorage";
 import type {GamePreset, Library, MessageFn} from "../types";
 import {createPreset,parsePreset,presetMatches,type PresetBuild} from "../../../src/core/preset-contract.js";
 import {comparePreset,describeBuilds,type BuildDifference} from "../../../src/core/preset-builds.js";
+import {CANDIDATE_PREFIX,LATEST_OPTION_VALUE,PACK_PREFIX} from "../../../src/shared/game-version-policy.js";
 import "./PresetManager.css";
 
 type Stored=GamePreset&{id:string};
@@ -116,9 +117,11 @@ export function PresetManager({dir,gameName,route,current,gameManaged,library,ca
     savePresets(localStorage,dir,update(readPresets(localStorage,dir)));
     setPresets(read(dir));
   };
+  const hasPendingVersion = Object.values((current.components || {}) as Record<string,string>).some(value =>
+    value === LATEST_OPTION_VALUE || value.startsWith(CANDIDATE_PREFIX) || value.startsWith(PACK_PREFIX));
   const save=()=>{
     try{
-      if (!selected || busy || !name.trim()) return;
+      if (!selected || busy || !name.trim() || hasPendingVersion) return;
       const components=Object.fromEntries(Object.entries({...selected,...current.components as Record<string,string>}).filter(([,value])=>value));
       const preset=describeBuilds(createPreset({name,gameName,route,settings:{...current,components,componentsComplete:true}}),library);
       if (!hasSettings(preset.settings)) throw Error(t("此路线当前没有可保存的桌面参数"));
@@ -202,15 +205,16 @@ export function PresetManager({dir,gameName,route,current,gameManaged,library,ca
         <span>{t("预设名称")}</span>
         <input ref={nameInput} className="text-field" value={name} maxLength={80} placeholder={t("例如：画质优先、低延迟")} onChange={event=>setName(event.target.value)}/>
       </label>
-      <button type="submit" className="primary" disabled={!name.trim()||busy||!selected}><Save size={14} aria-hidden="true"/>{t("保存当前配置")}</button>
+      <button type="submit" className="primary" disabled={!name.trim()||busy||!selected||hasPendingVersion}><Save size={14} aria-hidden="true"/>{t("保存当前配置")}</button>
     </form>
+    {hasPendingVersion&&<p className="footnote">{t("预设会记录具体的组件版本。请先应用当前版本选择，或改选已缓存的固定版本再保存预设。")}</p>}
     {importError&&<p className="error preset-import-error" role="alert">{t(importError)}</p>}
     {importRoute&&<p className="footnote">{t("导入的预设属于「{0}」，当前路线为「{1}」。",[t(gameRouteLabels[importRoute]||importRoute),t(gameRouteLabels[route]||route)])}</p>}
     <p className="footnote">{t("应用预设只修改未提交的草稿，仍需经过变更预览。导出不包含游戏路径、令牌或本机诊断开关。")}</p>
     {gameManaged&&<p className="footnote">{t("当前补帧模式由游戏菜单管理。预设仅保存可在桌面应用的参数和组件选择。")}</p>}
     {loadError&&<p className="error" role="alert">{t(loadError)} <button type="button" onClick={()=>setLoadRev(v=>v+1)}>{t("重试")}</button></p>}
     {rollback && <div className="preset-row preset-rollback">
-      <div><strong>{t("上次预设的组件变更")}</strong><small>{t("{0} · 已替换 {1} 个组件文件",[rollback.name,rollback.files])}</small></div>
+      <div><strong>{t("上次预设的组件变更")}</strong><small>{tWithLiterals("{0} · 已替换 {1} 个组件文件",[rollback.name,rollback.files])}</small></div>
       <button type="button" disabled={busy} onClick={()=>onUndoComponents(rollback.id)}>{t("预览撤销组件变更")}</button>
     </div>}
     {presets.length?<div className="preset-list">{presets.map(preset=>{
@@ -233,13 +237,13 @@ export function PresetManager({dir,gameName,route,current,gameManaged,library,ca
               if (comparePreset(preset,library,effective).length) setReview({mode:"apply",preset});
               else apply(preset);
             }}>{t("应用")}</button>
-          <button type="button" className="icon-button" disabled={busy} data-tooltip={t("安全导出")} aria-label={t("导出预设 {0}",[preset.name])} onClick={()=>void exportPreset(preset)}><Download size={14} aria-hidden="true"/></button>
+          <button type="button" className="icon-button" disabled={busy} data-tooltip={t("安全导出")} aria-label={tWithLiterals("导出预设 {0}",[preset.name])} onClick={()=>void exportPreset(preset)}><Download size={14} aria-hidden="true"/></button>
           <button ref={button=>{
             if (button && returnFocusId.current===preset.id) {
               returnFocusId.current=null;
               button.focus();
             }
-          }} type="button" className="icon-button danger" disabled={busy} data-tooltip={t("删除")} aria-label={t("删除预设 {0}",[preset.name])} onClick={()=>setConfirmingId(preset.id)}><Trash2 size={14} aria-hidden="true"/></button>
+          }} type="button" className="icon-button danger" disabled={busy} data-tooltip={t("删除")} aria-label={tWithLiterals("删除预设 {0}",[preset.name])} onClick={()=>setConfirmingId(preset.id)}><Trash2 size={14} aria-hidden="true"/></button>
         </>}
       </div>
     </article>;})}</div>:<Empty>{t("当前游戏还没有本地预设。")}</Empty>}

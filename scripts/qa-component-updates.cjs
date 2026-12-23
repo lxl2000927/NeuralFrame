@@ -86,7 +86,7 @@ const snapshot={root:'QA',warnings:[],definitions:{'mfg-renodx':{name:'MFG 解�
   await expect(drawer.locator('.component-detail-section summary')).toHaveCount(0);
   await drawer.getByRole('button',{name:'校验缓存',exact:true}).click();
   await p.waitForFunction(()=>window.qa.audit().libraryDownload==='mfg-test');
-  await expect(p.locator('.toast').filter({hasText:'MFG 多帧生成插件 · RenoDX 1.6.0 已入库，待适配。'})).toContainText('DLSS-G');
+  await expect(p.locator('.toast').filter({hasText:'MFG 多帧生成插件 · RenoDX 1.6.0 已入库，NeuralFrame 尚未验证此版本的部署条件。'})).toContainText('DLSS-G');
   assert.equal((await p.evaluate(()=>window.qa.audit())).downloadOptions.priority,'official');
   await p.keyboard.press('Escape');await expect(drawer).toHaveCount(0);
   const firstDownload=cached;
@@ -223,11 +223,12 @@ const snapshot={root:'QA',warnings:[],definitions:{'mfg-renodx':{name:'MFG 解�
   await removeButton.click();
   await expect(removeDialog.getByRole('checkbox')).toHaveCount(1);
   await removeDialog.getByRole('button',{name:'取消'}).click();
-  const history=Array.from({length:350},(_,i)=>release('fixed-'+i,{
+  // Keep the targeted addition beyond the first page even after newest-first sorting.
+  const history=Array.from({length:400},(_,i)=>release('fixed-'+i,{
     version:'1.'+i,tag:'payloads',name:'test-'+i+'.zip',sha256:String(i+10).padStart(64,'0'),
     ...(i===346 && {compatibility:{kind:'route',assessment:'route',ready:false,gameSelectable:true}})
   }));
-  const items=history.slice(-4).map(row=>({component:row.component,repo:row.repo,
+  const items=history.slice(346,350).map(row=>({component:row.component,repo:row.repo,
     tag:row.tag,version:row.version,assetName:row.name}));
   const recentAdditions={checkedAt:new Date().toISOString(),items};
   const next={...snapshot,updates:{...snapshot.updates,candidates:[...snapshot.updates.candidates,...history],
@@ -239,7 +240,7 @@ const snapshot={root:'QA',warnings:[],definitions:{'mfg-renodx':{name:'MFG 解�
   const toast=p.locator('.toast').filter({hasText:'1 个组件有新增，共 4 个版本'});
   await expect(toast.getByRole('button',{name:/1\.346.*test-346/})).toBeVisible();
   await expect(toast.getByRole('button',{name:/1\.346.*test-346/})).toContainText('下载后可在游戏页选择');
-  await expect(toast.getByRole('button',{name:/1\.347/})).toContainText('待适配');
+  await expect(toast.getByRole('button',{name:/1\.347/})).toContainText('未验证');
   if(output)await toast.screenshot({path:path.join(output,'recent-additions-toast.png'),animations:'disabled'});
   const gamesNav=p.getByRole('navigation').getByRole('button',{name:'游戏',exact:true});
   await gamesNav.click();
@@ -247,11 +248,12 @@ const snapshot={root:'QA',warnings:[],definitions:{'mfg-renodx':{name:'MFG 解�
   const recent=p.getByRole('dialog',{name:'最近新增'});
   await expect(recent.getByRole('listitem')).toHaveCount(4);
   await expect(recent.getByRole('button',{name:/test-346/})).toContainText('下载后可在游戏页选择');
-  await expect(recent.getByRole('button',{name:/test-349/})).toContainText('待适配');
+  await expect(recent.getByRole('button',{name:/test-349/})).toContainText('未验证');
   if(output)await recent.screenshot({path:path.join(output,'versions-readiness.png'),animations:'disabled'});
   await recent.getByRole('button',{name:/1\.349.*test-349/}).click();
   await expect(drawer).toContainText('test-349.zip');
   await expect(catalog.locator('tr[data-version-id="release:fixed-349"][data-selected="true"]')).toBeVisible();
+  await expect(catalog.locator('tbody[data-component="mfg-renodx"] tr[data-version-id]').first()).toHaveAttribute('data-version-id','release:fixed-346');
   assert.ok(await catalog.locator('tbody[data-component="mfg-renodx"] tr').count() < 20,'deep locate renders a bounded batch');
   await p.keyboard.press('Escape');
   await expect(drawer).toHaveCount(0);
@@ -259,6 +261,16 @@ const snapshot={root:'QA',warnings:[],definitions:{'mfg-renodx':{name:'MFG 解�
   await expect(search).toHaveValue('no matching component');
   await search.fill('');
   await expect(catalog.getByText('新增 4 项',{exact:true})).toBeVisible();
+  const mfgGroup=catalog.locator('tbody[data-component="mfg-renodx"]');
+  await expect(mfgGroup.locator('tr[data-version-id]').first()).toHaveAttribute('data-version-id','release:fixed-346');
+  const newerPill=mfgGroup.locator('[data-newer-unverified="release:fixed-399"]');
+  await expect(newerPill).toContainText('另有更新未验证：1.399');
+  await newerPill.click();
+  await expect(drawer).toContainText('test-399.zip');
+  await expect(mfgGroup.locator('tr[data-version-id]').first()).toHaveAttribute('data-version-id','release:fixed-346');
+  await p.keyboard.press('Escape');
+  await expect(drawer).toHaveCount(0);
+  await mfgGroup.locator('.component-history-toggle').click();
   const partial={...next,updates:{...next.updates,errors:[{provider:'rhi-nr',message:'QA source offline'}],
     freshAdditions:items.slice(-1),recentAdditions:{...recentAdditions,items:items.slice(-1)}}};
   await p.evaluate(value=>window.qa.setComponentStatusFixture(value),partial);
@@ -295,8 +307,8 @@ const snapshot={root:'QA',warnings:[],definitions:{'mfg-renodx':{name:'MFG 解�
   await catalog.getByRole('button',{name:'检查更新',exact:true}).click();
   const cachedNotice=p.locator('.toast').filter({hasText:'检查完成，组件库未发现新的发布版本。'}).last();
   await expect(cachedNotice).toBeVisible();
-  await cachedNotice.getByRole('button',{name:'查看版本适配状态'}).click();
-  const readiness=p.getByRole('dialog',{name:'版本适配状态'});
+  await cachedNotice.getByRole('button',{name:'查看验证状态'}).click();
+  const readiness=p.getByRole('dialog',{name:'组件版本验证状态'});
   await expect(readiness.getByRole('listitem').first()).toBeVisible();
   await readiness.getByRole('button',{name:'关闭对话框'}).click();
   await catalog.locator('[data-recent-additions]').click();
@@ -314,7 +326,7 @@ const snapshot={root:'QA',warnings:[],definitions:{'mfg-renodx':{name:'MFG 解�
   });
   const approved=version('approved','8.5.1',selectable);
   const pending=version('unchecked','8.5.2',{kind:'pending',assessment:'verify',patchCheck:true},true);
-  const rejected=version('denied','8.5.3',{kind:'pending',assessment:'unsupported',patchCheck:true},true);
+  const rejected=version('denied','8.5.3',{kind:'pending',assessment:'unsupported',patchCheck:true,verificationIssue:'failed'},true);
   await p.evaluate(value=>window.qa.setComponentStatusFixture(value),{...snapshot,
     definitions:{[component]:{name:'RenoDX 神经渲染插件'}},runtimePacks:[],
     packages:[{id:'shared-dll',component,source,version:'8.5.1',present:true,compatibility:selectable}],
@@ -322,24 +334,64 @@ const snapshot={root:'QA',warnings:[],definitions:{'mfg-renodx':{name:'MFG 解�
   await p.getByRole('navigation').getByRole('button',{name:'组件',exact:true}).click();
   await search.fill('8.5');
   const versions=catalog.locator('[data-component="renodx-nr"]');
+  await expect(versions.locator('.component-version-label strong')).toHaveText(['8.5.1','8.5.3','8.5.2']);
   const row=id=>versions.locator('[data-version-id="release:'+id+'"]');
   await expect(row('approved').getByRole('button',{name:'游戏页可选',exact:true})).toBeVisible();
+  await expect(row('approved').locator('[data-newer-unverified="release:unchecked"]')).toContainText('另有更新未验证：8.5.2');
   await expect(row('unchecked').getByRole('button',{name:'下载后自动核验',exact:true})).toBeVisible();
   await expect(row('unchecked').getByRole('button',{name:'下载并校验',exact:true})).toBeEnabled();
-  await expect(row('denied').getByRole('button',{name:'待适配',exact:true})).toBeVisible();
+  await expect(row('denied').getByRole('button',{name:'验证未通过',exact:true})).toBeVisible();
   if (output) await versions.screenshot({path:path.join(output,'release-verdicts.png'),animations:'disabled'});
   await search.fill('');
+  // Same-number source disambiguation + stale/withdrawn/prerelease cannot steal row 0.
+  const optiVerified={kind:'route',assessment:'route',ready:false,gameSelectable:true};
+  const optiUnverified={kind:'pending',assessment:'verify',ready:false,patchCheck:true};
+  await p.evaluate(value=>window.qa.setComponentStatusFixture(value),{...snapshot,
+    definitions:{optiscaler:{name:'OptiScaler'}},runtimePacks:[],packages:[],
+    updates:{...snapshot.updates,
+      withdrawn:[{provider:'shyvortex-presr',component:'optiscaler',tag:'v0.10.20',packageId:''}],
+      candidates:[
+        {id:'opti-rtx-16',component:'optiscaler',provider:'optiscaler-presr',repo:'pandaligx/RTX-FG-Manager',tag:'payloads',version:'0.10.16',name:'optiscaler-cn-0.10.16.zip',prerelease:true,size:2048,sha256:'2'.repeat(64),downloadable:true,compatibility:optiVerified},
+        {id:'opti-shy-16',component:'optiscaler',provider:'shyvortex-presr',repo:'ShyVortex/OptiScaler-NR-PreSR-MFG',tag:'v0.10.16',version:'0.10.16',name:'OptiScaler-0.10.16.zip',size:2048,sha256:'1'.repeat(64),downloadable:true,compatibility:optiVerified},
+        {id:'opti-shy-17',component:'optiscaler',provider:'shyvortex-presr',repo:'ShyVortex/OptiScaler-NR-PreSR-MFG',tag:'v0.10.17',version:'0.10.17',name:'OptiScaler-0.10.17.zip',size:2048,sha256:'3'.repeat(64),downloadable:true,compatibility:optiUnverified},
+        {id:'opti-rc-18',component:'optiscaler',provider:'shyvortex-presr',repo:'ShyVortex/OptiScaler-NR-PreSR-MFG',tag:'v0.10.18-rc1',version:'0.10.18-rc1',name:'OptiScaler-0.10.18-rc1.zip',prerelease:true,size:2048,sha256:'4'.repeat(64),downloadable:true,compatibility:optiVerified},
+        {id:'opti-stale-19',component:'optiscaler',provider:'shyvortex-presr',repo:'ShyVortex/OptiScaler-NR-PreSR-MFG',tag:'v0.10.19',version:'0.10.19',name:'OptiScaler-0.10.19.zip',stale:true,size:2048,sha256:'5'.repeat(64),downloadable:true,compatibility:optiVerified},
+        {id:'opti-withdrawn-20',component:'optiscaler',provider:'shyvortex-presr',repo:'ShyVortex/OptiScaler-NR-PreSR-MFG',tag:'v0.10.20',version:'0.10.20',name:'OptiScaler-0.10.20.zip',size:2048,sha256:'6'.repeat(64),downloadable:true,compatibility:optiVerified},
+      ]}});
+  await p.getByRole('navigation').getByRole('button',{name:'游戏',exact:true}).click();
+  await p.getByRole('navigation').getByRole('button',{name:'组件',exact:true}).click();
+  const optiGroup=catalog.locator('tbody[data-component="optiscaler"]');
+  await expect(optiGroup.locator('tr[data-version-id]').first()).toHaveAttribute('data-version-id','release:opti-shy-16');
+  await expect(optiGroup.locator('[data-version-id="release:opti-shy-16"] .component-build-tag')).toHaveText('作者发布');
+  await expect(optiGroup.locator('[data-newer-unverified="release:opti-shy-17"]')).toContainText('另有更新未验证：0.10.17');
+  await optiGroup.locator('.component-history-toggle').click();
+  await expect(optiGroup.locator('tr[data-version-id]').first()).toHaveAttribute('data-version-id','release:opti-shy-16');
+  await expect(optiGroup.locator('[data-version-id="release:opti-rtx-16"] .component-build-tag')).toHaveText('中文构建');
+  await expect(optiGroup.locator('[data-version-id="release:opti-withdrawn-20"]')).toContainText('已撤回');
+  await search.fill('中文构建');
+  await expect(optiGroup.locator('tr[data-version-id]')).toHaveCount(1);
+  await expect(optiGroup.locator('tr[data-version-id="release:opti-rtx-16"]')).toBeVisible();
+  await optiGroup.locator('tr[data-version-id="release:opti-rtx-16"]').getByRole('button',{name:'下载入库',exact:true}).click();
+  await p.waitForFunction(()=>window.qa.audit().libraryDownload==='opti-rtx-16');
+  await search.fill('');
   for (const retained of [0,1]) {
-    const extra=release('custom',{repo:'pandaligx/RTX-FG-Manager',provider:'sm86-complete',component:'sm86',stale:true});
+    const extra=release('custom',{repo:'pandaligx/RTX-FG-Manager',provider:'optiscaler-presr',component:'optiscaler',stale:true});
+    const healthy={at:'2026-01-02T00:00:00Z',completeAt:'2026-01-02T00:00:00Z',coverage:'full',source:'public'};
     const offline={...snapshot.updates,optionalSourceStaleCount:retained,
-      unavailableRepos:[extra.repo],repositoryChecks:retained ? {[extra.repo]:{at:'2026-01-02T00:00:00Z',completeAt:'2026-01-02T00:00:00Z',coverage:'full'}} : {},
-      errors:['sm86-complete','sm86-delta','optiscaler-presr'].map(provider=>({provider,message:'offline'})),
+      ...(retained ? {indexSchema:3} : {indexSchema:2,indexFallbackFrom:3,indexFallbackReason:'expired'}),
+      unavailableRepos:[extra.repo],repositoryChecks:retained ? {[extra.repo]:healthy,[approved.repo]:healthy} : {},
+      errors:['sm86-delta','optiscaler-presr'].map(provider=>({provider,message:'offline'})),
       candidates:[approved,...(retained ? [extra] : [])]};
     await p.evaluate(value=>window.qa.setComponentStatusFixture(value),{...snapshot,updates:offline});
     await catalog.getByRole('button',{name:'检查更新',exact:true}).click();
     await expect(p.locator('.library-intro')).toContainText('公共索引 · 1 条版本记录');
     const source=p.locator('.library-intro .library-update-status').filter({hasText:'公共索引'});
     await expect(source).toHaveAttribute('title',retained ? /RTX-FG-Manager · 上次完整核对/ : /RTX-FG-Manager · 暂未取得完整记录/);
+    await expect(source).toHaveAttribute('title',retained ? /公共索引格式 v3/ : /公共索引 v3 已过期，已回退 v2/);
+    if (retained) {
+      await expect(source).not.toHaveAttribute('title',/已回退 v2/);
+      await expect(source).not.toHaveAttribute('title',new RegExp(approved.repo+' · 上次完整核对'));
+    }
     const status=p.locator('.library-page .warning-banner').filter({hasText:'RTXManager 定制包'});
     await expect(status).toHaveCount(1);
     await expect(status).toContainText(retained ? '已保留 1 条历史记录' : '其他来源正常');

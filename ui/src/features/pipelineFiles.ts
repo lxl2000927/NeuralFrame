@@ -3,7 +3,7 @@ import type { FileRow, Status } from "../types";
 const PIPELINE_GROUPS: { label: string; routes: string[]; files: string[]; ownsProxies?: boolean }[] = [
   { label: "叠加层与宿主", routes: ["native", "renodx", "feeder"], files: ["ReShade64.dll", "ReShade32.dll", "ReShade64.json", "ReShade32.json", "dlss5-lab-overlay.addon64", "dlss5-zh-cn.addon64", "dlss5-zh-cn.addon32"] },
   { label: "神经渲染", routes: ["native", "renodx", "feeder", "wuwa-proxy"], files: ["nvngx_dlssnr.dll", "renodx-dlss5.addon64", "renodx-dlss.addon64"] },
-  { label: "帧生成", routes: ["native", "renodx", "wuwa-proxy", "anr", "anr-addon"], files: ["nvngx_dlssg.dll", "renodx-mfgunlock.addon64", "MFGUnlocker.dll", "MFGUnlocker.asi", "RTXMFG.dll", "dlssg_for_sm86.addon64"] },
+  { label: "帧生成", routes: ["native", "renodx", "wuwa-proxy", "anr", "anr-addon", "mfg-scene-feed"], files: ["nvngx_dlssg.dll", "renodx-mfgunlock.addon64", "MFGUnlocker.dll", "MFGUnlocker.asi", "RTXMFG.dll", "dlssg_for_sm86.addon64"] },
   { label: "RTX Encore", routes: ["encore"], ownsProxies: true, files: ["rtx-encore.dll"] },
   { label: "XeMFG / OptiScaler", routes: ["optiscaler", "optifg", "xemfg", "xemfg-optiscaler", "anr", "anr-addon"], ownsProxies: true, files: ["OptiScaler.dll", "OptiScaler.asi", "libxess_fg.dll", "libxell.dll", "amd_fidelityfx_dx12.dll", "amd_fidelityfx_vk.dll"] },
   { label: "老游戏管线", routes: ["feeder"], ownsProxies: true, files: ["dlss5-feed.addon64", "dlss5-feed.addon32", "dlss5-feed-host64.exe", "DLSS5_Feed.fx"] },

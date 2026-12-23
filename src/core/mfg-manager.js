@@ -85,7 +85,7 @@ const TESTED_MFG_GAMES = Object.freeze([
 
 // 检测 GPU 对 NVIDIA DLSS-G 与 x3/x4 MFG 的底层硬件支持能力（支持笔记本 40 系、40 系桌面卡、50 系桌面卡三档）
 // 注意：遵循严格要求，x3/x4 在未经当前游戏运行时实测验证生效前，绝不提前标记为“已验证可用”！
-function evaluateMfgGpuSupport(gpuName = '', driverVersion = '', hardwareProfile = null, standaloneEngine = null, nvidiaPresent = null) {
+function evaluateMfgGpuSupport(gpuName = '', driverVersion = '', hardwareProfile = null, standaloneEngine = null, nvidiaPresent = null, userDataDir) {
   const arch = detectGpuArchitecture(nvidiaPresent === false ? '' : gpuName);
   if (arch.code === 'blackwell') {
     return {
@@ -112,8 +112,8 @@ function evaluateMfgGpuSupport(gpuName = '', driverVersion = '', hardwareProfile
   // The standalone loader has a different hardware contract from the paired
   // RenoDX Ada addon. Only a fingerprint-identified, integrated engine may use
   // this experimental support assessment; a filename/version label is not enough.
-  if (['turing', 'ampere'].includes(arch.code) && standaloneEngine?.component === 'mfg-universal' &&
-      standaloneEngine.verified && standaloneEngine.compatible && /^1\.7\.[012](?:\.\d+)?$/.test(standaloneEngine.version)) {
+  if (['turing', 'ampere'].includes(arch.code) && standaloneEngine &&
+      require('./wuthering-waves').matchesStandaloneEngine(standaloneEngine, userDataDir)) {
     return {
       gpuName, driverVersion, hardwareProfile, architecture: arch,
       hardwareOpticalFlow: false, hardwareFlipMetering: false,
@@ -363,9 +363,9 @@ function verifyMfgRuntimeStatus(gameDir, exeDir) {
       } catch {}
     }
 
-    // 2. 解析 MFG-Unlocker 的 RTXMFG-Universal.status.json 状态文件
-    const statusJson = path.join(d, 'RTXMFG-Universal.status.json');
-    if (fs.existsSync(statusJson)) {
+    // 2. 解析 MFG-Unlocker 的 RTXMFG-Universal.status.json 状态文件（含 v1.8.0+ MFG-Unlocker 子目录）
+    for (const statusJson of require('./mfg-config-paths').statusCandidates(d)) {
+      if (!fs.existsSync(statusJson)) continue;
       try {
         const status = JSON.parse(fs.readFileSync(statusJson, 'utf8'));
         logSources.push(path.relative(gameDir, statusJson));
@@ -376,6 +376,7 @@ function verifyMfgRuntimeStatus(gameDir, exeDir) {
         if (Number(status.presentedFrames) > 0) presentedFrames = Math.max(presentedFrames, Number(status.presentedFrames));
         if (status.dlssgStatus) dlssgStatus = String(status.dlssgStatus);
         if (status.error) errors.push(String(status.error));
+        break;
       } catch {}
     }
   }
@@ -470,7 +471,9 @@ function readCurrentMfgConfiguration(exeDir) {
   const addonFile = path.join(exeDir, 'renodx-mfgunlock.addon64');
   const asiFile = path.join(exeDir, 'OptiScaler', 'plugins', 'MFGUnlocker.asi');
   const reshadeIni = path.join(exeDir, 'ReShade.ini');
-  const universalJson = path.join(exeDir, 'RTXMFG-Universal.json');
+  const universalJson = fs.existsSync(path.join(exeDir, 'RTXMFG-Universal.json'))
+    ? path.join(exeDir, 'RTXMFG-Universal.json')
+    : path.join(exeDir, 'MFG-Unlocker', 'RTXMFG-Universal.json');
   const optiIni = path.join(exeDir, 'OptiScaler.ini');
 
   if (fs.existsSync(addonFile)) {
@@ -589,7 +592,7 @@ async function inspectGameMfgStatus(gameDir, {
   const proxy = protectedRoot &&
     wuwa.inspectProxy(exeDir, require('./backend-manager').readManifest(gameDir), userDataDir);
   let gpuSupport = evaluateMfgGpuSupport(gpuName, driverVersion, hardwareProfile,
-    proxy?.mfg?.engine && { ...proxy.mfg.engine, component: 'mfg-universal' }, nvidiaPresent);
+    proxy?.mfg?.engine && { ...proxy.mfg.engine, component: 'mfg-universal' }, nvidiaPresent, userDataDir);
   // Absence of an identified standalone engine is missing route evidence,
   // not proof that every community solution is incompatible. Do not add
   // supported modes or native capability before the bytes are recognized.

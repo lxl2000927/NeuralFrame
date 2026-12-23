@@ -31,6 +31,8 @@ export function FrameRouteSection({
   onBrowseEngines,
   intelOptions,
   xeMfgHostCurrent,
+  showIntel,
+  sceneFeedVendor,
   graphicsIssue,
   graphicsBlocked,
   graphicsBlockedReason,
@@ -38,7 +40,7 @@ export function FrameRouteSection({
   patchGraphics,
   onApply,
 }: {
-  frameRoute: "xemfg" | "xemfg-optiscaler" | "optifg";
+  frameRoute: "xemfg" | "xemfg-optiscaler" | "optifg" | "mfg-scene-feed";
   currentGraphics?: GraphicsRouteStatus;
   optiFgInputs?: string[];
   gameSwitch: boolean;
@@ -50,6 +52,8 @@ export function FrameRouteSection({
   onBrowseEngines: () => void;
   intelOptions: string[][];
   xeMfgHostCurrent?: boolean;
+  showIntel?: boolean;
+  sceneFeedVendor?: "nvidia" | "xemfg" | null;
   graphicsIssue?: string;
   graphicsBlocked: boolean;
   graphicsBlockedReason?: string;
@@ -57,18 +61,23 @@ export function FrameRouteSection({
   patchGraphics: (patch: GraphicsRouteSettings) => void;
   onApply: () => void;
 }) {
+  const displayIntel = showIntel ?? frameRoute === "xemfg";
+  const isSceneFeed = frameRoute === "mfg-scene-feed";
   return (
     <FrameGenerationPanel
       installed={currentGraphics}
       route={frameRoute}
       optiFgInputs={optiFgInputs}
       nativeMode={gameSwitch ? graphicsValues.xeMode || "auto" : undefined}
+      sceneFeedVendor={sceneFeedVendor}
       controls={
         <>
           {frameRoute !== "optifg" && (
             <EngineVersion
               component="mfg-universal"
-              xeMfg
+              xeMfg={!isSceneFeed}
+              sceneFeed={isSceneFeed}
+              requireStreamline={isSceneFeed && sceneFeedVendor === "nvidia"}
               library={engineLibrary}
               current={
                 currentGraphics?.providerVersion
@@ -82,7 +91,7 @@ export function FrameRouteSection({
               onRetry={onRetryEngineLibrary}
             />
           )}
-          {frameRoute === "xemfg" && (
+          {displayIntel && (
             <label className="setup-field">
               <span>{t("Intel XeSS 帧生成与 XeLL")}</span>
               <Select
@@ -106,6 +115,8 @@ export function FrameRouteSection({
                 onChange={value => patchGraphics({ xeMode: value as "auto" | "compatibility" })}
               />
             </label>
+          ) : frameRoute === "xemfg-optiscaler" && (currentGraphics?.hostVersion === "mfgunlocker-v1.8.0" || currentGraphics?.hostVersion === "mfgunlocker-v1.8.1") ? (
+            <p className="footnote">{t("当前使用 dashdogy {0} 宿主，支持 DX12 和 Plugin 输入。若要在 Vulkan 下使用 XeFG 输出，或在 DLSSG 输出时使用动态倍率，请保留 1.7.2 宿主。",[currentGraphics.hostVersion.replace(/^mfgunlocker-v/,"")])}</p>
           ) : frameRoute === "xemfg-optiscaler" && xeMfgHostCurrent && !currentGraphics?.upgradeHost ? (
             <p className="footnote">{t("当前宿主已是 1.7.2 配套版本。")}</p>
           ) : frameRoute === "xemfg-optiscaler" ? (

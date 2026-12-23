@@ -24,6 +24,24 @@ function fixture(t) {
   return { root, game, payload, review, config, install, request: { kind: 'install' } };
 }
 
+test('a version lock requires a present component binary and can be released after it disappears', async t => {
+  const {game, review} = fixture(t);
+  const dll = 'nvngx_dlss.dll', ini = 'OptiScaler.ini';
+  const record = review.read(game);
+  fs.writeFileSync(path.join(game, ini), '[General]\n');
+  record.receipts = { [ini]: { source: 'fixture' }, [dll]: { source: 'fixture' } };
+  await review.save(game, record);
+  const locked = await review.setLock(game, true);
+  assert.deepEqual(Object.keys(locked.lock.files), [dll]);
+  fs.unlinkSync(path.join(game, dll));
+  const { rows } = await review.inventory(game);
+  assert.ok(rows.some(row => row.rel === ini && row.present));
+  assert.ok(rows.some(row => row.rel === dll && !row.present));
+  assert.equal((await review.setLock(game, false)).lock, null);
+  await assert.rejects(review.setLock(game, true), { code: 'errNoComponents' });
+  assert.equal(review.read(game).lock, null);
+});
+
 test('both inventory and lightweight runtime evidence identify the same executable without disclosing the request', async t => {
   const {game,review,config} = fixture(t);
   const at = new Date().toISOString();

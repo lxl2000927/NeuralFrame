@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { fs } = require('./preview-fs');
 const apply = require('./apply');
 const journal = require('./file-journal');
@@ -15,7 +16,8 @@ function read(file) {
   const bytes = fs.readFileSync(file);
   const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf16le' : 'utf8';
   const text = bytes.toString(encoding);
-  return { text: text.replace(/^\uFEFF/, ''), encode: value => Buffer.from((text.startsWith('\uFEFF') ? '\uFEFF' : '') + value, encoding) };
+  const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+  return { sha256, text: text.replace(/^\uFEFF/, ''), encode: value => Buffer.from((text.startsWith('\uFEFF') ? '\uFEFF' : '') + value, encoding) };
 }
 
 function legacyReceipt(gameDir, manifest, rel) {
@@ -98,16 +100,16 @@ async function configureNeural(gameDir, manifest, file, enabled) {
   const rel = path.relative(gameDir, file);
   const records = manifest.neuralOptiConfigs ||= {};
   const record = records[rel] ||= legacyNeural(gameDir, manifest, rel) || {fields: [], created: []};
-  const { text, encode } = read(file);
+  const { text, encode, sha256 } = read(file);
   const next = setField(text, record, 'DlssNr', 'Enabled', String(enabled));
-  if (text !== next) await apply.writeTracked(manifest, gameDir, file, encode(next), {kind});
+  if (text !== next) await apply.writeTracked(manifest, gameDir, file, encode(next), { kind, expectedBefore: sha256 });
 }
 
 async function configureAsi(gameDir, manifest, file, multiplier) {
   const rel = path.relative(gameDir, file);
   const record = manifest.mfgOptiConfigs?.[rel] ?? legacyReceipt(gameDir, manifest, rel);
   if (!fs.existsSync(file) || (!record && !multiplier)) return;
-  const { text, encode } = read(file);
+  const { text, encode, sha256 } = read(file);
   let next = text;
   const active = record || { fields: [], created: [] };
   if (multiplier) {
@@ -126,7 +128,7 @@ async function configureAsi(gameDir, manifest, file, multiplier) {
   // Older stand-alone ASI installs tracked the entire external host as a generic config.
   const item = manifest.replaced.find(row => row.rel === rel);
   if (record && item?.kind === 'config' && !manifest.route) item.kind = kind;
-  if (next !== text) await apply.writeTracked(manifest, gameDir, file, encode(next), { kind });
+  if (next !== text) await apply.writeTracked(manifest, gameDir, file, encode(next), { kind, expectedBefore: sha256 });
 }
 
 function isExternalConfig(gameDir, manifest, item) {
@@ -149,7 +151,8 @@ async function restoreExternal(gameDir, manifest, item) {
     const { text, encode } = read(file);
     const owners = { fields: records.flatMap(r => r.fields), created: records.flatMap(r => r.created || []) };
     const next = restoreFields(text, owners);
-    if (next !== text) await require('./replace-file').writeText(file, encode(next));
+    // restoreFiles captured the file, but a player may already have reverted every field.
+    if (next !== text) await journal.guardedWrite(gameDir, file, () => require('./replace-file').writeText(file, encode(next)));
   }
   return true;
 }

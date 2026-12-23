@@ -50,7 +50,7 @@ function compactRelease(repo,row) {
     const url=new URL(a.browser_download_url);
     check(url.origin==='https://github.com' && !url.username && !url.password && !url.search && !url.hash &&
       decodeURIComponent(url.pathname)==='/'+repo+'/releases/download/'+row.tag_name+'/'+a.name);
-    assets.push({id:a.id,name:a.name,size:a.size,digest:a.digest || null,created_at:a.created_at});
+    assets.push({id:a.id,name:a.name,size:a.size,digest:a.digest ?? null,created_at:a.created_at});
   }
   return {id:row.id,tag_name:row.tag_name,prerelease:row.prerelease,published_at:row.published_at,
     hasAssets:row.assets.length>0,assets};
@@ -77,7 +77,7 @@ function validateIndex(data,now=Date.now()) {
       const names=new Set();
       const assets=row.assets.map(a=>{
         check(id(a.id) && fileName(a.name) && matches(repo,a.name) && !names.has(a.name) &&
-          Number.isSafeInteger(a.size) && a.size>=0 && (a.digest===null || /^sha256:[a-f0-9]{64}$/i.test(a.digest)));
+          Number.isSafeInteger(a.size) && a.size>=0 && (a.digest===null || typeof a.digest === 'string' && /^sha256:[a-f0-9]{64}$/i.test(a.digest)));
         names.add(a.name);
         return {id:a.id,name:a.name,size:a.size,digest:a.digest,created_at:timestamp(a.created_at),
           browser_download_url:assetUrl(repo,tag,a.name)};

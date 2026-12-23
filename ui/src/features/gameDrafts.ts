@@ -402,6 +402,8 @@ export function normalizeGraphicsDrafts(params: {
       // Setting a multiplier also enables fixed mode, even when the stored number matches.
       if (fixedXeMfg && next.multiplier === currentGraphics.multiplier) delete next.multiplier;
       if (next.xeMode === (currentGraphics.xeMode ?? "auto")) delete next.xeMode;
+    } else if (graphicsRoute === "mfg-scene-feed") {
+      if (next.multiplier === currentGraphics.multiplier) delete next.multiplier;
     } else if (graphicsRoute === "anr" || graphicsRoute === "anr-addon") {
       for (const key of ["multiplier", "sceneCut", "neural"] as const) {
         if (next[key] === currentGraphics[key]) delete next[key];
@@ -437,6 +439,14 @@ export function buildGraphicsApplyPayload(params: {
       ...(graphicsDraft?.upgradeHost && !exe.xeMfgHostCurrent && { upgradeHost: true }),
       ...(graphicsDraft?.mfgPackageId !== undefined && { mfgPackageId: graphicsDraft.mfgPackageId }),
     };
+  }
+  if (graphicsRoute === "mfg-scene-feed") {
+    graphics = {
+      ...(graphicsDraft?.mfgPackageId !== undefined && { mfgPackageId: graphicsDraft.mfgPackageId }),
+      ...(graphicsDraft?.intelPackageId !== undefined && { intelPackageId: graphicsDraft.intelPackageId }),
+      ...(graphicsDraft?.multiplier !== undefined && { multiplier: graphicsDraft.multiplier }),
+    };
+    if (!Object.keys(graphics).length) graphics = undefined;
   }
   if (graphicsRoute === "xemfg") {
     graphics = {
@@ -622,6 +632,14 @@ export function buildClassicRequestedModes(params: {
   return config;
 }
 
+export function splitMfgAdvanced(advanced?: MfgAdvanced): { neural?: MfgAdvanced; loader?: MfgAdvanced } {
+  if (!advanced) return {};
+  const { diagnosticLogging, ...rest } = advanced;
+  const neural = Object.keys(rest).length ? rest : undefined;
+  const loader = diagnosticLogging !== undefined ? { diagnosticLogging } : undefined;
+  return { neural, loader };
+}
+
 export function buildClassicApplyConfig(params: {
   base: Draft | null;
   draft: Draft | null;
@@ -662,15 +680,21 @@ export function buildClassicApplyConfig(params: {
   const modelReq = requested.neuralModelId
     ? buildModelRequest({ modelId: requested.neuralModelId, replacement, savedSelection, savedModel, pinnedModel })
     : undefined;
+  const { neural: neuralAdvanced, loader: loaderAdvanced } = splitMfgAdvanced(editorDraft.mfgAdvanced);
+  const scopedAdvanced = !status?.launcherProtected || !advancedChanges
+    ? undefined
+    : scope === "mfg"
+      ? loaderAdvanced
+      : scope === "neural"
+        ? neuralAdvanced
+        : editorDraft.mfgAdvanced;
   const config = {
     ...requested,
     exePath: status?.exePath || details?.exePath || undefined,
     ...(status?.launcherProtected && scope !== "neural" && editorDraft.mfgPackageId !== undefined
       ? { mfgPackageId: editorDraft.mfgPackageId }
       : {}),
-    ...(status?.launcherProtected && scope !== "mfg" && advancedChanges
-      ? { mfgAdvanced: editorDraft.mfgAdvanced }
-      : {}),
+    ...(scopedAdvanced ? { mfgAdvanced: scopedAdvanced } : {}),
     ...(scope !== "mfg" && resetTuning ? { resetNeuralTuning: true } : {}),
     ...modelReq,
   };
@@ -740,16 +764,23 @@ export function postClassicApplyState(params: {
   const nextComponents = "replaceComponentModel" in config && config.replaceComponentModel && editorDraft.components["dlss-nr"] !== undefined
     ? Object.fromEntries(Object.entries(editorDraft.components).filter(([k]) => k !== "dlss-nr"))
     : undefined;
+  const { neural: remainingNeuralAdvanced, loader: remainingLoaderAdvanced } = splitMfgAdvanced(editorDraft.mfgAdvanced);
   const editorPatch: Partial<EditorDraft> = {
     ...(scope !== "neural" ? { mfgPackageId: undefined } : {}),
     ...(nextComponents !== undefined ? { components: nextComponents } : {}),
-    ...(scope !== "mfg"
-      ? {
-          mfgAdvanced: undefined,
-          resetNeuralTuning: undefined,
-          modelReplacements: { ...editorDraft.modelReplacements, [modelScope]: undefined },
-        }
-      : {}),
+    ...(scope === "mfg"
+      ? { mfgAdvanced: remainingNeuralAdvanced }
+      : scope === "neural"
+        ? {
+            mfgAdvanced: remainingLoaderAdvanced,
+            resetNeuralTuning: undefined,
+            modelReplacements: { ...editorDraft.modelReplacements, [modelScope]: undefined },
+          }
+        : {
+            mfgAdvanced: undefined,
+            resetNeuralTuning: undefined,
+            modelReplacements: { ...editorDraft.modelReplacements, [modelScope]: undefined },
+          }),
   };
   const clearDirty = scope === "both" || scope === "enableBoth" || scope === "changed";
   return { remainingGameDraft, editorPatch, clearDirty };

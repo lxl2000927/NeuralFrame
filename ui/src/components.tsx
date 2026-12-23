@@ -150,10 +150,23 @@ type SkeletonKind = "cards" | "rows" | "table";
 export function Loading({
   text = t("正在读取…"),
   skeleton,
+  delay = 120,
 }: {
   text?: string;
   skeleton?: SkeletonKind;
+  delay?: number;
 }) {
+  const [shown, setShown] = useState(delay <= 0);
+  useEffect(() => {
+    if (delay <= 0) {
+      setShown(true);
+      return;
+    }
+    setShown(false);
+    const timer = window.setTimeout(() => setShown(true), delay);
+    return () => window.clearTimeout(timer);
+  }, [delay]);
+  if (!shown) return null;
   if (skeleton === "cards")
     return (
       <div className="skeleton-grid" role="status" aria-label={t(text)}>
@@ -186,7 +199,7 @@ export function Loading({
     );
   return (
     <div className="loading" role="status">
-      <LoaderCircle size={18} />
+      <LoaderCircle size={18} aria-hidden="true" />
       {t(text)}
     </div>
   );

@@ -39,6 +39,16 @@ export function newestRuntime(current: Runtime | null, next: Runtime) {
   const prior = Date.parse(current.process?.startedAt || "");
   const started = Date.parse(next.process?.startedAt || "");
   if (Number.isFinite(started) && (!Number.isFinite(prior) || started > prior)) return next;
+  if (Number.isFinite(prior) && Number.isFinite(started) && started < prior) return current;
+  // Windows reports a 64-bit creation time. Keep the full precision when
+  // two process starts land in the same millisecond or have no ISO stamp.
+  const birth = next.process?.processBirth;
+  const previousBirth = current.process?.processBirth;
+  if (birth && previousBirth && /^\d{1,20}$/.test(birth) && /^\d{1,20}$/.test(previousBirth) &&
+      (prior === started || (!Number.isFinite(prior) && !Number.isFinite(started)))) {
+    const a = BigInt(birth), b = BigInt(previousBirth);
+    if (a !== b) return a > b ? next : current;
+  }
   // A cached process reading can be paired with a freshly written receipt.
   // Update the boundary only, without changing a single sample timestamp.
   if (next.lastApplied && (!current.lastApplied || Date.parse(next.lastApplied.at) > Date.parse(current.lastApplied.at)))
@@ -127,7 +137,10 @@ export function runtimeReadings(runtime: Runtime | null | undefined, target: str
   }
   const nr = readItem(runtime?.nr);
   const mfg = readItem(runtime?.mfg);
-  const standalone = current(runtime?.standalone?.at) ? runtime?.standalone : undefined;
+  const standalonePending = runtime?.standalone ? reason(runtime.standalone.at) : undefined;
+  const standaloneTimed = current(runtime?.standalone?.at);
+  const standaloneExpired = Boolean(runtime?.standalone && (!fresh || (matched && !standalonePending && !standaloneTimed)));
+  const standalone = standaloneTimed ? runtime?.standalone : undefined;
   const sample = runtime?.mfg;
   const source = sample?.sourceFps;
   const output = sample?.reportedOutputFps;
@@ -141,7 +154,7 @@ export function runtimeReadings(runtime: Runtime | null | undefined, target: str
   const requested = pluginMode(mfg.mode?.requestedMode, mfg.mode?.requestedMultiplier);
   const applied = pluginMode(mfg.mode?.appliedMode, mfg.mode?.appliedMultiplier);
   const overlays = runtimeOverlayEvidence(runtime, target, now);
-  return {...probe, started, restart, currentSession, nr, mfg, standalone, fps, fpsPending, fpsExpired, requested, applied, overlays};
+  return {...probe, started, restart, currentSession, nr, mfg, standalone, standalonePending, standaloneExpired, fps, fpsPending, fpsExpired, requested, applied, overlays};
 }
 
 export function inventoryPath(dir: string, row: Inventory["rows"][number]) {

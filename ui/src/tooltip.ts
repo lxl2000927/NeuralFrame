@@ -1,25 +1,33 @@
 import { onWindowVisibility, windowHidden } from "./windowVisibility";
 
+const TOOLTIP_OPEN_DELAY_MS = 420;
+const TOOLTIP_WARM_DELAY_MS = 30;
+const TOOLTIP_WARM_WINDOW_MS = 400;
+
 // One non-interactive popover for short, explicitly labelled hints. Keep native
 // titles for diagnostic data and explanations of why an action is unavailable.
 export function installTooltips() {
   let button: HTMLElement | undefined;
   let timer: number | undefined;
+  let warmUntil = 0;
   const tip = document.createElement("div");
   tip.id = "control-tooltip";
   tip.className = "control-tooltip";
   tip.setAttribute("role", "tooltip");
   tip.popover = "manual";
   const watch = new MutationObserver(() => {
-    if (!button?.isConnected || button.closest("[hidden], [inert]") || button.dataset.tooltip !== tip.textContent) dismiss();
+    if (!button?.isConnected || button.closest("[hidden], [inert]") || button.dataset.tooltip !== tip.textContent) dismiss(false);
   });
-  const dismiss = () => {
+  const dismiss = (keepWarm = false) => {
+    const wasOpen = tip.matches(":popover-open");
+    if (!keepWarm) warmUntil = 0;
+    else if (wasOpen) warmUntil = Date.now() + TOOLTIP_WARM_WINDOW_MS;
     if (!button) return;
     clearTimeout(timer);
     watch.disconnect();
     if (button?.getAttribute("aria-describedby") === tip.id) button.removeAttribute("aria-describedby");
     button = undefined;
-    if (tip.matches(":popover-open")) tip.hidePopover();
+    if (wasOpen) tip.hidePopover();
     // A hidden tip must not keep a closed dialog and its content alive.
     if (tip.parentElement && tip.parentElement !== document.body) {
       void Promise.allSettled(tip.getAnimations().map(a => a.finished)).then(() => {
@@ -27,6 +35,7 @@ export function installTooltips() {
       });
     }
   };
+  const dismissCold = () => dismiss(false);
   function show(anchor: HTMLElement) {
     const text = anchor.dataset.tooltip;
     if (button !== anchor || !text || windowHidden() || !anchor.isConnected || anchor.closest("[hidden], [inert]") ||
@@ -56,22 +65,25 @@ export function installTooltips() {
     if (event instanceof PointerEvent && (event.pointerType === "touch" || event.buttons)) return;
     const next = targetOf(event.target);
     if (button === next || (!button && !next)) return;
-    dismiss();
+    dismiss(event instanceof PointerEvent);
     if (!next || event.type === "focusin" && !next.matches(":focus-visible")) return;
+    const warm = event instanceof PointerEvent && Date.now() < warmUntil;
     button = next;
-    timer = window.setTimeout(() => show(next), 420);
+    timer = window.setTimeout(() => show(next), warm ? TOOLTIP_WARM_DELAY_MS : TOOLTIP_OPEN_DELAY_MS);
   }
   function leave(event: PointerEvent | FocusEvent) {
-    if (button && targetOf(event.target) === button && !(event.relatedTarget instanceof Node && button.contains(event.relatedTarget))) dismiss();
+    if (button && targetOf(event.target) === button && !(event.relatedTarget instanceof Node && button.contains(event.relatedTarget))) {
+      dismiss(event instanceof PointerEvent);
+    }
   }
   document.addEventListener("pointerover", schedule, true);
   document.addEventListener("pointerout", leave, true);
   document.addEventListener("focusin", schedule);
   document.addEventListener("focusout", leave);
-  document.addEventListener("pointerdown", dismiss, true);
-  document.addEventListener("keydown", dismiss, true);
-  document.addEventListener("scroll", dismiss, { capture: true, passive: true });
-  window.addEventListener("blur", dismiss);
-  window.addEventListener("resize", dismiss);
-  onWindowVisibility(dismiss);
+  document.addEventListener("pointerdown", dismissCold, true);
+  document.addEventListener("keydown", dismissCold, true);
+  document.addEventListener("scroll", dismissCold, { capture: true, passive: true });
+  window.addEventListener("blur", dismissCold);
+  window.addEventListener("resize", dismissCold);
+  onWindowVisibility(dismissCold);
 }

@@ -23,6 +23,7 @@ export function createInspectionStore<T extends InspectionResult>(options: {
   maxCancelledRetries?: number;
   now?: () => number;
   formatError?: (error: unknown) => string;
+  normalizeDir?: (dir: string) => string;
 } = {}) {
   const ttlMs = options.ttlMs ?? 30_000;
   const maxEntries = options.maxEntries ?? 32;
@@ -30,11 +31,13 @@ export function createInspectionStore<T extends InspectionResult>(options: {
   const now = options.now ?? (() => Date.now());
   const formatError = options.formatError ?? ((error: unknown) =>
     error instanceof Error ? error.message : String(error));
+  const normalizeDir = options.normalizeDir ?? ((dir: string) => dir);
   const cache = new Map<string, InspectionEntry<T>>();
 
   function invalidate(dir: string) {
+    const target = normalizeDir(dir);
     for (const [key, entry] of cache) {
-      if (entry.dir === dir) cache.delete(key);
+      if (normalizeDir(entry.dir) === target) cache.delete(key);
     }
   }
 

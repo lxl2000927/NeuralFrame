@@ -43,6 +43,19 @@ function comparePackagesDesc(a, b, targets) {
 }
 
 function recommendedSelectionForGame(library, dir, availablePackages, rows, saved = library.profile(dir).selected) {
+  // Batch mode has no per-game cache preparation step. Respect a pending
+  // pin, and leave unresolved/latest targets to the explicit game preview.
+  const policies = library.profile(dir).policies || {};
+  const protectedComponents = new Set();
+  saved = {...saved};
+  for (const [component, policy] of Object.entries(policies)) {
+    if (policy.mode === 'pinned' && policy.packageId && !['encore','mfg-universal','optiscaler'].includes(component)) {
+      saved[component] = policy.packageId;
+    } else if (policy.mode !== 'recommended') {
+      protectedComponents.add(component);
+      delete saved[component];
+    } else delete saved[component];
+  }
   const selection = {};
   const targetFiles = new Set(rows.filter(row => row.present && row.selectionTarget)
     .map(row => row.name.toLowerCase() + '/' + row.bitness));
@@ -52,6 +65,7 @@ function recommendedSelectionForGame(library, dir, availablePackages, rows, save
     pkg.files?.some(file => (pkg.compatibility.nativeOnly ? nativeFiles : targetFiles).has(file.rel.toLowerCase() + '/' + file.bitness)));
 
   for (const component of SAFE_AUTO_COMPONENTS) {
+    if (protectedComponents.has(component)) continue;
     if (saved[component]) {
       if (applicable.some(pkg => pkg.component === component && pkg.id === saved[component])) selection[component] = saved[component];
       continue;
@@ -139,13 +153,13 @@ class ManagedGameUpdates {
           continue;
         }
         const inventory = await reviews.inventory(dir);
-        const previousSelection = library.profile(dir).selected;
+        const {selected:previousSelection,policies:previousPolicies} = library.profile(dir);
         const selection = recommendedSelectionForGame(library, dir, packages, inventory.rows, previousSelection);
         if (!Object.keys(selection).length) {
           rows.push({ dir, name, route, status: 'up-to-date', files: 0, changes: [] });
           continue;
         }
-        const request = { kind: 'managed-batch-update', selection };
+        const request = { kind: 'managed-batch-update', selection, previousPolicies };
         const work = () => library.apply(dir, selection, { upgradeOnly: true, previousSelection });
         const plan = await reviews.plan(dir, request, work);
         const blockers = plan.checks?.filter(check => check.level === 'block').map(check => check.reason) || [];
@@ -224,7 +238,8 @@ class ManagedGameUpdates {
         const applyChecked = async () => {
           const withdrawn = this.withdrawnPackages();
           if (Object.values(selection).some(id => withdrawn.has(id))) throw Error('所选版本已被上游撤回，请重新检查。');
-          if (!isDeepStrictEqual(library.profile(dir).selected, previousSelection))
+          const profile = library.profile(dir);
+          if (!isDeepStrictEqual(profile.selected, previousSelection) || !isDeepStrictEqual(profile.policies, request.previousPolicies))
             throw Error('游戏的组件版本选择已变化，请重新检查。');
           compatibility.assertBatchUpdateAllowed(dir, exePath);
           if (await guards.gameImagesInUse(dir, exePath)) throw Error('游戏正在运行，请先关闭游戏。');

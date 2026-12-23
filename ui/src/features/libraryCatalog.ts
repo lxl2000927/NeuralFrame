@@ -1,8 +1,11 @@
+import { isVerificationFailed } from "./componentVerification.ts";
 import type { ComponentAddition, ComponentCompatibility, ComponentSource, Library, Updates, ModelRequirements } from "../types";
 import { projectEvidence } from "../../../src/shared/component-evidence.js";
+import { componentVersionParts, compareVersionParts } from "../../../src/shared/component-version-order.js";
 import { additionVariant } from "../../../src/shared/component-addition.js";
 import { componentSpec } from "./componentSpecs.ts";
 import { defaultBuild } from "../../../src/shared/sm86-modes.js";
+import { getOptiBuild, isOptiChannelVersion, optiBuildIdFor } from "../../../src/shared/optiscaler-builds.js";
 
 export type LibraryVersion = {
   id: string;
@@ -44,9 +47,23 @@ export function catalogAdditionResolver(groups: ComponentGroup[]) {
   };
 }
 
+export type VersionOrderOptions = {
+  gpuSm?: string | null;
+  nvidiaPresent?: boolean | null;
+  withdrawn?: Updates["withdrawn"];
+};
+
+type ReleaseWithWithdrawn = Release & { withdrawn?: boolean };
+
 // The main process supplies fingerprint-backed package links. Never merge on
-// version labels: SmarterGamers and RankFTW both publish different SF-v2 bytes.
-export function groupLibrary(data: Pick<Library,'packages'|'runtimePacks'>, candidates: Updates["candidates"], modelsOnly = false): ComponentGroup[] {
+// version labels: the pinned SF-v2 and RankFTW files have different hashes.
+export function groupLibrary(
+  data: Pick<Library, "packages" | "runtimePacks">,
+  candidates: Updates["candidates"],
+  modelsOnly = false,
+  withdrawn?: Updates["withdrawn"],
+): ComponentGroup[] {
+  const withdrawnList = withdrawn ?? (data as Partial<Library>).updates?.withdrawn;
   const groups = new Map<string, ComponentGroup>();
   const group = (component: string) => {
     if (!groups.has(component)) groups.set(component, { component, versions: [] });
@@ -64,6 +81,7 @@ export function groupLibrary(data: Pick<Library,'packages'|'runtimePacks'>, cand
       const local = packages.get(id);
       return local?.component === pack.component ? [local] : [];
     });
+    if (pack.compatibility?.legacyOnly && !pack.downloaded && !pack.stored && !locals.length) continue;
     const row = { id: "runtime:" + pack.id, pack, packages: locals, releases: [], compatibility: pack.compatibility, modelRequirements: pack.modelRequirements };
     group(pack.component).versions.push(row);
     byRuntime.set(pack.id, row);
@@ -107,16 +125,9 @@ export function groupLibrary(data: Pick<Library,'packages'|'runtimePacks'>, cand
       id: "local:" + local.id, packages: [local], releases: [], compatibility: local.compatibility, modelRequirements: local.modelRequirements,
     });
   }
-  // The first version is the only one shown with history collapsed. Feature
-  // a verified upstream option without changing installed choices or counts.
-  for (const component of ["sm86","optiscaler"]) {
-    const versions=groups.get(component)?.versions;
-    if (!versions) continue;
-    const i=versions.findIndex(row=>component==="sm86" ? row.pack?.id===defaultBuild(component) :
-      row.compatibility?.gameSelectable && row.releases.some(r=>r.provider==="shyvortex-presr" && r.downloadable && !r.stale));
-    if (i>0) versions.unshift(...versions.splice(i,1));
-  }
-  return [...groups.values()];
+  // Pin the latest software-verified selectable stable build at index 0 and
+  // keep remaining versions ordered consistently across collapsed/expanded views.
+  return [...groups.values()].map(entry => versionHistory(entry, { withdrawn: withdrawnList }));
 }
 
 function versionComponent(row: LibraryVersion): string {
@@ -146,7 +157,11 @@ export function applicationState(row: LibraryVersion, gpuSm: string | null, nvid
   if (kind === "internal") return "internal";
   if (localState(row) === "damaged") return "repair";
   const assessment = row.compatibility?.assessment;
-  if (kind === "pending") return assessment === "unsupported" || (!assessment && row.packages.length > 0) ? "unsupported" : "verify";
+  if (kind === "pending") {
+    if (row.compatibility?.verificationIssue === "known-issue") return "known-issue";
+    if (isVerificationFailed(row.compatibility)) return "check-failed";
+    return assessment === "unsupported" || (!assessment && row.packages.length > 0) ? "unsupported" : "verify";
+  }
   if (kind === "route") return assessment === "route-version" || (!assessment && !row.pack && !engineInfo(row)?.compatible) ? "route-version" : "route";
   // A matching GPU never grants support to an unadapted plugin or engine.
   const model = modelEligibility(row, gpuSm, nvidiaPresent);
@@ -158,8 +173,9 @@ export function applicationState(row: LibraryVersion, gpuSm: string | null, nvid
 
 export const applicationLabels: Record<string,string> = {
   selectable:"程序已支持 · 游戏页预览", route:"组合按需下载",
-  verify:"文件身份待确认", unsupported:"NeuralFrame 尚未接入",
-  "route-version":"未提供单独替换", incompatible:"显卡架构不匹配",
+  verify:"文件身份待确认", unsupported:"未验证",
+  "check-failed":"验证未通过", "known-issue":"已知加载问题",
+  "route-version":"不可单独替换", incompatible:"显卡架构不匹配",
   hardware:"未识别显卡架构", "model-check":"模型架构待确认",
   repair:"文件异常 · 需修复", internal:"软件内置 · 无需单独安装",
 };
@@ -169,14 +185,17 @@ function engineInfo(row:LibraryVersion) {
 }
 
 export function updateReadiness(row:LibraryVersion, gpuSm:string|null, nvidiaPresent?:boolean|null) {
+  if (row.compatibility?.legacyOnly) return "仅供维护旧安装";
   const state = applicationState(row,gpuSm,nvidiaPresent);
   if (localState(row)==='missing' && !row.pack && row.releases.length && row.releases.every(r=>!r.downloadable))
     return row.releases.every(r=>r.releaseOnly) ? "仅发布记录" : "下载信息待补全";
   if (state==='selectable' || state==='route' && (row.compatibility?.gameSelectable || engineInfo(row)?.compatible))
     return localState(row)==='cached' ? "游戏页可选" : "下载后可在游戏页选择";
-  if (state==='unsupported' || state==='route-version') return "待适配";
+  if (state === "check-failed" || state === "known-issue") return applicationLabels[state];
+  if (state==='unsupported') return "未验证";
+  if (state==='route-version') return "不可单独替换";
   if (state==='verify' && row.compatibility?.patchCheck) return localState(row)==='cached' ? "待核验兼容性" : "下载后自动核验";
-  if (state==='verify' && ['encore','mfg-universal'].includes(versionComponent(row))) return "待适配 · 下载后核验";
+  if (state==='verify' && ['encore','mfg-universal'].includes(versionComponent(row))) return "未验证 · 下载后核验";
   return applicationLabels[state];
 }
 
@@ -224,21 +243,31 @@ export function applicationVerdict(row:LibraryVersion,gpuSm:string|null,nvidiaPr
     }
     nextShort = engine?.compatible && !engine.recommended && local !== 'cached' ? "下一步：下载入库 → 游戏页" : "下一步：游戏页预览";
   } else if (state === 'verify') {
-    availability = "尚不能确认这个文件是否可用，需要先校验身份。";
-    reason = model === 'catalog-match' ? "目录标注的架构匹配本机，但尚未由实际文件指纹确认模型身份。" : row.compatibility?.reason || "目前只有发布包信息，不能只凭版本名称确认文件身份与适配情况。";
+    availability = "NeuralFrame 尚未验证这个文件，需要先校验身份。";
+    reason = model === 'catalog-match' ? "目录标注的架构匹配本机，但尚未由实际文件指纹确认模型身份。" : row.compatibility?.reason || "当前只有发布信息，仍需核对实际文件。";
     next = "下载并校验文件身份，再核对程序是否支持部署此版本。";
     shortReason = model === 'catalog-match' ? "目录架构匹配，文件待确认" : "发布包尚未确认 DLL 身份";
     nextShort = "下一步：下载并校验身份"; downloadLabel = "下载并校验";
   } else if (state === 'unsupported') {
-    availability = "当前不能通过 NeuralFrame 应用此版本，可下载入库。";
-    reason = row.compatibility?.reason || "程序尚未登记此文件的部署与参数支持；这不代表原项目未验证或组件不兼容。";
-    next = "需要现在应用时，选择程序已支持的版本；下载入库不会自动增加部署支持。";
-    shortReason = "尚未提供此版本的部署支持"; nextShort = "下一步：选择程序已支持的版本";
+    availability = "NeuralFrame 尚未验证此版本的部署条件，暂时不能通过 NeuralFrame 应用。";
+    reason = row.compatibility?.reason || "还需核对文件、依赖和参数格式。";
+    next = "如需立即应用，请选择程序已支持的版本。";
+    shortReason = "尚未核验部署条件"; nextShort = "选择已支持的版本";
+  } else if (state === 'known-issue') {
+    availability = "此版本有已知加载问题，无法通过 NeuralFrame 应用。";
+    reason = row.compatibility?.reason || availability;
+    next = "请改用已修复的版本。";
+    shortReason = "已知加载问题"; nextShort = next;
+  } else if (state === 'check-failed') {
+    availability = "NeuralFrame 自动核验未通过，当前不能通过 NeuralFrame 应用此版本。";
+    reason = row.compatibility?.reason || "此版本未通过 NeuralFrame 的文件布局、接口或来源核验；需要重新核对后再支持部署。";
+    next = "选择程序已支持的版本；在问题解决前无需重复下载此构建。";
+    shortReason = row.compatibility?.reason || "未通过 NeuralFrame 兼容核验"; nextShort = "下一步：选择程序已支持的版本";
   } else if (state === 'route-version') {
-    availability = "当前未提供此版本的单独替换入口；可以使用该路线的配套组合。";
-    reason = row.compatibility?.reason || "该组件需要成组部署，程序尚未开放这个版本的单独替换入口。";
+    availability = "此组件需随安装路线成组部署，当前不可单独替换此版本。";
+    reason = row.compatibility?.reason || "该组件需要成组部署，NeuralFrame 未开放这个版本的单独替换入口。";
     next = "查看配套版本，或到游戏页选择安装路线；下载此版本只会入库，不会更新路线。";
-    shortReason = "当前路线未开放单独选版"; nextShort = "下一步：查看配套版本";
+    shortReason = "需随路线成组部署，不可单独替换"; nextShort = "下一步：查看配套版本";
   } else if (state === 'incompatible' && model === 'no-nvidia') {
     label = shortReason = "需要 NVIDIA 显卡";
     availability = "不能在本机应用这个模型。";
@@ -263,7 +292,7 @@ export function applicationVerdict(row:LibraryVersion,gpuSm:string|null,nvidiaPr
     shortReason = "缺少模型 CUDA 架构记录"; nextShort = "下一步：游戏页核验模型";
   } else if (state === 'repair') {
     availability = "当前缓存不能直接应用，需要先修复文件。";
-    reason = "本地组件文件缺失或大小异常；缓存异常与版本是否适配是两项不同条件。";
+    reason = "本地组件文件缺失或大小异常；缓存异常与版本是否通过 NeuralFrame 验证是两项不同条件。";
     next = row.pack || row.releases.length ? "校验或重新下载缓存；修复后重新核对版本与硬件条件。" : "重新导入同一版本的原始文件，再核对版本与硬件条件。";
     shortReason = "本地文件缺失或大小异常"; nextShort = row.pack || row.releases.length ? "下一步：校验或重新下载" : "下一步：重新导入原文件";
   } else if (state === 'internal') {
@@ -278,7 +307,10 @@ export function applicationVerdict(row:LibraryVersion,gpuSm:string|null,nvidiaPr
       shortReason = "本地文件缺失或大小异常"; nextShort = "下一步：修复软件";
     }
   }
-  const evidence = model === 'not-model' ? "软件支持状态来自 NeuralFrame 的部署规则；游戏内是否生效需查看运行诊断。"
+  const evidence = model === 'not-model'
+    ? state === 'unsupported' || state === 'verify'
+      ? "「未验证」仅指 NeuralFrame 尚未核验部署条件。自行测试成功不会改变此标记。"
+      : "部署支持由 NeuralFrame 的规则判定。进入游戏后可查看运行诊断，确认组件是否生效。"
     : row.modelRequirements?.source === 'binary' ? "模型架构已从下载的 DLL 中读取。"
       : row.modelRequirements?.source === 'fingerprint' ? "模型架构依据文件指纹对应记录。"
       : row.modelRequirements?.source === 'catalog' ? "模型架构依据发布目录，实际文件仍需校验。" : "目录暂无模型架构记录。";
@@ -304,13 +336,18 @@ export function applicationVerdict(row:LibraryVersion,gpuSm:string|null,nvidiaPr
         : "在游戏的「画质与补帧」中选择 sm86 组件版本，再预览。";
       if (local!=='cached') nextShort = "下一步：下载入库 → 游戏页";
     }
-  } else if (state==='route-version' || state==='unsupported' || state==='verify' && (row.compatibility?.patchCheck || ['encore','mfg-universal'].includes(versionComponent(row)))) {
+  } else if (state==='route-version' || state==='unsupported' || state==='check-failed' || state==='known-issue' || state==='verify' && (row.compatibility?.patchCheck || ['encore','mfg-universal'].includes(versionComponent(row)))) {
     label = updateReadiness(row,gpuSm,nvidiaPresent);
     if (row.compatibility?.reason) shortReason = row.compatibility.reason;
   }
   if (acquisition.candidate && acquisition.disabled && ['verify','selectable','model-check','repair','route-version'].includes(state)) {
     next = acquisition.notice;
     nextShort = "下一步：检查更新或使用配套版本";
+  }
+  if (row.compatibility?.legacyOnly) {
+    label = shortReason = "仅供维护旧安装";
+    availability = reason = acquisition.notice;
+    next = nextShort = "可在游戏页切换到 sm86 原版。";
   }
   return {state,label,availability,reason,next,shortReason,nextShort,downloadLabel,evidence};
 }
@@ -328,11 +365,11 @@ function publisher(row: LibraryVersion) {
 
 // A project's upstream, a custom build and the selected download can be
 // different. A repository is only attributed when its role is known.
-const pairedOptiVersions = new Set(["0.10.11","0.10.10","0.10.0","0.9.97"]);
 function knownProject(row: LibraryVersion) {
   const repo=publisher(row), component=versionComponent(row);
   if (repo===managerRepo && component==="sm86") return sm86Repo;
-  if (repo===managerRepo && component==="optiscaler" && pairedOptiVersions.has(catalogVersion(row))) return shyRepo;
+  if (repo===managerRepo && component==="optiscaler")
+    return getOptiBuild(optiBuildIdFor(repo, catalogVersion(row)))?.upstreamRepo || undefined;
   if (repo===rhiRepo) {
     if (component==="streamline") return "NVIDIA-RTX/Streamline";
     if (["dlss-sr","dlss-fg","dlss-rr"].includes(component)) return "NVIDIA/DLSS";
@@ -341,8 +378,15 @@ function knownProject(row: LibraryVersion) {
   return undefined;
 }
 
+function isXeMfgOptiHost(row: LibraryVersion): boolean {
+  if (row.pack?.id === "xemfg-opti-host") return true;
+  if (versionComponent(row) !== "optiscaler") return false;
+  return publisher(row) === "dashdogy/OptiScaler" || /^mfg\s+\d/i.test(catalogVersion(row).trim());
+}
+
 export function buildLabel(row: LibraryVersion) {
   const repo=publisher(row), component=versionComponent(row);
+  if (isXeMfgOptiHost(row)) return "XeMFG 配套宿主";
   if (repo===managerRepo) {
     if (component==="sm86-delta") return "游戏专用构建";
     if (component==="optiscaler" && knownProject(row)) return "中文构建";
@@ -351,8 +395,32 @@ export function buildLabel(row: LibraryVersion) {
   if (repo===rhiRepo) return "社区分发";
   if (["NVIDIA/DLSS","NVIDIA-RTX/Streamline","intel/xess"].includes(repo || "")) return "厂商发布";
   if (repo && [shyRepo,sm86Repo,"jlrouzies-fr/OptiScaler-DLSSNR-PreSR-Multipass","Dagherbou/OptiScaler_DLSSNR",
-    "dashdogy/OptiScaler","dashdogy/MFG-Unlocker","SilyNoMeta/rtx-encore","apex-compute/ANR"].includes(repo)) return "作者发布";
+    "dashdogy/MFG-Unlocker","SilyNoMeta/rtx-encore","apex-compute/ANR"].includes(repo)) return "作者发布";
   return "";
+}
+
+const purposeBuildLabels = new Set(["中文构建", "游戏专用构建", "XeMFG 配套宿主"]);
+
+export function versionDistinguisherParts(row: LibraryVersion, siblings: LibraryVersion[]): string[] {
+  const label = buildLabel(row);
+  const version = versionLabel(row);
+  const sameVersion = siblings.filter(other => other !== row && versionLabel(other) === version);
+  if (!sameVersion.length) {
+    return purposeBuildLabels.has(label) ? [label] : [];
+  }
+  if (label && !sameVersion.some(other => buildLabel(other) === label)) {
+    return [label];
+  }
+  const primarySource = versionSources(row)[0] || "";
+  const sourceUnique = primarySource && !sameVersion.some(other => (versionSources(other)[0] || "") === primarySource);
+  if (sourceUnique) {
+    return label ? [label, primarySource] : [primarySource];
+  }
+  const asset = row.releases[0]?.name || row.pack?.id || row.packages[0]?.id || "";
+  if (asset && !sameVersion.some(other => (other.releases[0]?.name || other.pack?.id || other.packages[0]?.id || "") === asset)) {
+    return label ? [label, asset] : [asset];
+  }
+  return label ? [label] : primarySource ? [primarySource] : [];
 }
 
 export function sourceRoles(row: LibraryVersion) {
@@ -405,12 +473,15 @@ export function versionAcquisition(row: LibraryVersion) {
   }
   const cachedRelease = (release:Updates['candidates'][number]) => !release.requiresArchiveDownload &&
     row.packages.some(p=>p.present && p.id===release.cachedPackageId);
-  const candidate = row.releases.find(c=>c.downloadable && !c.stale)
+  const nonWithdrawn = (release: Release) => !Boolean((release as ReleaseWithWithdrawn).withdrawn);
+  const candidate = row.releases.find(c=>c.downloadable && !c.stale && nonWithdrawn(c))
+    || row.releases.find(c=>c.downloadable && !c.stale)
     || row.releases.find(c=>c.downloadable && cachedRelease(c))
     || row.releases.find(c=>c.downloadable) || row.releases[0];
   const cached = row.pack ? row.pack.downloaded || row.pack.stored || row.packages.some(p=>p.present && p.files?.length===1 && /\.zip$/i.test(p.files[0].rel) &&
     p.files[0].sha256===row.pack?.sha256 && p.files[0].size===row.pack?.size) || row.releases.some(r=>!!r.sha256 && r.sha256===row.pack?.sha256 && cachedRelease(r))
     : row.releases.some(cachedRelease);
+  if (row.compatibility?.legacyOnly) return {candidate:undefined,cached,disabled:true,notice:row.compatibility.reason};
   if (row.pack) return {candidate,cached,disabled:false,notice:""};
   if (!candidate) return {candidate,cached,disabled:true,notice:localState(row) === "cached"
     ? "此版本只保留了本地记录，可在「文件、缓存与指纹」中核对文件。"
@@ -429,6 +500,7 @@ export function versionAcquisition(row: LibraryVersion) {
 
 function catalogVersion(row: LibraryVersion): string {
   if (row.pack?.component === "dlss-nr") {
+    if (row.pack.id === "nr-3108") return "310.8.SF-v2";
     const modelId = row.releases.find(release => release.catalogModelId)?.catalogModelId;
     if (modelId) return modelId;
   }
@@ -441,17 +513,208 @@ export function versionLabel(row: LibraryVersion): string {
   return versionComponent(row) === "overlay" ? version.replace(/^zh\s+(?=\d)/i, "") : version;
 }
 
+// The shared release's flag describes the resource page, not each archived build.
+// Keep the original flag for compatibility checks and the download policy.
+function releaseChannel(row: LibraryVersion) {
+  if (!row.releases.length || !row.releases.every(release => release.prerelease)) return "regular";
+  return row.releases.every(release => release.repo === managerRepo && release.tag === "payloads")
+    ? "shared" : "preview";
+}
+
+export function releaseBadge(row: LibraryVersion) {
+  const channel = releaseChannel(row);
+  return channel === "shared" ? "共享资源页" : channel === "preview" ? "预发布" : "";
+}
+
+function historyEntry(row: LibraryVersion) {
+  const label = catalogVersion(row).trim();
+  const companion = isXeMfgOptiHost(row) || Boolean(row.pack && /\d\s+\+\s+v?\d+\.\d/i.test(label));
+  const parts = componentVersionParts(label, releaseChannel(row) === "preview");
+  return {
+    row,
+    // A bundle such as Feeder 1.17 + 1.19 or XeMFG host has no comparable main version.
+    tier: companion ? 2 : parts.version ? 0 : 1,
+    ...parts,
+    custom: publisher(row) === managerRepo,
+    published: row.releases[0]?.publishedAt || "",
+  };
+}
+
+type HistoryEntry = ReturnType<typeof historyEntry>;
+
+export function isStaleRow(row: LibraryVersion): boolean {
+  return !row.pack && row.releases.length > 0 && row.releases.every(release => Boolean(release.stale));
+}
+
+export function isWithdrawnRow(row: LibraryVersion, withdrawn?: Updates["withdrawn"]): boolean {
+  if (!row.pack && row.releases.length > 0 && row.releases.every(release => Boolean((release as ReleaseWithWithdrawn).withdrawn))) {
+    return true;
+  }
+  if (!withdrawn?.length) return false;
+  const component = versionComponent(row);
+  return withdrawn.some(entry => {
+    if (entry.component !== component) return false;
+    if (entry.packageId && (row.packages.some(pkg => pkg.id === entry.packageId) || row.pack?.packageIds?.includes(entry.packageId))) {
+      return true;
+    }
+    return row.releases.length > 0 && row.releases.every(release => (!entry.provider || release.provider === entry.provider) && release.tag === entry.tag);
+  });
+}
+
+export function isPreviewRow(row: LibraryVersion): boolean {
+  return releaseChannel(row) === "preview" || historyEntry(row).stage < 0;
+}
+
+function hasUnavailableDownload(row: LibraryVersion): boolean {
+  return !row.pack && localState(row) === "missing" && row.releases.length > 0 && row.releases.every(release => !release.downloadable);
+}
+
+export function isSoftwareVerified(row: LibraryVersion): boolean {
+  if (row.compatibility?.legacyOnly || hasUnavailableDownload(row)) return false;
+  const kind = row.compatibility?.kind || (row.compatibility?.ready ? "selectable" : "pending");
+  const assessment = row.compatibility?.assessment;
+  if (kind === "internal") return true;
+  if (kind === "selectable") {
+    if (versionComponent(row) === "dlss-nr") {
+      if (row.modelRequirements?.source === "catalog" && !row.pack && localState(row) === "missing") return false;
+      return Boolean(row.pack || row.modelRequirements?.source === "fingerprint" || row.modelRequirements?.source === "binary" || row.packages.some(p => p.present));
+    }
+    return true;
+  }
+  if (kind === "route") {
+    if (assessment === "route-version") return false;
+    return Boolean(row.compatibility?.gameSelectable || engineInfo(row)?.compatible || row.pack);
+  }
+  if (row.compatibility?.gameSelectable && assessment !== "unsupported" && assessment !== "verify" && assessment !== "route-version") {
+    return true;
+  }
+  if (row.pack && !row.compatibility) return true;
+  return false;
+}
+
+export function isVerifiedSelectable(row: LibraryVersion, gpuSm: string | null = null, nvidiaPresent?: boolean | null): boolean {
+  if (!isSoftwareVerified(row)) return false;
+  if (localState(row) === "damaged") return false;
+  const state = applicationState(row, gpuSm, nvidiaPresent);
+  if (state === "incompatible" || state === "verify" || state === "unsupported" || state === "check-failed" || state === "known-issue" || state === "route-version" || state === "repair") {
+    return false;
+  }
+  return true;
+}
+
+function compareVersionNumbers(a: HistoryEntry, b: HistoryEntry): number {
+  return a.tier - b.tier || compareVersionParts(b, a);
+}
+
+function compareHistoryEntries(a: HistoryEntry, b: HistoryEntry, options: VersionOrderOptions = {}): number {
+  const aVerified = isVerifiedSelectable(a.row, options.gpuSm ?? null, options.nvidiaPresent);
+  const bVerified = isVerifiedSelectable(b.row, options.gpuSm ?? null, options.nvidiaPresent);
+  const aDeprioritized = isStaleRow(a.row) || isWithdrawnRow(a.row, options.withdrawn) || Boolean(a.row.compatibility?.legacyOnly);
+  const bDeprioritized = isStaleRow(b.row) || isWithdrawnRow(b.row, options.withdrawn) || Boolean(b.row.compatibility?.legacyOnly);
+  return compareVersionNumbers(a, b) ||
+    Number(aDeprioritized) - Number(bDeprioritized) ||
+    Number(bVerified) - Number(aVerified) ||
+    Number(a.custom) - Number(b.custom) ||
+    Number(!!b.row.pack) - Number(!!a.row.pack) ||
+    b.published.localeCompare(a.published);
+}
+
+function primaryTier(entry: HistoryEntry, options: VersionOrderOptions = {}): number {
+  const row = entry.row;
+  if (isStaleRow(row) || isWithdrawnRow(row, options.withdrawn) || Boolean(row.compatibility?.legacyOnly)) return 6;
+  const preview = isPreviewRow(row);
+  const companion = entry.tier === 2;
+  if (isVerifiedSelectable(row, options.gpuSm ?? null, options.nvidiaPresent)) return !preview && !companion ? 0 : 1;
+  if (isSoftwareVerified(row)) return !preview && !companion ? 2 : 3;
+  return !preview && !companion ? 4 : 5;
+}
+
+function comparePrimaryCandidates(component: string, a: HistoryEntry, b: HistoryEntry, options: VersionOrderOptions = {}): number {
+  const preferredPackId = defaultBuild(component);
+  const aDefault = Boolean(preferredPackId && a.row.pack?.id === preferredPackId);
+  const bDefault = Boolean(preferredPackId && b.row.pack?.id === preferredPackId);
+  return primaryTier(a, options) - primaryTier(b, options) ||
+    compareVersionNumbers(a, b) ||
+    Number(bDefault) - Number(aDefault) ||
+    Number(a.custom) - Number(b.custom) ||
+    Number(!!b.row.pack) - Number(!!a.row.pack) ||
+    Number(localState(b.row) === "cached") - Number(localState(a.row) === "cached") ||
+    b.published.localeCompare(a.published);
+}
+
+// Pin the latest software-verified selectable stable build at index 0 for both
+// collapsed and expanded views; order all other versions newest-first below it.
+export function versionHistory(group: ComponentGroup, options: VersionOrderOptions = {}): ComponentGroup {
+  if (group.versions.length < 2) return group;
+  const entries = group.versions.map(historyEntry);
+  let primary = entries[0];
+  for (let i = 1; i < entries.length; i++) {
+    if (comparePrimaryCandidates(group.component, entries[i], primary, options) < 0) {
+      primary = entries[i];
+    }
+  }
+  const rest = entries.filter(entry => entry !== primary);
+  rest.sort((a, b) => compareHistoryEntries(a, b, options));
+  return { ...group, versions: [primary.row, ...rest.map(entry => entry.row)] };
+}
+
+function comparableBaseline(row: LibraryVersion): HistoryEntry | null {
+  const entry = historyEntry(row);
+  if (entry.tier === 0) return entry;
+  // Multi-version packs like Feeder "1.17 + 1.19" compare against their highest included version.
+  if (row.pack && !isXeMfgOptiHost(row)) {
+    const matches = catalogVersion(row).match(/\d+(?:\.\d+)+/g);
+    if (matches?.length) {
+      const highest = matches.map(v => componentVersionParts(v)).sort((a, b) => compareVersionParts(b, a))[0];
+      return { ...entry, ...highest, tier: 0 };
+    }
+  }
+  return null;
+}
+
+function isNewerThanBaseline(candidate: HistoryEntry, baseline: HistoryEntry): boolean {
+  if (candidate.tier !== 0 || baseline.tier !== 0) return false;
+  return compareVersionParts(candidate, baseline) > 0;
+}
+
+export function newerUnverifiedVersions(group: ComponentGroup, options: VersionOrderOptions = {}): LibraryVersion[] {
+  if (group.versions.length < 2) return [];
+  const ordered = versionHistory(group, options);
+  const primary = ordered.versions[0];
+  if (!isSoftwareVerified(primary) || isStaleRow(primary) || isWithdrawnRow(primary, options.withdrawn)) {
+    return [];
+  }
+  const baseline = comparableBaseline(primary);
+  if (!baseline) return [];
+  const gpuSm = options.gpuSm ?? null;
+  const matches: HistoryEntry[] = [];
+  for (const row of ordered.versions.slice(1)) {
+    if (isPreviewRow(row) || row.compatibility?.legacyOnly || isStaleRow(row) || isWithdrawnRow(row, options.withdrawn)) continue;
+    if (!row.pack && row.releases.length > 0 && row.releases.every(r => r.releaseOnly)) continue;
+    if (isVerifiedSelectable(row, gpuSm, options.nvidiaPresent)) continue;
+    const state = applicationState(row, gpuSm, options.nvidiaPresent);
+    if (state !== "verify" && state !== "unsupported" && state !== "model-check" && state !== "hardware") continue;
+    const entry = historyEntry(row);
+    if (!isNewerThanBaseline(entry, baseline)) continue;
+    matches.push(entry);
+  }
+  matches.sort((a, b) =>
+    Number(isPreviewRow(a.row)) - Number(isPreviewRow(b.row)) ||
+    compareHistoryEntries(a, b, options),
+  );
+  return matches.map(entry => entry.row);
+}
+
 // Project documentation describes a version's stated capabilities, never the
 // installation gate or the state of a user's game. Unknown releases retain
 // their own unknown evidence instead of borrowing the latest version's tests.
 export function versionProjectEvidence(row: LibraryVersion) {
   const version = engineInfo(row)?.version || catalogVersion(row);
   const component=versionComponent(row);
-  if (component==='optiscaler' && pairedOptiVersions.has(version)) {
-    const legacy=version==='0.10.0' || version==='0.9.97';
-    if (publisher(row)===managerRepo) return projectEvidence(component,legacy ? version : version+'+rtxfg');
-    if (publisher(row)===shyRepo) return projectEvidence(component,legacy ? version+'+shyvortex' : version);
-    return projectEvidence(component,'');
+  if (component==='optiscaler') {
+    const build = getOptiBuild(optiBuildIdFor(publisher(row), version));
+    if (build) return projectEvidence(component, build.evidenceId || '');
+    if (isOptiChannelVersion(version)) return projectEvidence(component, '');
   }
   return projectEvidence(component, version);
 }
@@ -481,7 +744,8 @@ export function catalogSearchIndex(groups: ComponentGroup[], definitions: Librar
     const general = [spec?.role, spec?.summary, spec?.input].map(localized).filter(Boolean).join(" ");
     for (const row of versions) {
       const xeMfgTerms = component === "xemfg-intel" || pairedXeMfgEngine(row) ? "XeMFG XeFG XeSS FG XeSS-FG AMD Radeon Intel" : "";
-      const identity = [component, name, name?.replace(/\s+/g,''), xeMfgTerms, ...(def?.files || []), row.id, row.pack?.name, versionLabel(row), buildLabel(row), ...versionSources(row),
+      const optiBuild = component === "optiscaler" ? getOptiBuild(optiBuildIdFor(publisher(row), catalogVersion(row))) : null;
+      const identity = [component, name, name?.replace(/\s+/g,''), xeMfgTerms, ...(def?.files || []), row.id, row.pack?.name, versionLabel(row), localized(buildLabel(row)), optiBuild?.label, ...versionSources(row),
         ...row.releases.flatMap(r => [r.name, r.tag, r.version, r.catalogModelId]),
         ...row.packages.flatMap(p => [p.version, ...(p.files || []).map(f => f.rel)]),
         ...(row.pack?.files || []).map(f => f.path)].filter(Boolean).join(" ").toLocaleLowerCase();

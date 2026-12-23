@@ -86,6 +86,7 @@ export const neuralGpuReason = "当前未检测到 NVIDIA 显卡，DLSS 神经�
 export const mfgGpuReason = "当前经典补帧路线使用 NVIDIA DLSS-G，需要 NVIDIA 显卡。";
 export const frameRouteLabels = {
   xemfg:"XeMFG 独立帧生成", "xemfg-optiscaler":"XeMFG · OptiScaler 插件", optifg:"OptiFG · FSR 帧生成",
+  "mfg-scene-feed":"MFG 场景输入（实验性 · 无 DLSS）",
 } as const;
 export function usesFramePanel(route?:string|null): route is keyof typeof frameRouteLabels {
   return !!route && Object.hasOwn(frameRouteLabels, route);
@@ -161,6 +162,11 @@ const routeCardMetaMap: Record<string, RouteCardMeta> = {
     title: "OptiFG · FSR 帧生成",
     tags: ["复用 OptiScaler", "A/I/N 卡可用", "Insert 菜单"],
     summary: "复用游戏已有的 OptiScaler 与 AMD FSR 帧生成运行库，适合 DX12 非原生补帧游戏。",
+  },
+  "mfg-scene-feed": {
+    title: "MFG 场景输入（实验性 · 无 DLSS）",
+    tags: ["实验性 · 无 DLSS", "需已核验 1.8.0", "Backspace 菜单"],
+    summary: "在没有原生 DLSS 的 64 位 DX11、DX12 游戏中尝试帧生成。请手动选择 MFG Unlocker 1.8.0，进游戏后按 Backspace 调整。",
   },
   "wuwa-proxy": {
     title: "鸣潮兼容路线（version.dll）",

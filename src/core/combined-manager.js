@@ -504,11 +504,16 @@ async function inspectCombinedStatus(gameDir, { payloadDir, userDataDir, hardwar
       mode = 'dynamic'; effective = '动态倍率，待游戏内验证';
     } else if (hostControlsFrames) {
       mode = 'host'; effective = '由 OptiScaler 游戏内菜单控制';
-    } else if (graphicsRoute.driverDefault) {
-      mode = 'follow'; effective = '跟随驱动默认';
+    } else if (graphicsRoute.driverDefault || (graphicsRoute.route === 'mfg-scene-feed' && graphicsRoute.multiplier === null && graphicsRoute.enabled)) {
+      mode = 'follow'; effective = graphicsRoute.route === 'mfg-scene-feed' ? '跟随游戏内设置（Backspace）' : '跟随驱动默认';
     }
     mfgStatus.currentConfig = {installed:graphicsRoute.filesPresent,backend:graphicsRoute.route,
       mode,multiplier:/^x[2-6]$/.test(mode) ? graphicsRoute.multiplier : null};
+    // Native DLSS-G cannot present through DX11; MFG scene feed handles 64-bit
+    // DX11 explicitly. Other injector/architecture conflicts remain actionable.
+    if (graphicsRoute.route === 'mfg-scene-feed' && scan.chosen?.bitness === 64 &&
+        scan.chosen?.api === 'dxgi' && scan.chosen?.apiLabel === 'DirectX 11')
+      mfgStatus.conflicts = mfgStatus.conflicts.filter(c => c.code !== 'UNSUPPORTED_API_FOR_MFG');
     mfgStatus.status = graphicsRoute.filesPresent && !graphicsRoute.error ? 'experimental' : 'untested';
     mfgStatus.statusBadge = graphicsRoute.error || (graphicsRoute.filesPresent ? '已读取配置，待游戏内验证' : '配套文件尚不完整');
     mfgStatus.effectiveMultiplier = effective;
@@ -735,13 +740,15 @@ async function applyCombinedStages(gameDir, config, onLog) {
     const graphics = {...(sameTarget && config.route.startsWith('sm86') && {buildId:previous?.buildId ?? config.route}),
       ...(previous?.intelPackageId && {intelPackageId:previous.intelPackageId}),
       ...(previous?.mfgPackageId && {mfgPackageId:previous.mfgPackageId}), ...config.graphics};
+    if (config.route==='sm86')
+      require('./sm86-builds').assertSm86Selection(graphics.buildId, sameTarget && existingManifest, effectiveUserDataDir);
     const options = {gameDir, exePath, route:config.route, target:scan.chosen, api:scan.chosen.api,
-      apiLabel:scan.chosen.apiLabel, bitness:scan.chosen.bitness, gpuName, payloadDir:effectivePayloadDir,
+      apiLabel:scan.chosen.apiLabel, bitness:scan.chosen.bitness, gpuName, nvidiaPresent:hardware.gpu.nvidiaPresent, payloadDir:effectivePayloadDir,
       userDataDir, graphics, reshadeProxy:config.reshadeProxy, apiOverride:config.apiOverride,
       hardwareProfile:effectiveProfile, runtimeStack:effectiveRuntimeStack, neuralModelId, neuralModelSha256:config.neuralModelSha256,
       antiCheatAcknowledged:config.antiCheatAcknowledged};
     optionalGraphics.validateTarget(options);
-    if (config.requirePayload) await config.requirePayload({kind:'enhanced',route:config.route,config:{graphics,runtimeStack:effectiveRuntimeStack,userDataDir:effectiveUserDataDir},
+    if (config.requirePayload) await config.requirePayload({kind:'enhanced',route:config.route,config:{graphics,gpuName,nvidiaPresent:hardware.gpu.nvidiaPresent,runtimeStack:effectiveRuntimeStack,userDataDir:effectiveUserDataDir},
       ...modelRequirements(config.route === 'anr' && config.graphics?.neural)});
     await backends.install(options, onLog);
     return {ok:true, restartRequired:true};

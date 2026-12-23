@@ -77,7 +77,7 @@ function detectHost(exePath, cached = true) {
 
 function assertNoConflict(bin, text) {
   const local = name => safePath(bin,name);
-  if (['RTXMFG-Universal.json','rtx-encore.jsonc','dlssg_sm86.ini'].some(name => fs.existsSync(local(name))))
+  if (['RTXMFG-Universal.json','MFG-Unlocker/RTXMFG-Universal.json','rtx-encore.jsonc','dlssg_sm86.ini'].some(name => fs.existsSync(local(name))))
     throw fail('已有独立帧生成配置，请先还原原有帧生成路线。');
   if (flag(text,'Plugins','LoadAsiPlugins')) {
     if (!defaultPath(text,'Plugins','Path',bin,'OptiScaler/plugins') || fs.existsSync(local('OptiScaler/plugins/MFGUnlocker.asi')))

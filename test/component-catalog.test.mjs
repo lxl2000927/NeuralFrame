@@ -1,10 +1,42 @@
 import test from 'node:test';
+import { isVerificationFailed, libraryDownloadNotice } from '../ui/src/features/componentVerification.ts';
 import assert from 'node:assert/strict';
+import {
+  versionHistory,
+  releaseBadge,
+  versionLabel,
+  newerUnverifiedVersions,
+  versionDistinguisherParts,
+  isStaleRow,
+  isWithdrawnRow,
+  isPreviewRow,
+} from '../ui/src/features/libraryCatalog.ts';
 import { catalogAdditionResolver, catalogSearchIndex, groupLibrary, latestSourceAdditions, updateReadiness, modelEligibility, filterLibrary, emptyFilters, applicationState, applicationVerdict, localState, versionSourceDetails, sourceRoles, buildLabel, versionProjectEvidence, versionSources, versionAcquisition } from '../ui/src/features/libraryCatalog.ts';
 
 const ready = {kind:'selectable',ready:true,label:'',reason:''};
 const library = (runtimePacks, packages) => ({definitions:{},runtimePacks,packages});
 const local = (id, component='dlss-nr', present=true) => ({id,component,version:'SF-v2',present,source:id,compatibility:ready});
+
+test('legacy standard sm86 is visible only for cache maintenance and never offered as a new download',()=>{
+  const legacy={id:'sm86',component:'sm86',downloaded:false,version:'0.4.2',compatibility:{kind:'route',legacyOnly:true,gameSelectable:false,reason:'maintenance'}};
+  const stock={id:'sm86-042-stock',component:'sm86',version:'0.4.2',compatibility:ready};
+  const rows=()=>groupLibrary(library([legacy,stock],[]),[])[0].versions;
+  assert.deepEqual(rows().map(r=>r.pack.id),[stock.id]);
+  legacy.stored=true;
+  const cached=rows().find(r=>r.pack===legacy);
+  assert.equal(versionAcquisition(cached).disabled,true);
+  assert.equal(versionAcquisition(cached).cached,true);
+  assert.equal(updateReadiness(cached,null),'仅供维护旧安装');
+  assert.equal(applicationVerdict(cached,null).label,'仅供维护旧安装');
+  assert.equal(versionAcquisition(rows().find(r=>r.pack===stock)).disabled,false);
+});
+
+test('the pinned SF-v2 keeps its recognizable model name without a release feed',()=>{
+  const pack={id:'nr-3108',component:'dlss-nr',version:'310.8.0.0',compatibility:ready};
+  const row=groupLibrary(library([pack],[]),[])[0].versions[0];
+  assert.equal(versionLabel(row),'310.8.SF-v2');
+  assert.equal(versionAcquisition(row).disabled,false);
+});
 
 test('an intact pack retained across a catalog update is offered as cached before the new view is prepared',()=>{
   const row={pack:{component:'sm86',id:'sm86-042-stock',downloaded:false,stored:true},packages:[],releases:[]};
@@ -34,9 +66,10 @@ test('a patch moves from automatic verification to selectable or a specific pend
   const imported={...local('cached','optiscaler'),compatibility:{kind:'route',assessment:'route-version'}};
   const cached={...release,cachedPackageId:imported.id};
   assert.equal(updateReadiness(state([imported],cached),null),'待核验兼容性');
-  const denied={kind:'pending',assessment:'unsupported',patchCheck:true,reason:'配套运行库有变化'};
+  const denied={kind:'pending',assessment:'unsupported',patchCheck:true,verificationIssue:'failed',reason:'配套运行库有变化'};
   const verdict=applicationVerdict(state([imported],{...cached,compatibility:denied}),null);
-  assert.equal(verdict.label,'待适配'); assert.equal(verdict.reason,denied.reason);
+  assert.equal(verdict.state,'check-failed');
+  assert.equal(verdict.label,'验证未通过'); assert.equal(verdict.reason,denied.reason);
   const approved={kind:'route',assessment:'route',gameSelectable:true};
   assert.equal(updateReadiness(state([{...imported,compatibility:approved}],{...cached,compatibility:approved}),null),'游戏页可选');
 });
@@ -67,7 +100,7 @@ test('release notifications and repeated checks resolve the correct build and ac
   const items=latestSourceAdditions(rows);
   assert.deepEqual(items.map(x=>[x.repo,x.tag]),[['upstream/host','0.4.3'],['vendor/host','0.4.3']]);
   const resolve=catalogAdditionResolver(groupLibrary(library([],[]),rows));
-  assert.deepEqual(items.map(x=>updateReadiness(resolve(x).row,null)),['下载后可在游戏页选择','待适配']);
+  assert.deepEqual(items.map(x=>updateReadiness(resolve(x).row,null)),['下载后可在游戏页选择','不可单独替换']);
   const cached={...resolve(items[0]).row,pack:{id:'pack',sha256:'abc',downloaded:false},packages:[{id:'zip',present:true}],releases:[{...build,cachedPackageId:'zip'}]};
   assert.equal(updateReadiness(cached,null),'游戏页可选');
   assert.equal(versionAcquisition(cached).cached,true);
@@ -154,15 +187,154 @@ test('acquisition can verify an offline cached release even when another same-fi
   assert.equal(versionAcquisition(row).disabled,false,'a pinned route pack is independent of a failed optional update source');
 });
 
-test('collapsed lists feature the adapted upstream release without hiding any old builds',()=>{
+test('collapsed and expanded lists pin the verified upstream release without hiding other builds',()=>{
   const old={component:'sm86',id:'sm86'}, upstream={...old,id:'sm86-043-bugfix2-stock'};
   const host={component:'optiscaler',id:'xemfg-opti-host'};
   const next={component:'optiscaler',provider:'shyvortex-presr',id:'future',downloadable:true};
   const supported={...next,id:'known',compatibility:{gameSelectable:true}};
   const groups=groupLibrary(library([old,host,upstream],[]),[next,supported]);
   assert.deepEqual(groups[0].versions.map(v=>v.pack.id),[upstream.id,old.id]);
-  assert.deepEqual(groups[1].versions.map(v=>v.id),['release:known','runtime:xemfg-opti-host','release:future']);
+  assert.deepEqual(groups[1].versions.map(v=>v.id),['release:known','release:future','runtime:xemfg-opti-host']);
   assert.equal(groupLibrary(library([host],[]),[{...supported,stale:true}])[0].versions[0].pack,host);
+});
+
+test('OptiScaler history keeps the latest verified stable release pinned first across collapsed and expanded views',()=>{
+  const host={component:'optiscaler',id:'xemfg-opti-host',repository:'dashdogy/OptiScaler',version:'MFG 1.7.2'};
+  const original=(version,adapted=false)=>({component:'optiscaler',provider:'shyvortex-presr',id:version,
+    repo:'ShyVortex/OptiScaler-NR-PreSR-MFG',tag:'v'+version,version,downloadable:true,compatibility:{gameSelectable:adapted}});
+  const custom={...original('0.10.11',true),repo:'pandaligx/RTX-FG-Manager',provider:'optiscaler-presr',
+    id:'cn',tag:'payloads',prerelease:true};
+  const legacy={component:'optiscaler',id:'legacy',tag:'v0.2.0-dlssnr',publishedAt:'2026-09-03'};
+  const patch={...legacy,id:'patch',tag:'v0.2.0-patch1',prerelease:true,publishedAt:'2026-09-04'};
+  const data=library([host],[]);
+  const releases=[legacy,patch,custom,original('0.9.98'),original('0.10.6'),original('0.10.11',true),
+    original('0.10.16'),original('0.10.15'),{...legacy,id:'older',tag:'v0.1.1.5-dlssnr'}];
+  const [group]=groupLibrary(data,releases);
+  const sorted=versionHistory(group);
+  assert.deepEqual(sorted.versions.map(versionLabel),['0.10.11','0.10.16','0.10.15','0.10.11','0.10.6','0.9.98',
+    'v0.2.0-patch1','v0.2.0-dlssnr','v0.1.1.5-dlssnr','MFG 1.7.2']);
+  assert.equal(group.versions[0].id,'release:0.10.11');
+  assert.equal(sorted.versions[0],group.versions[0]);
+  assert.equal(sorted.versions[3].releases[0],custom);
+  assert.deepEqual(newerUnverifiedVersions(sorted).map(versionLabel),['0.10.16','0.10.15']);
+  assert.equal(buildLabel(sorted.versions.at(-1)),'XeMFG 配套宿主');
+  assert.equal(versionProjectEvidence(sorted.versions.at(-1)).checkedAt!=null,true);
+  assert.equal(releaseBadge(sorted.versions[3]),'共享资源页');
+  assert.equal(releaseBadge(sorted.versions[6]),'预发布');
+  assert.equal(releaseBadge(sorted.versions[1]),'');
+  const [filtered]=filterLibrary([group],data,{...emptyFilters,query:'0.10.'},null);
+  assert.deepEqual(versionHistory(filtered).versions.map(r=>r.id),sorted.versions.slice(0,5).map(r=>r.id));
+});
+
+// The catalog mixes runtime packs, repository tags, model IDs and local imports.
+// Use the labels from each feed, including prefixes with digits of their own.
+const histories = {
+  'dlss-nr': ['dlssnr-310.9.16-nvidia','310.8.SF-v2','dlssnr-310.7.0-RTX40'],
+  'dlss-sr': ['dlss-310.9.16','310.9.1','dlss-310.7.129','dlss-3.8.10'],
+  'dlss-fg': ['dlssg-310.10.0','310.9.16','dlssg-310.9.1'],
+  'dlss-rr': ['310.9.16','dlssd-310.9.1','310.2'],
+  streamline: ['2.14.16.0','2.13','2.12.129.0','2.12.0.0','2.9.0.0'],
+  'renodx-nr': ['renodx-dlss5-10.8.0','8.5.0','8.5.0-rc10','8.5.0-rc2','renodx-dlss5-6.5.3'],
+  'renodx-multipass': ['renodx-dlss-SF-26.1025.0009','SF 26.1003.2350','renodx-dlss-SF-26.0928.0205','SF 0.55'],
+  feeder: ['v2.0.0','v1.19.0','v1.17.0','v0.15.1','1.17 + 1.19'],
+  reshade: ['6.10.0','v6.9.1','6.8.0','v6.7.3'],
+  'mfg-renodx': ['1.13.0','1.10.1','1.9.0','1.5.5'],
+  'mfg-universal': ['v1.7.3','1.7.2','v1.5.0-hotfix.10','v1.5.0-hotfix.2','v1.5.0'],
+  encore: ['v2.7.0','v2.6.0','2.5.1','v2.5.0'],
+  anr: ['B100','B20','B9','B01'],
+  'anr-addon': ['FG-V.B21','B20','B09'],
+  sm86: ['0.4.3-bugfix10','0.4.3-bugfix2','0.4.3-bugfix','0.4.3','0.4.2'],
+  'sm86-delta': ['0.4.3+rtxfg.1','0.4.2+rtxfg.10','0.4.2+rtxfg.2.hf2','0.4.2+rtxfg.2.hf1','0.4.2+rtxfg.2','0.4.2+rtxfg.1'],
+  'xemfg-intel': ['v3.10.0','3.0.2','v2.1.1'],
+  optiscaler: ['0.10.16','0.10.11','0.9.98','v0.2.0-patch1','v0.1.1.5-dlssnr'],
+  preloader: ['2.10.0-nf.1','2.3.1-nf.1'],
+  localization: ['zh1.12','zh1.9'],
+  overlay: ['zh 1.10','zh 1.9'],
+};
+for (const [component,expected] of Object.entries(histories)) {
+  test(`version history: ${component} pins verified primary row and orders other versions newest-first`,()=>{
+    const versions=expected.slice().reverse();
+    const data=library([{id:'paired',component,version:versions[0]}],[]);
+    const releases=versions.slice(1).map(tag=>({component,id:tag,tag,repo:'qa/source',downloadable:true}));
+    const [group]=groupLibrary(data,releases);
+    const ordered=versionHistory(group);
+    const normalize = v => component==='overlay' ? v.replace(/^zh /,'') : v;
+    const labels=expected.map(normalize);
+    const pinnedLabel=normalize(versions[0]);
+    const expectedPinned=[pinnedLabel, ...labels.filter(label=>label!==pinnedLabel)];
+    assert.deepEqual(ordered.versions.map(versionLabel),expectedPinned);
+    assert.equal(group.versions[0].pack.id,'paired');
+    assert.equal(ordered.versions[0].pack.id,'paired');
+    assert.deepEqual(versionHistory(ordered).versions,ordered.versions);
+    const [filtered]=filterLibrary([group],data,{...emptyFilters,source:'qa/source'},null);
+    assert.deepEqual(versionHistory(filtered).versions,ordered.versions.filter(v=>!v.pack));
+  });
+}
+
+test('same base version orders fixes, stable, rc, beta and alpha without letting preview steal row 0 or classifying PreSR as preview',()=>{
+  const expected=['2.0-patch10','v2.1-beta.1','2.0-patch2','2.0-presr','v2.0-rc.2','2.0-beta10','2.0-beta.2','2.0-alpha','v1.9'];
+  const [group]=groupLibrary(library([],[]),expected.slice().reverse().map(tag=>({component:'optiscaler',id:tag,tag,downloadable:true})));
+  assert.deepEqual(versionHistory(group).versions.map(versionLabel),expected);
+  assert.equal(isPreviewRow(group.versions.find(row=>versionLabel(row)==='2.0-presr')),false);
+  assert.equal(isPreviewRow(group.versions.find(row=>versionLabel(row)==='v2.1-beta.1')),true);
+});
+
+test('catalog uses the same release channels as the latest-compatible game policy', () => {
+  const preview = ['8.6.0rc10','v8.6.0_rc10','8.6.0 Beta 10','DLSS 5 v8.6.0-preview.4',
+    '8.6.0-alpha','8.6.0.dev9','8.6.0-nightly','8.6.0-snapshot','8.6.0-b.2'];
+  const releases = [...preview,'8.5.0-PreSR','8.5.0-bugfix2','8.5.0-bugfix10']
+    .map(tag => ({component:'renodx-nr',id:tag,tag,downloadable:true}));
+  const [group] = groupLibrary(library([],[]), releases);
+  const sorted = versionHistory(group).versions;
+  assert.equal(versionLabel(sorted[0]),'8.5.0-bugfix10');
+  assert.deepEqual(sorted.filter(isPreviewRow).map(versionLabel).sort(),preview.sort());
+});
+
+test('history preserves the source, evidence and download target of same-number builds and puts unversioned imports last',()=>{
+  const component='dlss-nr';
+  const data=library([{id:'baseline',component,version:'310.8.0.0'}],
+    [{...local('manual'),version:'local'}, {...local('newest'),version:'310.10.1'}]);
+  const make=(id,repo,tag)=>({component,id,repo,tag,downloadable:true});
+  const original=make('original','author/project','dlssnr-310.9.16');
+  const custom={...make('custom','pandaligx/RTX-FG-Manager','payloads'),version:'310.9.16',prerelease:true};
+  const model={...make('model','other/model','unrelated-1.0'),catalogModelId:'310.9.17'};
+  const [group]=groupLibrary(data,[custom,model,original]);
+  const resolve=catalogAdditionResolver([group]);
+  const sorted=versionHistory(group).versions;
+  assert.deepEqual(sorted.map(v=>v.id),['local:newest','release:model','release:original','release:custom','runtime:baseline','local:manual']);
+  for (const row of sorted.slice(1,4)) {
+    const release=row.releases[0];
+    assert.equal(resolve(release).row,row);
+    assert.equal(versionAcquisition(row).candidate,release);
+  }
+  const [matches]=filterLibrary([group],data,{...emptyFilters,query:'310.9.'},null);
+  assert.deepEqual(versionHistory(matches).versions,sorted.slice(1,4));
+});
+
+test('a later mirror timestamp cannot outrank a paired file of the same version or turn an RC into a stable build',()=>{
+  const component='dlss-sr';
+  const data=library([{id:'paired',component,version:'310.9.16',compatibility:ready}],[]);
+  const releases=[
+    {id:'mirror',component,tag:'dlss-310.9.16.0',publishedAt:'2026-12-15',downloadable:true,compatibility:{kind:'pending'}},
+    {id:'rc',component,tag:'v310.9.16-rc2',publishedAt:'2026-12-16',downloadable:true},
+    {id:'shared',component,repo:'pandaligx/RTX-FG-Manager',tag:'payloads',version:'310.9.16',prerelease:true,downloadable:true},
+    {id:'newer',component,tag:'dlss-310.10.1',publishedAt:'2026-12-13',downloadable:true},
+  ];
+  const [group]=groupLibrary(data,releases);
+  const sorted=versionHistory(group);
+  assert.deepEqual(sorted.versions.map(v=>v.id),['runtime:paired','release:newer','release:mirror','release:shared','release:rc']);
+  assert.equal(applicationState(sorted.versions[0],null),'selectable');
+  assert.equal(applicationState(sorted.versions[2],null),'verify');
+  assert.deepEqual(newerUnverifiedVersions(sorted).map(v=>v.id),['release:newer']);
+});
+
+test('a shared resource page badge is limited to the actual distribution channel',()=>{
+  const release={repo:'pandaligx/RTX-FG-Manager',tag:'payloads',prerelease:true};
+  assert.equal(releaseBadge({releases:[release]}),'共享资源页');
+  assert.equal(releaseBadge({releases:[{...release,repo:'other/project'}]}),'预发布');
+  assert.equal(releaseBadge({releases:[{...release,tag:'v1-rc'}]}),'预发布');
+  assert.equal(releaseBadge({releases:[release,{...release,prerelease:false}]}),'');
+  assert.equal(releaseBadge({releases:[]}), '');
 });
 
 test('same version number keeps the original project, custom publisher and source evidence distinct',()=>{
@@ -321,7 +493,7 @@ test('component verdict separates acquisition, unsupported files, route versions
   const unsupported=make('encore',{kind:'pending',ready:false,assessment:'unsupported'},[local('engine','encore')]);
   assert.equal(applicationVerdict(unsupported,'89').state,'unsupported');
   assert.match(applicationVerdict(unsupported,'89').availability,/不能通过 NeuralFrame 应用/);
-  assert.match(applicationVerdict(unsupported,'89').reason,/不代表原项目未验证或组件不兼容/);
+  assert.match(applicationVerdict(unsupported,'89').reason,/文件、依赖和参数格式/);
   const route=make('feeder',{kind:'route',ready:false,assessment:'route-version'});
   assert.equal(applicationVerdict(route,'89').state,'route-version');
   assert.match(applicationVerdict(route,'89').next,/不会更新路线/);
@@ -383,4 +555,114 @@ test('catalog search includes localized roles and only the matching build highli
   assert.deepEqual(matches('FP16 B18'),[]);
   assert.deepEqual(matches('深度缓冲'),['B18']);
   assert.deepEqual(matches('4'),[]);
+});
+
+test('stale, withdrawn, prerelease and legacy-only releases never steal the pinned primary row or masquerade as newer unverified', () => {
+  const verified = { kind: 'route', assessment: 'route', ready: false, gameSelectable: true };
+  const unverified = { kind: 'pending', assessment: 'verify', ready: false, patchCheck: true };
+  const failed = { kind: 'pending', assessment: 'unsupported', ready: false, patchCheck: true,verificationIssue:'failed', reason: '配套运行库有变化' };
+  const routeOnly = { kind: 'route', assessment: 'route-version', ready: false };
+  const releases = [
+    { id: 'shy-16', component: 'optiscaler', provider: 'shyvortex-presr', repo: 'ShyVortex/OptiScaler-NR-PreSR-MFG', tag: 'v0.10.16', version: '0.10.16', downloadable: true, sha256: '1'.repeat(64), compatibility: verified },
+    { id: 'rtx-16', component: 'optiscaler', provider: 'optiscaler-presr', repo: 'pandaligx/RTX-FG-Manager', tag: 'payloads', version: '0.10.16', prerelease: true, downloadable: true, sha256: '2'.repeat(64), compatibility: verified },
+    { id: 'unverified-17', component: 'optiscaler', provider: 'shyvortex-presr', repo: 'ShyVortex/OptiScaler-NR-PreSR-MFG', tag: 'v0.10.17', version: '0.10.17', downloadable: true, sha256: '3'.repeat(64), compatibility: unverified },
+    { id: 'failed-18', component: 'optiscaler', provider: 'shyvortex-presr', repo: 'ShyVortex/OptiScaler-NR-PreSR-MFG', tag: 'v0.10.18', version: '0.10.18', downloadable: true, sha256: '4'.repeat(64), compatibility: failed },
+    { id: 'preview-19', component: 'optiscaler', provider: 'shyvortex-presr', repo: 'ShyVortex/OptiScaler-NR-PreSR-MFG', tag: 'v0.10.19-rc1', version: '0.10.19-rc1', prerelease: true, downloadable: true, sha256: '5'.repeat(64), compatibility: verified },
+    { id: 'stale-20', component: 'optiscaler', provider: 'shyvortex-presr', repo: 'ShyVortex/OptiScaler-NR-PreSR-MFG', tag: 'v0.10.20', version: '0.10.20', stale: true, downloadable: true, sha256: '6'.repeat(64), compatibility: verified },
+    { id: 'withdrawn-21', component: 'optiscaler', provider: 'shyvortex-presr', repo: 'ShyVortex/OptiScaler-NR-PreSR-MFG', tag: 'v0.10.21', version: '0.10.21', downloadable: true, sha256: '7'.repeat(64), compatibility: verified },
+    { id: 'stale-unverified-22', component: 'optiscaler', provider: 'shyvortex-presr', repo: 'ShyVortex/OptiScaler-NR-PreSR-MFG', tag: 'v0.10.22', version: '0.10.22', stale: true, downloadable: true, sha256: '8'.repeat(64), compatibility: unverified },
+    { id: 'route-23', component: 'optiscaler', provider: 'shyvortex-presr', repo: 'ShyVortex/OptiScaler-NR-PreSR-MFG', tag: 'v0.10.23', version: '0.10.23', downloadable: true, sha256: '9'.repeat(64), compatibility: routeOnly },
+    { id: 'xemfg-host-181', component: 'optiscaler', provider: 'xemfg-host', repo: 'dashdogy/OptiScaler', tag: 'mfgunlocker-v1.8.1', version: 'MFG 1.8.1', downloadable: true, sha256: 'a'.repeat(64), compatibility: unverified },
+  ];
+  const withdrawn = [{ provider: 'shyvortex-presr', component: 'optiscaler', tag: 'v0.10.21', packageId: '' }];
+  const [group] = groupLibrary(library([], []), releases, false, withdrawn);
+  const expanded = versionHistory(group, { withdrawn });
+  assert.equal(group.versions[0].id, 'release:shy-16');
+  assert.equal(expanded.versions[0].id, 'release:shy-16');
+  assert.equal(isStaleRow(expanded.versions.find(r => r.id === 'release:stale-20')), true);
+  assert.equal(isWithdrawnRow(expanded.versions.find(r => r.id === 'release:withdrawn-21'), withdrawn), true);
+  assert.equal(buildLabel(expanded.versions.find(r => r.id === 'release:xemfg-host-181')), 'XeMFG 配套宿主');
+  // Only fresh, non-withdrawn unverified main-series version (0.10.17) shows beside row 0;
+  // failed (0.10.18), verified preview (0.10.19-rc1), stale, withdrawn, route-only, and XeMFG host are excluded.
+  assert.deepEqual(newerUnverifiedVersions(expanded, { withdrawn }).map(r => r.id), ['release:unverified-17']);
+  // A withdrawn local package with a higher version number never steals row 0 from an active verified package.
+  const srData = library([], [
+    { ...local('sr-old', 'dlss-sr'), version: '310.9.1' },
+    { ...local('sr-withdrawn', 'dlss-sr'), version: '310.10.0' },
+  ]);
+  const srWithdrawn = [{ provider: 'rhi-sr', component: 'dlss-sr', tag: 'v310.10.0', packageId: 'sr-withdrawn' }];
+  const [srGroup] = groupLibrary(srData, [], false, srWithdrawn);
+  assert.equal(srGroup.versions[0].id, 'local:sr-old');
+  assert.equal(versionHistory(srGroup, { withdrawn: srWithdrawn }).versions[0].id, 'local:sr-old');
+});
+
+test('same-number builds keep distinct source/purpose badges, filter matches, locator targets and downloads', () => {
+  const verified = { kind: 'route', assessment: 'route', ready: false, gameSelectable: true };
+  const shy = { id: 'shy-16', component: 'optiscaler', provider: 'shyvortex-presr', repo: 'ShyVortex/OptiScaler-NR-PreSR-MFG', tag: 'v0.10.16', version: '0.10.16', name: 'OptiScaler-0.10.16.zip', downloadable: true, sha256: '1'.repeat(64), compatibility: verified };
+  const rtx = { id: 'rtx-16', component: 'optiscaler', provider: 'optiscaler-presr', repo: 'pandaligx/RTX-FG-Manager', tag: 'payloads', version: '0.10.16', name: 'optiscaler-nr-0.10.16-base-222222222222.zip', prerelease: true, downloadable: true, sha256: '2'.repeat(64), compatibility: verified };
+  const other = { id: 'other-16', component: 'optiscaler', provider: 'third-party', repo: 'someone/other', tag: 'v0.10.16', version: '0.10.16', name: 'other.zip', downloadable: true, sha256: '3'.repeat(64), compatibility: { kind: 'pending', assessment: 'unsupported', ready: false } };
+  const data = library([], []);
+  const [group] = groupLibrary(data, [rtx, other, shy]);
+  assert.equal(group.versions[0].id, 'release:shy-16');
+  assert.deepEqual(versionDistinguisherParts(group.versions[0], group.versions), ['作者发布']);
+  assert.deepEqual(versionDistinguisherParts(group.versions.find(r => r.id === 'release:rtx-16'), group.versions), ['中文构建']);
+  assert.deepEqual(versionDistinguisherParts(group.versions.find(r => r.id === 'release:other-16'), group.versions), ['someone/other']);
+  const resolve = catalogAdditionResolver([group]);
+  assert.equal(resolve({ component: 'optiscaler', repo: shy.repo, tag: shy.tag, version: shy.version, assetName: shy.name })?.row.id, 'release:shy-16');
+  assert.equal(resolve({ component: 'optiscaler', repo: rtx.repo, tag: rtx.tag, version: rtx.version, assetName: rtx.name })?.row.id, 'release:rtx-16');
+  assert.equal(versionAcquisition(group.versions[0]).candidate?.id, 'shy-16');
+  assert.equal(versionAcquisition(group.versions.find(r => r.id === 'release:rtx-16')).candidate?.id, 'rtx-16');
+  const [cnOnly] = filterLibrary([group], data, { ...emptyFilters, query: '中文构建' }, null);
+  assert.deepEqual(cnOnly.versions.map(r => r.id), ['release:rtx-16']);
+});
+
+test('verdicts, readiness, and operation notices replace 待适配 with 未验证 and separate verification failures from non-standalone routes', () => {
+  const unverifiedGate = { kind: 'pending', ready: false, assessment: 'unsupported', patchCheck: true, reason: '此发布记录尚未核验，请检查更新后选择当前的正式版本。' };
+  const checkFailed = { kind: 'pending', ready: false, assessment: 'unsupported', patchCheck: true,verificationIssue:'failed', reason: '发布包的文件布局或依赖有变化，需要核对部署方式。' };
+  const plainUnverified = { kind: 'pending', ready: false, assessment: 'unsupported', reason: '' };
+  const routeVersion = { kind: 'route', ready: false, assessment: 'route-version', reason: '' };
+  const verifyEngine = { kind: 'pending', ready: false, assessment: 'verify', reason: '' };
+
+  assert.equal(isVerificationFailed(unverifiedGate), false);
+  assert.equal(isVerificationFailed(checkFailed), true);
+  assert.equal(isVerificationFailed(plainUnverified), false);
+
+  const row = (component, compatibility) => ({ id: component, packages: [], releases: [{ component, downloadable: true }], compatibility });
+  const vUnverified = applicationVerdict(row('mfg-renodx', plainUnverified), '89');
+  assert.equal(vUnverified.state, 'unsupported');
+  assert.equal(vUnverified.label, '未验证');
+  assert.match(vUnverified.availability, /NeuralFrame 尚未验证/);
+  assert.match(vUnverified.reason, /文件、依赖和参数格式/);
+  assert.match(vUnverified.evidence, /仅指 NeuralFrame/);
+  assert.doesNotMatch(JSON.stringify(vUnverified), /待适配/);
+
+  const vFailed = applicationVerdict(row('renodx-nr', checkFailed), '89');
+  assert.equal(vFailed.state, 'check-failed');
+  const noEvidence = { ...checkFailed, verificationIssue: undefined };
+  assert.equal(applicationVerdict(row('renodx-nr', noEvidence), '89').state, 'unsupported');
+  const known = { ...plainUnverified, verificationIssue: 'known-issue', reason: '作者确认存在加载问题' };
+  assert.equal(applicationVerdict(row('sm86', known), '89').label, '已知加载问题');
+  assert.equal(updateReadiness(row('sm86', known), '89'), '已知加载问题');
+  assert.match(libraryDownloadNotice('sm86', known).template, /已知加载问题/);
+  assert.equal(vFailed.label, '验证未通过');
+  assert.match(vFailed.availability, /自动核验未通过/);
+  assert.equal(vFailed.reason, checkFailed.reason);
+  assert.equal(updateReadiness(row('renodx-nr', checkFailed), '89'), '验证未通过');
+  assert.doesNotMatch(JSON.stringify(vFailed), /待适配/);
+
+  const vRoute = applicationVerdict(row('feeder', routeVersion), '89');
+  assert.equal(vRoute.state, 'route-version');
+  assert.equal(vRoute.label, '不可单独替换');
+  assert.equal(updateReadiness(row('feeder', routeVersion), '89'), '不可单独替换');
+  assert.doesNotMatch(JSON.stringify(vRoute), /待适配/);
+
+  assert.equal(updateReadiness(row('encore', verifyEngine), '89'), '未验证 · 下载后核验');
+  assert.equal(updateReadiness(row('optiscaler', unverifiedGate), '89'), '未验证');
+
+  assert.match(libraryDownloadNotice('mfg-renodx', plainUnverified).template, /NeuralFrame 尚未验证此版本的部署条件/);
+  assert.match(libraryDownloadNotice('renodx-nr', checkFailed).template, /NeuralFrame 验证未通过/);
+  assert.match(libraryDownloadNotice('feeder', routeVersion).template, /不可单独替换/);
+  assert.doesNotMatch(libraryDownloadNotice('mfg-renodx', plainUnverified).template, /待适配/);
+  assert.doesNotMatch(libraryDownloadNotice('renodx-nr', checkFailed).template, /待适配/);
+  assert.doesNotMatch(libraryDownloadNotice('feeder', routeVersion).template, /待适配/);
 });

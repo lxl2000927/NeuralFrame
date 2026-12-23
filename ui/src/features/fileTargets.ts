@@ -1,4 +1,5 @@
 import type { FileRow, Library } from "../types";
+import type { PolicyOption } from "../../../src/shared/game-version-policy.js";
 import { componentForFile } from "./componentReferences.ts";
 
 type Package = Library["packages"][number];
@@ -36,9 +37,15 @@ export function canTargetFile(row: FileRow) {
 
 // A package may fit a different copy in the same game. Offer a shortcut
 // only for the exact file, bitness and deployment scope it can target.
-export function versionShortcuts(eligible: Package[]) {
+export function versionShortcuts(eligible: (Package | PolicyOption)[]) {
   const all = new Set<string>(), native = new Set<string>();
   for (const pkg of eligible) {
+    if ("optionValue" in pkg) {
+      if (pkg.withdrawn) continue;
+      const index = pkg.nativeOnly ? native : all;
+      for (const key of pkg.targetKeys || []) index.add(pkg.component + "/" + key);
+      continue;
+    }
     const index = pkg.compatibility.nativeOnly ? native : all;
     for (const file of pkg.files || []) {
       index.add([pkg.component, file.rel.toLowerCase(), file.bitness].join("/"));

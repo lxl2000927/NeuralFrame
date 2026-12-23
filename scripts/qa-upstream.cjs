@@ -6,7 +6,7 @@ const assert=require('node:assert/strict');
 const path=require('node:path');
 const out=process.env.NEURALFRAME_QA_OUT;
 
-async function scenario(driver) {
+async function scenario(driver,version='0.10.11') {
   const {app,close}=await launchFixture({env:{NEURALFRAME_QA_UPSTREAM:'1',NEURALFRAME_QA_SOFTWARE_UPDATE:'1',
     NEURALFRAME_QA_DRIVER:driver,NEURALFRAME_QA_MISSING_SR:driver==='579.99' ? '1' : ''}});
   const errors=[];
@@ -22,19 +22,87 @@ async function scenario(driver) {
   const nav=name=>page.getByRole('navigation').getByRole('button',{name,exact:true}).click();
   try {
     await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].show());
-    await page.evaluate(async()=>{
+    await page.evaluate(async version=>{
       const dir='D:\\QA\\Game',rel='SilverPalace\\Binaries\\Win64\\SilverPalaceClient-Win64-Shipping.exe';
       window.qa.setEngineCatalog(true);
       await window.lab.componentPrepare();
       window.qa.setReceiptExe(rel);
-      await window.lab.setOptiscalerBuild(dir,'0.10.11');
+      await window.lab.setOptiscalerBuild(dir,version);
       await window.lab.install(dir,dir+'\\'+rel,'optiscaler','auto','route-plan');
-    });
+    },version);
     await nav('游戏');
     await expect(page.locator('.game-row strong').filter({hasText:'白银之城'})).toHaveCount(1);
     await expect(page.locator('.game-detail h1').first()).toHaveText('白银之城');
     const group=role('group','OptiScaler 神经渲染参数');
     await expect(group).toBeVisible();
+    if (version==='0.10.17') {
+      await expect(group).toContainText('Source=Game');
+      await expect(group).toContainText(/MaxInterpolatedFrames.*3.*4×/);
+      await expect(role('combobox','超分加速（SR）')).toBeVisible();
+      await expect(role('combobox','光线重建加速（RR）')).toBeVisible();
+      await role('combobox','OptiScaler 构建版本').click();
+      await expect(role('option',/^0\.10\.17 · RTXManager/)).toHaveCount(0);
+      await page.keyboard.press('Escape');
+    } else {
+      await expect(group).not.toContainText('MaxInterpolatedFrames');
+    }
+    if (version==='0.10.16' || version==='0.10.17') {
+      const mode=n=>'第 '+n+' 轮 · 计算方式';
+      const scale=n=>'第 '+n+' 轮 · 工作分辨率';
+      await expect(group).toContainText('分轮画质与计算复用');
+      await expect(role('combobox',mode(2))).toHaveCount(0);
+      await choose('渲染次数','3 次');
+      await choose(mode(2),'复用 1/8 及以下');
+      await expect(role('combobox',scale(3))).toBeDisabled();
+      await choose(mode(3),'复用首轮 Transformer');
+      await choose('第 3 轮 · 渲染强度','75%');
+      await page.locator('.apply-bar').getByRole('button',{name:'预览并应用参数',exact:true}).click();
+      await role('button','取消').click();
+      const pending=()=>page.evaluate(()=>window.qa.audit().installRequests.at(-1).optiSettings);
+      assert.deepEqual(await pending(),{version,values:{Passes:'3',Pass2BorrowBelow:'true',Pass2BorrowLevel:'8',
+        Pass3BorrowTransformer:'true',Pass3Intensity:'0.75'}});
+      await role('button','撤销参数修改').click();
+      await choose('游戏内命名预设','分轮测试');
+      await role('button','填入已识别参数').click();
+      await expect(role('combobox',scale(2))).toHaveAttribute('data-value','0.75');
+      await expect(role('combobox','第 3 轮 · 画面风格')).toHaveAttribute('data-value','1');
+      await role('combobox',mode(3)).click();
+      await expect(role('option','复用 1/8 及以下')).toBeDisabled();
+      await page.keyboard.press('Escape');
+      await group.locator('summary').first().click();
+      await choose('第 2 轮 · 放大方式','匹配残差 + 独立超分');
+      await choose('第 2 轮 · 独立超分','XeSS');
+      for (const width of [1280,960]) {
+        await app.evaluate(({BrowserWindow},w)=>BrowserWindow.getAllWindows()[0].setContentSize(w,w===960?720:900),width);
+        await group.locator('.opti-pass').first().evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));
+        await expect.poll(()=>group.evaluate(el=>el.scrollWidth-el.clientWidth)).toBeLessThanOrEqual(1);
+        await capture((version==='0.10.17' ? 'passes-017-' : 'passes-')+width);
+      }
+      await page.locator('.apply-bar').getByRole('button',{name:'预览并应用参数',exact:true}).click();
+      await role('button','取消').click();
+      assert.deepEqual(await pending(),{version,values:{Passes:'3',Pass3Style:'1',Pass2WorkingScale:'0.75',
+        Pass2Transfer:'2',Pass2PrivateUpscaler:'3'}});
+      await role('button','恢复首轮分辨率与缩放').click();
+      await choose(mode(3),'复用首轮 Transformer');
+      await choose('渲染次数','2 次');
+      await expect(role('combobox',mode(3))).toHaveCount(0);
+      await expect(page.locator('.apply-bar')).toContainText('1 项 OptiScaler 参数待应用');
+      await choose('OptiScaler 构建版本',/^0\.10\.16 · RTXManager/);
+      await expect(group).not.toContainText('MaxInterpolatedFrames');
+      await expect(role('combobox','超分加速（SR）')).toHaveCount(0);
+      await choose('渲染次数','2 次');
+      await choose(mode(2),'重复上一轮改动');
+      await expect(role('combobox',scale(2))).toHaveCount(0);
+      await choose('OptiScaler 构建版本',/^0\.10\.11 · ShyVortex/);
+      await expect(group).not.toContainText('分轮画质与计算复用');
+      await choose('游戏内命名预设','分轮测试');
+      await role('button','填入已识别参数').click();
+      await page.locator('.apply-bar').getByRole('button',{name:'预览并应用安装方式',exact:true}).click();
+      await role('button','取消').click();
+      assert.deepEqual(await pending(),{version:'0.10.11',values:{Passes:'3'}});
+      assert.deepEqual(errors,[]);
+      return;
+    }
     await expect(role('combobox','超分加速（SR）')).toBeVisible();
     if (driver==='579.99') {
       await expect(role('combobox','光线重建加速（RR）')).toHaveCount(0);
@@ -124,6 +192,8 @@ async function scenario(driver) {
   assert.deepEqual(errors,[]);
 }
 (async()=>{
+  await scenario('580.01','0.10.16');
+  await scenario('580.01','0.10.17');
   for (const driver of ['580.01','579.99']) await scenario(driver);
-  console.log('PASS: NR preset drafts, DX12, RTX 30 SR/RR driver gating, localized library, Silver Palace XeSS and background downloads');
+  console.log('PASS: 0.10.17 XeMFG cap, 0.10.16/17 per-pass quality, borrowing, NR presets, DX12, RTX 30 SR/RR driver gating, localized library, Silver Palace XeSS and background downloads');
 })().catch(error=>{ console.error(error);process.exitCode=1;});

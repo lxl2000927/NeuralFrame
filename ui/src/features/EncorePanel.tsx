@@ -29,7 +29,7 @@ export function encoreSettingsIssue(value:EncoreSettings,status:Status,hasNative
   if ((!['off','dlss'].includes(value.upscaling) && !isSpatial(value.upscaling)) || !['off','x2','x3','x4','x5','x6'].includes(value.mfgMode))
     return "当前配置使用了未适配的引擎或补帧模式，请重新选择。";
   if (!['game','encore','shader','quality','fast'].includes(value.motion)) return "Encore 参数包含尚未适配的值，请重新选择。";
-  if (engine?.compatible === false) return engine.reason || "所选引擎尚未适配，请选择已适配版本。";
+  if (engine?.compatible === false) return engine.reason || "所选引擎版本未验证，请选择推荐版本或其他已验证版本。";
   const switchingEngine = !!status.encore?.installed && !!engine?.version && status.encore.version !== engine.version;
   const spatialError = spatial.settingsIssue(value,!!engine?.capabilities?.spatialUpscaling,baseline,switchingEngine);
   if (spatialError) return spatialError;

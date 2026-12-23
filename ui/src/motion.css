@@ -33,10 +33,12 @@
   transform: none !important;
 }
 :root[data-motion="reduced"] .card-face::after { display: none; }
+:root[data-motion="reduced"] .loading svg { opacity: 0.65; }
 @media (prefers-reduced-motion: reduce), (forced-colors: active) {
   :root dialog::backdrop { transition: none !important; }
   :root *, :root *::before, :root *::after { transition: none !important; animation: none !important; }
   :root details::details-content { transition: none !important; }
+  .loading svg { opacity: 0.65; }
 }
 @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
   :root :is(.sidebar, .tabs-capsule, .settings-tabs, .modal, .toast, .apply-bar, .select-popup, .action-menu-items) {
@@ -48,7 +50,7 @@
 [data-scrolling] :is(.card-face, .card-actions, .artwork img) { transition: none !important; }
 [data-scrolling] :is(.home-game-card:hover .card-face, .card-cover .artwork img) { transform: none !important; }
 [data-scrolling] .card-face::after { opacity: 0 !important; transition: none !important; }
-:is([data-scrolling], .page-scroll:focus-within, .game-list-scroll:focus-within)::-webkit-scrollbar-thumb {
+:is([data-scrolling], .page-scroll:focus-within, .game-list-scroll:focus-within, .detail-scroll:focus-within)::-webkit-scrollbar-thumb {
   background-color: color-mix(in srgb, var(--text) 24%, transparent);
 }
 :root[data-theme="light"] [data-scrolling]::-webkit-scrollbar-thumb {

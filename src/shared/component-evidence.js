@@ -5,6 +5,9 @@
 // default branch or all releases of a component.
 const CHECKED_AT = '2026-11-14';
 const SOURCES = {
+  shy01017: {label:'ShyVortex · OptiScaler NR 0.10.17',url:'https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/releases/tag/v0.10.17'},
+  shy01016: {label:'ShyVortex · OptiScaler NR 0.10.16',url:'https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/releases/tag/v0.10.16'},
+  zh01016: {label:'RTXManager · 4.3.59',url:'https://github.com/pandaligx/RTX-FG-Manager/releases/tag/v4.3.59'},
   shy01011: {label:'ShyVortex · OptiScaler NR 0.10.11',url:'https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/releases/tag/v0.10.11'},
   zh01011: {label:'RTXManager · OptiScaler 中文菜单',url:'https://github.com/pandaligx/RTX-FG-Manager/blob/83d82ab5a54745bd51f18b75e340c15ab0f9c052/packaging/optiscaler-menu-zh-CN/README.md'},
   sm86043fix2: {label:'Dlssg_for_sm86 0.4.3-bugfix2',url:'https://github.com/sdli1995/dlssg_for_sm86/releases/tag/0.4.3-bugfix2'},
@@ -12,8 +15,13 @@ const SOURCES = {
   shy0100: {label:'ShyVortex · OptiScaler NR 0.10.0',url:'https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/releases/tag/v0.10.0'},
   shy0997: {label:'ShyVortex · OptiScaler NR 0.9.97',url:'https://github.com/ShyVortex/OptiScaler-NR-PreSR-MFG/releases/tag/v0.9.97'},
   zh01010: {label:'RTXManager · OptiScaler 中文菜单',url:'https://github.com/pandaligx/RTX-FG-Manager/blob/e5f3b74fd7cc576b3c0d924ffe61ab135821c013/packaging/optiscaler-menu-zh-CN/README.md'},
+  xeHost181: {label:'dashdogy · OptiScaler 1.8.1',url:'https://github.com/dashdogy/OptiScaler/releases/tag/mfgunlocker-v1.8.1'},
+  xeHost180: {label:'dashdogy · OptiScaler 1.8.0',url:'https://github.com/dashdogy/OptiScaler/releases/tag/mfgunlocker-v1.8.0'},
   xeHost172: {label:'dashdogy · OptiScaler 1.7.2',url:'https://github.com/dashdogy/OptiScaler/releases/tag/mfgunlocker-v1.7.2'},
+  universal181: {label:'MFG Unlocker 1.8.1',url:'https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.8.1'},
+  universal180: {label:'MFG Unlocker 1.8.0',url:'https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.8.0'},
   universal173: {label:'MFG Unlocker 1.7.3',url:'https://github.com/dashdogy/MFG-Unlocker/releases/tag/v1.7.3'},
+  encore270: {label:'RTX Encore 2.7.0',url:'https://github.com/SilyNoMeta/rtx-encore/releases/tag/v2.7.0'},
   encore252: {label:'RTX Encore 2.5.2',url:'https://github.com/SilyNoMeta/rtx-encore/releases/tag/v2.5.2'},
   sm86043: {label:'Dlssg_for_sm86 0.4.3',url:'https://github.com/sdli1995/dlssg_for_sm86/releases/tag/0.4.3'},
   managerCatalog: {label:'RTX-FG-Manager · 4.3.49',url:'https://github.com/pandaligx/RTX-FG-Manager/blob/fd3329cca62f452bddedc7a7a9572f47a9db7549/cloud/bundles/catalog.json'},
@@ -90,14 +98,26 @@ add('mfg-universal', ['1.7.0'], '已整理项目支持说明',
     record('DLSS 5 神经渲染', '模型不包含在组件中', '通过 SR / DLAA / RR 路径接入；项目不提供或自动下载模型，需另备匹配显卡的模型文件。'),
   ], ['universal170']);
 
+add('mfg-universal',['1.8.1'],'已整理版本说明与验证范围',
+  '作者改进了无原生 DLSS 游戏的场景输入。1.8.0 的 RTXMFG-Streamline 配套文件可继续使用。使用专用 OptiScaler 宿主时，作者建议单独更新宿主。',[],['universal181'],'2026-12-23');
+add('mfg-universal',['1.8.0'],'已整理版本说明与验证范围',
+  '首次启动时，配置和日志移至 MFG-Unlocker 目录。已有 DLSS 帧生成的游戏只需要主文件。RTX 显卡在没有 DLSS 的游戏中使用场景输入时，需另装 RTXMFG-Streamline。',[],['universal180'],'2026-12-23');
 add('mfg-universal',['1.7.3'],'已整理版本说明与验证范围',
   '作者修复了独立 XeMFG 在部分 DLSS 帧生成游戏中固定输出 2× 的问题。',[],['universal173'],'2026-12-05');
+add('encore',['2.7.0'],'已整理项目支持说明',
+  '作者为部分 RTX 30 配置启用了光线重建性能优化，并迁移旧版 Encore 192 设置。此处仅列出上游改动，具体可用版本请看 NeuralFrame 验证状态。',[],['encore270'],'2026-12-23');
 add('encore',['2.5.2'],'已整理版本说明与验证范围',
   '作者修复了《无人深空》搭配 ReShade 6.8 时的 Vulkan 神经渲染问题，发布时仍待游戏内验证。',[],['encore252'],'2026-12-05');
 add('sm86',['0.4.3-bugfix2'],'已整理版本说明与验证范围',
   '作者修复了上个热修复版在 Windows 10 上的加载问题。原版和定制版使用不同的文件指纹。',[],['sm86043fix2'],'2026-12-12');
 add('sm86',['0.4.3-bugfix'],'已整理版本说明与验证范围',
   '作者已确认此版存在加载问题，建议改用 0.4.3-bugfix2。',[],['sm86043fix2'],'2026-12-12');
+add('optiscaler',['0.10.17'],'已整理版本说明与验证范围',
+  '由游戏控制 XeMFG 时，插帧上限也会生效。默认每帧最多插入 3 帧，对应 4×。由 OptiScaler 控制时沿用原有规则。',[],['shy01017'],'2026-12-23');
+add('optiscaler',['0.10.16'],'已整理版本说明与验证范围',
+  '原版内置私有 Streamline。支持第二、三轮独立画质和首轮计算复用。复用需要兼容的 DX12 路径与模型。',[],['shy01016'],'2026-12-21');
+add('optiscaler',['0.10.16+rtxfg'],'已整理版本说明与验证范围',
+  '简体中文菜单版支持分轮画质与计算复用，私有 Streamline 单独配套。',[],['shy01016','zh01016'],'2026-12-21');
 add('optiscaler',['0.10.11'],'已整理版本说明与验证范围',
   '原包内置私有 Streamline。新增命名预设与 DX12 画面校准。Windows RTX 20/30 系可另选 SR/RR 加速。',[],['shy01011','sm86043fix2'],'2026-12-15');
 add('optiscaler',['0.10.11+rtxfg'],'已整理版本说明与验证范围',
@@ -107,6 +127,10 @@ for (const [version,link] of [['0.10.10','shy01010'],['0.10.0+shyvortex','shy010
     'ShyVortex 原包自带私有 Streamline。神经渲染默认关闭，模型可另选。',[],[link],'2026-12-12');
 add('optiscaler',['0.10.10+rtxfg'],'已整理版本说明与验证范围',
   'RTXManager 将简体中文菜单编入宿主。此构建另配私有 Streamline，与同版本原包分开校验。',[],['shy01010','zh01010'],'2026-12-12');
+add('optiscaler',['MFG 1.8.1'],'已整理版本说明与验证范围',
+  '该专用宿主修复了部分 DX11 游戏启动帧生成时的崩溃。Vulkan 下的 XeFG 输出和 DLSSG 输出的动态倍率仍需 1.7.2 宿主。',[],['xeHost181'],'2026-12-23');
+add('optiscaler',['MFG 1.8.0'],'已整理版本说明与验证范围',
+  '此宿主为没有 DLSS 的游戏提供 Plugin 输入。Vulkan 下的 XeFG 输出和 DLSSG 输出的动态倍率仍需使用 1.7.2 宿主。',[],['xeHost180'],'2026-12-23');
 add('optiscaler',['MFG 1.7.2'],'已整理版本说明与验证范围',
   'dashdogy 发布的 XeMFG 配套宿主，包含许可证和对应源码说明。',[],['xeHost172'],'2026-12-12');
 add('sm86',['0.4.3'],'已整理版本说明与验证范围',

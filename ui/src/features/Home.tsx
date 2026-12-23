@@ -167,7 +167,14 @@ export function HomeDashboard({
             <small title={game.dir}>{[filters.matchedExecutable(game,needle),t(launcherLabel(game.launcher)),game.dir].filter(Boolean).join(" · ")}</small>
           </span><ArrowRight size={16} aria-hidden="true"/>
         </button>)}
-        {!results.length && <p>{t("没有匹配的游戏")}</p>}
+        {!results.length && (
+          <div className="home-results-empty">
+            <p role="status">{t("没有匹配的游戏")}</p>
+            <button type="button" onClick={() => { setQuery(""); input.current?.focus(); }}>
+              {t("清除搜索")}
+            </button>
+          </div>
+        )}
       </div>
     </section>}
     <div className="home-dashboard" hidden={searching}>

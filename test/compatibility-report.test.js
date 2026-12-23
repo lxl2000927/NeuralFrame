@@ -178,8 +178,10 @@ test('batch IPC evaluates default executable, effective API, hardware and instal
   assert.equal(taskEvents.at(-1).status, 'done');
   assert.equal(taskEvents.at(-1).task.report.complete, true);
   const byName = Object.fromEntries(result.report.rows.map(row => [row.name, row]));
-  assert.equal(byName.Plain.status, 'unsupported');
-  assert.deepEqual(byName.Plain.routes, []);
+  assert.equal(byName.Plain.status, 'verify');
+  assert.deepEqual(byName.Plain.routes, ['mfg-scene-feed']);
+  assert.equal(byName.Plain.recommendedRoute, '');
+  assert.match(byName.Plain.message, /实验性.*手动选择/);
   assert.equal(byName.Plain.driverHint, 'afmf-fullscreen');
   assert.deepEqual(byName.Native.routes, ['xemfg']);
   assert.equal(byName.Native.recommendedRoute, 'xemfg');

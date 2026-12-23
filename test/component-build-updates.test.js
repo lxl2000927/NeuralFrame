@@ -20,7 +20,7 @@ const variants = ['sm86-043-stock','sm86-043','sm86-delta-043'].map(id=>sm86Pack
 const archives = [
   ['mfg-universal','universal','v1.7.3','MFGUnlocker-v1.7.3.zip',mfg.archiveSha256],
   ['encore','encore','v2.5.2','RTX-Encore-v2.5.2.zip',encore.archiveSha256],
-  ...variants.map((p,i)=>[p.component,['sm86','sm86-complete','sm86-delta'][i],i===0 ? '0.4.3' : 'payloads',path.basename(p.url),p.sha256]),
+  ...variants.filter(p=>p.id!=='sm86-043').map(p=>[p.component,p.component,p.component==='sm86' ? '0.4.3' : 'payloads',path.basename(p.url),p.sha256]),
   ['optiscaler','optiscaler-presr','payloads',path.basename(optiBuild.url),optiBuild.sha256],
 ];
 const {PROVIDERS} = require('../src/core/component-definitions');
@@ -34,7 +34,7 @@ function releaseRows(directory) {
     return row;
   });
 }
-test('update discovery grants these six release assets a route only by verified identity',()=>{
+test('update discovery grants active release assets a route only by verified identity',()=>{
   for (const row of releaseRows()) {
     assert.ok(row.downloadable);
     const verdict = componentCompatibility(row);
@@ -139,6 +139,11 @@ test('real component downloads, cache reuse, explicit game previews, upgrades an
   assert.ok(downloads.every(name=>rows.some(row=>row.name===name)),'reused the existing private runtime offline');
   assert.equal(offersBuild(),true);
   assert.ok(updates.status().candidates.every(row=>row.cachedPackageId && row.compatibility.gameSelectable));
+  // Simulate a retained ZIP from a previous client, never a new release download.
+  const legacy=sm86Pack('sm86','sm86-043'),name=path.basename(legacy.url);
+  const oldPackage=await library.importPackage({component:'sm86',version:legacy.version,files:{[name]:path.join(directory,name)},
+    source:legacy.repository,archiveSha256:legacy.sha256,patchArchive:true});
+  assert.equal(library.compatibility(oldPackage).legacyOnly,true);
   const calls=downloads.length;
   assert.ok((await updates.download(rows.at(-1).id)).ok);
   assert.equal(downloads.length,calls);

@@ -35,7 +35,7 @@ export function CopyChip({ value, label, className = "component-copy-chip", onRe
 
   const Icon = result === undefined ? Copy : result ? Check : CircleAlert;
   const title = t(result === undefined ? label : result ? "已复制" : "复制失败");
-  return <button type="button" className={className} aria-label={title} title={title}
+  return <button type="button" className={className} aria-label={title} data-tooltip={title}
     data-copied={result || undefined} data-copy-failed={result === false || undefined}
     onClick={() => void copy()}>
     <Icon size={12} aria-hidden="true" />

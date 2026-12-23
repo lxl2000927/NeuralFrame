@@ -81,7 +81,12 @@ test('preset component undo previews only its files, rechecks edits and preserve
   const stale = await undo();
   assert.equal(stale.ok,true,stale.message);
   await library.select(game,{'dlss-nr':nr2.id,'dlss-sr':sr2.id});
-  assert.match((await undo(stale.preview.token)).message,/预设应用后/);
+  const expired = await undo(stale.preview.token);
+  assert.equal(expired.ok,false);
+  assert.equal(expired.code,'errPreviewExpired','a changed profile invalidates the old approval');
+  const conflicting = await undo();
+  assert.equal(conflicting.ok,false);
+  assert.match(conflicting.message,/预设应用后/,'a new preview still catches the conflicting choice');
   await library.select(game,{'dlss-nr':nr2.id,'dlss-sr':sr3.id});
   const diskPlan = await undo(), current = fs.readFileSync(sr);
   fs.writeFileSync(sr,'manual edit');
@@ -424,6 +429,7 @@ test('game OptiScaler preference accepts only versions still in the picker when 
  const context=vm.createContext({require:id=>id==='electron'?electron:realRequire(id),__dirname:path.dirname(main),process,Buffer,console});
  vm.runInContext(fs.readFileSync(main,'utf8'),context,{filename:main});
  const list=()=>handlers.get('optiscaler-builds')(null,game);
+ fs.mkdirSync(game);
  const save=version=>handlers.get('set-optiscaler-build')(null,game,version);
  const optional=require('../src/core/optiscaler').RELEASES.find(r=>r.optionalUpdate);
  const base=path.join(root,'components','OptiScaler-'+optional.version);
@@ -433,8 +439,10 @@ test('game OptiScaler preference accepts only versions still in the picker when 
  fs.truncateSync(base+'.zip',optional.size);
  assert.ok(list().builds.some(row=>row.version===optional.version));
  fs.unlinkSync(base+'.zip');
- assert.ok(!list().builds.some(row=>row.version===optional.version));
- assert.throws(()=>save(optional.version),/不可选|unavailable/);
+ assert.equal(list().builds.find(row=>row.version===optional.version).cached,false);
+ assert.equal(save(optional.version),optional.version,'a reviewed build can be pinned before download');
+ assert.equal(list().current,optional.version);
+ assert.ok(!fs.existsSync(base+'.zip'),'saving never downloads an archive');
  assert.throws(()=>save('unrecognised'),/不可选|unavailable/);
  const chosen=list().builds.find(row=>row.version!==list().current).version;
  vm.runInContext('mutationBusy=true',context);

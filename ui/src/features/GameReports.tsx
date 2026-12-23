@@ -40,6 +40,7 @@ export function DiagnosticsPanel({
   details,
   pending,
   pendingMode,
+  environmentStatus = "idle",
   selectedBlocks,
   selectedTarget,
   busy = false,
@@ -54,6 +55,7 @@ export function DiagnosticsPanel({
   details?: Details;
   pending: boolean;
   pendingMode?: string | number;
+  environmentStatus?: "idle" | "pending" | "ready" | "error";
   selectedBlocks?: ReturnType<typeof graphicsBlockers>;
   selectedTarget?: string;
   busy?: boolean;
@@ -84,10 +86,15 @@ export function DiagnosticsPanel({
   const earlyLoad = diagnostics.reshadeEarlyLoad;
   const budget = d.vramBudget;
   const verified = diagnostics.combinedStatus === "verified";
-  const combinedTone = blockingConflict || hasPreflightBlock
+  const incompatible = diagnostics.combinedStatus === "incompatible";
+  const hasHardBlock = Boolean((selectedBlocks && selectionChecks.length) || blockingConflict || hasPreflightBlock || incompatible);
+  const awaitingEnvironment = environmentStatus === "pending" && !hasHardBlock;
+  const failedEnvironment = environmentStatus === "error" && !hasHardBlock;
+  const combinedTone = blockingConflict || hasPreflightBlock || incompatible
     ? "danger"
+    : awaitingEnvironment ? ""
+    : failedEnvironment ? "warn"
     : verified ? (attention ? "warn" : "ok")
-    : diagnostics.combinedStatus === "incompatible" ? "danger"
     : diagnostics.combinedStatus === "experimental" ? "warn" : "";
   const combinedLabel = selectedBlocks && selectionChecks.length
     ? t("所选方案有 {0} 项阻断",[String(selectedBlocks.count)])
@@ -95,7 +102,13 @@ export function DiagnosticsPanel({
     ? t("存在阻断冲突")
     : hasPreflightBlock
       ? t("存在前置条件阻断")
-      : t(verified ? (attention ? "需注意" : "配置检查通过") : diagnostics.combinedBadge || "");
+      : incompatible
+        ? t(diagnostics.combinedBadge || "不兼容")
+        : awaitingEnvironment
+          ? t("正在核对环境…")
+          : failedEnvironment
+            ? t("未能核对环境")
+            : t(verified ? (attention ? "需注意" : "配置检查通过") : diagnostics.combinedBadge || "");
   const meter = vramMeter(budget);
   const { usage: usagePct, base: baseMb, basePct, nrPct, mfgPct } = meter || {
     usage: 0, base: budget?.baseGame1080pMB ?? 0, basePct: 0, nrPct: 0, mfgPct: 0,
@@ -174,7 +187,7 @@ export function DiagnosticsPanel({
               <ArrowRight size={13} aria-hidden="true"/>
             </button>
           )}
-          {(diagnostics.combinedBadge || blockingConflict || hasPreflightBlock) && (
+          {(diagnostics.combinedBadge || blockingConflict || hasPreflightBlock || incompatible || awaitingEnvironment || failedEnvironment) && (
             <span className={`module-badge ${combinedTone}`}>
               {combinedLabel}
             </span>

@@ -87,7 +87,7 @@ test('RTX 20/30 community capability is limited to recognized standalone MFG ver
   }
 });
 
-test('Wuthering Waves status scopes RTX 20/30 support to the actual recognized proxy bytes', async t => {
+test('payload: Wuthering Waves status scopes RTX 20/30 support to the actual recognized proxy bytes', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nf-wuwa-legacy-gpu-'));
   t.after(() => fs.rmSync(root, {recursive:true, force:true}));
   const exe = writePe(path.join(root, 'Client/Binaries/Win64/Client-Win64-Shipping.exe'), {text:'D3D12CreateDevice'});
@@ -139,7 +139,7 @@ test('Wuthering Waves status scopes RTX 20/30 support to the actual recognized p
 });
 
 for (const backend of ['renodx-mfgunlock', 'mfg-unlocker-asi']) {
-  test(`${backend}: physical GPU controls Ada patches and preserves selected profile, runtime, multiplier and unrelated settings`, async t => {
+  test(`payload: ${backend}: physical GPU controls Ada patches and preserves selected profile, runtime, multiplier and unrelated settings`, async t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nf-rtx50-policy-'));
     t.after(() => fs.rmSync(root, {recursive:true, force:true}));
     writePe(path.join(root, 'Game.exe'), {text:'D3D12CreateDevice'});

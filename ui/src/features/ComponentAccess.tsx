@@ -45,6 +45,12 @@ function sourceTimes(updates: Updates) {
   if (updates.checkedAt) notes.push(t("本次检查 {0}", [dateTime(updates.checkedAt)]));
   if (updates.lastCompleteAt) notes.push(t("最后成功同步 {0}", [dateTime(updates.lastCompleteAt)]));
   if (updates.indexGeneratedAt) notes.push(t("公共索引生成于 {0}", [dateTime(updates.indexGeneratedAt)]));
+  if (updates.indexSchema) notes.push(t("公共索引格式 v{0}", [updates.indexSchema]));
+  if (updates.indexFallbackFrom === 3 && updates.indexFallbackReason) {
+    notes.push(updates.indexFallbackReason === "expired" ? t("公共索引 v3 已过期，已回退 v2")
+      : updates.indexFallbackReason === "invalid" ? t("公共索引 v3 校验未通过，已回退 v2")
+      : t("公共索引 v3 暂时不可用，已回退 v2"));
+  }
   if (updates.indexProblem === "expired") notes.push(t("公共索引状态：已过期（超过 24 小时）"));
   else if (updates.indexProblem === "invalid") notes.push(t("公共索引状态：校验未通过"));
   else if (updates.indexProblem === "unavailable" || updates.indexUnavailable) notes.push(t("公共索引状态：暂时不可用"));
@@ -53,6 +59,9 @@ function sourceTimes(updates: Updates) {
   }
   const detail = new Set(updates.unavailableRepos);
   for (const [repo, check] of Object.entries(updates.repositoryChecks ?? {})) {
+    // Each v3 source has its own timestamp. Keep the tooltip focused on gaps
+    // and direct checks instead of listing every successful public request.
+    if (updates.indexSchema === 3 && check.source === "public" && check.coverage === "full") continue;
     if (check.coverage !== "full" || (updates.indexGeneratedAt && check.at !== updates.indexGeneratedAt)) detail.add(repo);
   }
   for (const repo of detail) {

@@ -55,7 +55,7 @@ export function installGlassSpecular() {
         pendingButton = button && getComputedStyle(button).getPropertyValue("--pointer-glow-button").trim() === "1"
           ? button : null;
       }
-      if ((!pendingCard && !pendingButton) || pendingCard?.closest("[data-scrolling]")) return;
+      if ((!pendingCard && !pendingButton) || pendingCard?.closest("[data-scrolling]") || pendingButton?.closest("[data-scrolling]")) return;
       pendingX = event.clientX;
       pendingY = event.clientY;
       if (!raf) raf = motionFrames.input(flush);

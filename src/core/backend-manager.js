@@ -49,7 +49,7 @@ function configPaths(gameDir, exePath, route) {
 }
 async function saveProfile(gameDir, old) {
   // These routes use field-level restoration or their own control file.
-  if (['wuwa-proxy', 'xemfg', 'xemfg-optiscaler', 'optifg'].includes(old.route)) return;
+  if (['wuwa-proxy', 'xemfg', 'xemfg-optiscaler', 'optifg', 'mfg-scene-feed'].includes(old.route)) return;
   const exe = journal.safePath(gameDir, old.game.exe);
   const route = old.route || (old.game.bitness === 32 ? 'feeder' : 'native');
   const files = {};

@@ -15,6 +15,9 @@ const {PROVIDERS}=require('../src/core/component-definitions');
 const hash=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
 function candidate(provider,tag,name,sha256,size=10) {
   const url='https://github.com/'+PROVIDERS[provider].repo+'/releases/download/'+tag+'/'+name;
+  // Old patch receipts still need their original archive contract after discovery stops.
+  if (provider==='sm86-complete') return {provider,component:'sm86',repo:PROVIDERS[provider].repo,
+    version:PROVIDERS[provider].asset.exec(name)[1],tag,name,sha256,size,url};
   return candidates([{tag_name:tag,assets:[{id:2,name,browser_download_url:url,digest:'sha256:'+sha256,size}]}],provider)[0];
 }
 function temp(t) {
@@ -26,6 +29,7 @@ test('only newer stable patches on each reviewed channel qualify for inspection'
   const sha='a'.repeat(64), suffix=sha.slice(0,12);
   const rows=[
     candidate('universal','v1.7.4','MFGUnlocker-v1.7.4.zip',sha),
+    candidate('universal','v1.8.2','MFGUnlocker-v1.8.2.zip',sha),
     candidate('encore','v2.5.3','RTX-Encore-v2.5.3.zip',sha),
     candidate('sm86','0.4.4','dlssg-release-0.4.4-x64.zip',sha),
     candidate('sm86-complete','payloads','dlssg-0.4.4-complete-'+suffix+'.zip',sha),
@@ -39,10 +43,13 @@ test('only newer stable patches on each reviewed channel qualify for inspection'
     for (const edit of [{prerelease:true},{stale:true},{withdrawn:true},{url:row.url+'?other'},{repo:'another/owner'},{sha256:null},{tag:'unrelated'}])
       assert.equal(policy.offer({...row,...edit}),null);
   }
-  assert.equal(policy.offer({...rows[4],component:'sm86'}),null);
-  assert.equal(policy.offer({...rows[5],sha256:'b'.repeat(64)}),null);
+  assert.equal(policy.offer({...rows[5],component:'sm86'}),null);
+  assert.equal(policy.offer({...rows[6],sha256:'b'.repeat(64)}),null);
   assert.equal(policy.offer(candidate('universal','v1.8.0','MFGUnlocker-v1.8.0.zip',sha)),null);
+  assert.equal(policy.offer(candidate('universal','v1.8.1','MFGUnlocker-v1.8.1.zip',sha)),null);
   assert.equal(policy.offer(candidate('universal','v1.7.3','MFGUnlocker-v1.7.3.zip',sha)),null);
+  assert.equal(policy.offer(candidate('universal','v1.9.0','MFGUnlocker-v1.9.0.zip',sha)),null);
+  assert.equal(policy.offer(candidate('universal','v2.0.0','MFGUnlocker-v2.0.0.zip',sha)),null);
 });
 function updatedBinary(component,patchNumber) {
   const engine=engines.recommended(component), pack=require('../src/core/runtime-catalog.json').packs.find(p=>p.id===component);
@@ -179,6 +186,140 @@ test('an unlisted engine is verified, survives restart and is only installed by 
   assert.equal(hash(fs.readFileSync(external)),hash(dll));
   fs.appendFileSync(path.join(restarted.directory(entry),'MFGUnlocker.dll'),'changed');
   await assert.rejects(engines.resolve({component:'mfg-universal',packageId:entry.id,userDataDir:profile}),/变化|缺失/);
+});
+
+test('MFG-Unlocker 1.8.x auto-verification isolates branch layout/ABI/markers/companions and preserves 1.8.1 capabilities',async t=>{
+  const root=temp(t), profile=path.join(root,'profile');
+  const pe=require('../src/core/pe');
+  const v181=engines.byVersion('mfg-universal','1.8.1');
+  const plan182=policy.offer(candidate('universal','v1.8.2','MFGUnlocker-v1.8.2.zip','a'.repeat(64)));
+  const expected=policy.expectedFiles(plan182.rule);
+  assert.equal(expected.length,4);
+
+  const markersText=plan182.rule.markers.join('\0');
+  const dll182=fs.readFileSync(writePe(path.join(root,'v182.dll'),{bitness:64,dll:true,version:[1,8,2,1],text:markersText}));
+  const dll181=fs.readFileSync(writePe(path.join(root,'v181.dll'),{bitness:64,dll:true,version:[1,8,1,72],text:markersText}));
+  const dllNoMarker=fs.readFileSync(writePe(path.join(root,'nomarker.dll'),{bitness:64,dll:true,version:[1,8,2,1],
+    text:plan182.rule.markers.filter(m=>m!=='SceneFeed').join('\0')}));
+  const slStub=fs.readFileSync(writePe(path.join(root,'sl.dll'),{bitness:64,dll:true,text:'slInit'}));
+  const baseEntries=(dll,overrides={})=>[
+    ['MFGUnlocker.dll',dll],
+    ['Only for games without DLSS/RTXMFG-Streamline/sl.interposer.dll',overrides.sl ?? slStub],
+    ['Only for games without DLSS/RTXMFG-Streamline/LICENSE-Streamline.txt',overrides.lic ?? 'license'],
+    ['Only for games without DLSS/RTXMFG-Streamline/Streamline-3rd-party-licenses.md',overrides.third ?? 'third-party'],
+  ];
+  const stage=(name,entries)=>{
+    const dir=path.join(root,name);
+    for (const [rel,data] of entries) {
+      const full=path.join(dir,rel);
+      fs.mkdirSync(path.dirname(full),{recursive:true});
+      fs.writeFileSync(full,data);
+    }
+    return dir;
+  };
+  const row182=candidate('universal','v1.8.2','MFGUnlocker-v1.8.2.zip','b'.repeat(64),1024);
+
+  // 1. Cross-layout interception (1.7 layout as v1.8.2, 1.8 layout as v1.7.4, extra/missing/license files)
+  assert.equal((await policy.assess(row182,stage('s-17-as-18',[['MFGUnlocker.dll',dll182]]))).issue,'layout');
+  assert.equal((await policy.assess(candidate('universal','v1.7.4','MFGUnlocker-v1.7.4.zip','c'.repeat(64),1024),
+    stage('s-18-as-17',baseEntries(dll182)))).issue,'layout');
+  assert.equal((await policy.assess(row182,stage('s-extra',[...baseEntries(dll182),['extra.dll','bad']]))).issue,'layout');
+  assert.equal((await policy.assess(row182,stage('s-notice',[...baseEntries(dll182),['NOTICE.md','changed']]))).issue,'layout');
+  assert.equal((await policy.assess(row182,stage('s-missing',baseEntries(dll182).slice(0,3)))).issue,'layout');
+
+  // 2. Unmocked real PE ABI check rejects mismatched binary (synthetic DLL without 1.8.1 ABI, and 1.7.2 if payload present)
+  assert.equal((await policy.assess(row182,stage('s-bad-abi',baseEntries(dll182)))).issue,'binary');
+  if (fs.existsSync(path.join(payload.root,'enhanced/mfg/MFGUnlocker.dll'))) {
+    assert.equal((await policy.assess(row182,stage('s-172-abi',baseEntries(updatedBinary('mfg-universal',2))))).issue,'binary');
+  }
+
+  // 3. Even when ABI matches, wrong PE FileVersion, missing 1.8.x marker, or tampered Streamline companion is rejected
+  const realAbi=pe.interfaceDigest;
+  t.mock.method(pe,'interfaceDigest',file=>path.basename(file)==='MFGUnlocker.dll' ? plan182.rule.abi : realAbi(file));
+  assert.equal((await policy.assess(row182,stage('s-wrong-ver',baseEntries(dll181)))).issue,'binary');
+  assert.equal((await policy.assess(row182,stage('s-no-marker',baseEntries(dllNoMarker)))).issue,'binary');
+  assert.equal((await policy.assess(row182,stage('s-bad-companion',baseEntries(dll182)))).issue,'files');
+  assert.equal((await policy.assess(row182,stage('s-readme',[...baseEntries(dll182),['README.md','ok']]))).issue,'files',
+    'README.md is allowed by layout filter, then tampered companion is still rejected');
+
+  // 3b. ComponentUpdates.download() fails closed for tampered 1.8.x releases and never auto-verifies cross-branch 1.9.0
+  const lib=new ComponentLibrary(profile);
+  const archives=new Map(), rows=[];
+  const addZip=(tag,name,entries)=>{
+    const bytes=zip(entries), row=candidate('universal',tag,name,hash(bytes),bytes.length);
+    archives.set(row.url,bytes); rows.push(row); return row;
+  };
+  const dll184=fs.readFileSync(writePe(path.join(root,'v184.dll'),{bitness:64,dll:true,version:[1,8,4,1],text:markersText}));
+  const dlBadLayout=addZip('v1.8.3','MFGUnlocker-v1.8.3.zip',[['MFGUnlocker.dll',dll182]]);
+  const dlBadFiles=addZip('v1.8.4','MFGUnlocker-v1.8.4.zip',baseEntries(dll184));
+  const dlBadVer=addZip('v1.8.5','MFGUnlocker-v1.8.5.zip',baseEntries(dll181));
+  const row181Online=candidate('universal','v1.8.1','MFGUnlocker-v1.8.1.zip',v181.archiveSha256,6731253);
+  const row190Online=candidate('universal','v1.9.0','MFGUnlocker-v1.9.0.zip','e'.repeat(64),6800000);
+  const updates=new ComponentUpdates(lib,{fetcher:fetchArchives(archives)});
+  await require('../src/core/file-journal').atomicJson(updates.cache,{sourcesVersion:8,candidates:[row190Online,dlBadVer,dlBadFiles,dlBadLayout,row181Online],errors:[]});
+  const statusRows=updates.status().candidates;
+  assert.equal(statusRows.find(c=>c.tag==='v1.8.1').compatibility.gameSelectable,true);
+  assert.equal(statusRows.find(c=>c.tag==='v1.8.1').engine.version,'1.8.1');
+  assert.equal(statusRows.find(c=>c.tag==='v1.8.3').compatibility.patchCheck,true);
+  assert.equal(statusRows.find(c=>c.tag==='v1.8.3').compatibility.assessment,'verify');
+  assert.equal(statusRows.find(c=>c.tag==='v1.9.0').compatibility.gameSelectable,false);
+  assert.equal(statusRows.find(c=>c.tag==='v1.9.0').compatibility.patchCheck,undefined);
+  for (const [row,issue] of [[dlBadLayout,'layout'],[dlBadFiles,'files'],[dlBadVer,'binary']]) {
+    const blocked=await updates.download(row.id,{priority:'github'});
+    assert.ok(!blocked.compatibility.gameSelectable,row.name);
+    assert.equal(blocked.compatibility.assessment,'unsupported',row.name);
+    assert.equal(blocked.compatibility.reason,policy.reasons[issue],row.name);
+    assert.equal(blocked.package.files[0].rel,row.name,row.name);
+  }
+
+  // 4. Persisted 1.8.2 verification record inherits 1.8.1 capabilities + Streamline contract and rejects tampered records
+  const goodMembers=[
+    {rel:'MFGUnlocker.dll',sha256:hash(dll182),size:dll182.length},
+    ...expected.slice(1).map(f=>({rel:f.key,sha256:f.sha256,size:f.size})),
+  ];
+  const described=patches.describe(row182,{members:goodMembers});
+  assert.ok(described?.engine);
+  assert.equal(described.engine.version,'1.8.2');
+  assert.equal(described.engine.autoVerified,true);
+  assert.equal(described.engine.capabilities.modFolder,true);
+  assert.equal(described.engine.capabilities.sceneFeed,true);
+  assert.equal(described.engine.capabilities.xemfgOffFrame,true);
+  assert.deepEqual(described.engine.streamlineFiles,v181.streamlineFiles);
+
+  // Forged companion digest or size or truncated member list is rejected by describe()
+  assert.equal(patches.describe(row182,{members:[goodMembers[0]]}),null);
+  assert.equal(patches.describe(row182,{members:goodMembers.map((m,i)=>i===1?{...m,sha256:'0'.repeat(64)}:m)}),null);
+  assert.equal(patches.describe(row182,{members:goodMembers.map((m,i)=>i===2?{...m,size:m.size+1}:m)}),null);
+
+  await patches.save(profile,row182,{members:goodMembers});
+  assert.equal(componentCompatibility(row182,profile).gameSelectable,true);
+  const fullDesc=engines.describe('mfg-universal',{files:[
+    {rel:'MFGUnlocker.dll',sha256:hash(dll182),size:dll182.length},
+    ...v181.streamlineFiles.map(s=>({rel:s.name,sha256:s.sha256,size:s.size})),
+  ]},profile);
+  assert.equal(fullDesc.compatible,true);
+  assert.equal(fullDesc.autoVerified,true);
+  assert.equal(fullDesc.version,'1.8.2');
+  assert.equal(fullDesc.capabilities.sceneFeedStreamline,true);
+
+  const dllOnlyDesc=engines.describe('mfg-universal',{files:[
+    {rel:'MFGUnlocker.dll',sha256:hash(dll182),size:dll182.length},
+  ]},profile);
+  assert.equal(dllOnlyDesc.compatible,true);
+  assert.equal(dllOnlyDesc.capabilities.sceneFeed,true);
+  assert.equal(dllOnlyDesc.capabilities.sceneFeedStreamline,false);
+
+  const badCompDesc=engines.describe('mfg-universal',{files:[
+    {rel:'MFGUnlocker.dll',sha256:hash(dll182),size:dll182.length},
+    {rel:v181.streamlineFiles[0].name,sha256:'0'.repeat(64),size:v181.streamlineFiles[0].size},
+  ]},profile);
+  assert.equal(badCompDesc.compatible,false);
+  assert.equal(badCompDesc.streamlineMismatch,true);
+
+  // Turing/Ampere standalone support honors profile-scoped auto-verified 1.8.2 and blocks other profiles
+  const mfg=require('../src/core/mfg-manager');
+  assert.equal(mfg.evaluateMfgGpuSupport('NVIDIA GeForce RTX 3080','',null,fullDesc,true,profile).modeBadges.x3.status,'experimental');
+  assert.equal(mfg.evaluateMfgGpuSupport('NVIDIA GeForce RTX 3080','',null,fullDesc,true,path.join(root,'other')).modeBadges.x3.status,'incompatible');
 });
 
 const fixtures=process.env.NEURALFRAME_COMPONENT_UPDATE_FIXTURES;

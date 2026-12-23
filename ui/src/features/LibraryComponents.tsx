@@ -46,8 +46,14 @@ import {
   emptyFilters,
   filterLibrary,
   groupLibrary,
+  isVerifiedSelectable,
+  isWithdrawnRow,
   localState,
+  newerUnverifiedVersions,
   pairedXeMfgEngine,
+  releaseBadge,
+  versionDistinguisherParts,
+  versionHistory,
   versionLabel,
   versionAcquisition,
   sourceRoles,
@@ -61,6 +67,7 @@ import "./Library.css";
 import "./LibraryAdditions.css";
 
 const noAdditions: ComponentAddition[] = [];
+const noVersions: LibraryVersion[] = [];
 const noRecentReleases = new Set<Updates["candidates"][number]>();
 
 function additionLabel(item: ComponentAddition) {
@@ -199,6 +206,8 @@ function VersionAction({
     >
       {info.state === "internal" ? (
         <span className="muted">{t("随软件维护")}</span>
+      ) : row.compatibility?.legacyOnly ? (
+        <span className="muted">{t("仅供维护旧安装")}</span>
       ) : pack ? (
         <DownloadAction
           kind="runtime"
@@ -261,12 +270,24 @@ function SourceLink({ url, label }: { url: string; label: string }) {
   );
 }
 
+function ReleaseBadge({row}: {row: LibraryVersion}) {
+  const badge = releaseBadge(row);
+  if (!badge) return null;
+  const hint = badge === "共享资源页"
+    ? t("RTXManager 的资源页统一标为预发布。每个构建的验证状态请查看软件支持。")
+    : undefined;
+  return <small title={hint}>{t(badge)}</small>;
+}
+
 function VersionDetails({
   row,
   component,
   data,
+  siblings = noVersions,
+  withdrawn,
   onClose,
   onPaired,
+  pairedLabel = "查看配套版本",
   related,
   onPrev,
   onNext,
@@ -278,8 +299,11 @@ function VersionDetails({
   row: LibraryVersion;
   component: string;
   data: Library;
+  siblings?: LibraryVersion[];
+  withdrawn?: Updates["withdrawn"];
   onClose: () => void;
   onPaired?: () => void;
+  pairedLabel?: string;
   related?: {name:string; open:()=>void};
   onPrev?: () => void;
   onNext?: () => void;
@@ -364,7 +388,11 @@ function VersionDetails({
     }
   };
   const info = verdict(row, actions.gpuSm, actions.nvidiaPresent);
-  const distribution = buildLabel(row);
+  const distParts = versionDistinguisherParts(row, siblings);
+  const distribution = (distParts.length ? distParts : buildLabel(row) ? [buildLabel(row)] : [])
+    .map(part => t(part))
+    .join(" · ");
+  const rowWithdrawn = isWithdrawnRow(row, withdrawn);
   const acquisition = versionAcquisition(row);
   const candidate = acquisition.candidate;
   const asset = row.pack ? row.pack.url?.split(/[?#]/)[0].split("/").pop()
@@ -399,7 +427,7 @@ function VersionDetails({
             type="button"
             className="component-drawer-close"
             aria-label={t("关闭详情")}
-            title={`${t("关闭详情")} (Esc)`}
+            data-tooltip={`${t("关闭详情")} (Esc)`}
             onClick={close}
           >
             <X size={16} aria-hidden="true" />
@@ -411,7 +439,7 @@ function VersionDetails({
                 className="component-drawer-nav-btn"
                 disabled={!onPrev}
                 aria-label={t("上一项")}
-                title={`${t("上一项")} (Alt+↑)`}
+                data-tooltip={`${t("上一项")} (Alt+↑)`}
                 onClick={onPrev}
               >
                 <ChevronUp size={15} aria-hidden="true" />
@@ -421,7 +449,7 @@ function VersionDetails({
                 className="component-drawer-nav-btn"
                 disabled={!onNext}
                 aria-label={t("下一项")}
-                title={`${t("下一项")} (Alt+↓)`}
+                data-tooltip={`${t("下一项")} (Alt+↓)`}
                 onClick={onNext}
               >
                 <ChevronDown size={15} aria-hidden="true" />
@@ -444,10 +472,9 @@ function VersionDetails({
             <dd>
               <strong data-copyable>{versionLabel(row)}</strong>
               <CopyChip value={versionLabel(row)} label="复制版本号" />
-              {distribution && <span className="component-paired">{t(distribution)}</span>}
-              {row.pack && (
-                <span className="component-paired">{t("配套版本")}</span>
-              )}
+              {distribution && <span className="component-paired">{distribution}</span>}
+              <ReleaseBadge row={row} />
+              {rowWithdrawn && <span className="component-stale">{t("已撤回")}</span>}
             </dd>
           </div>
           <div>
@@ -708,7 +735,7 @@ function VersionDetails({
         </p>
         <div className="component-detail-actions">
           {onPaired ? (
-            <button onClick={onPaired}>{t("查看配套版本")}</button>
+            <button onClick={onPaired}>{t(pairedLabel)}</button>
           ) : (
             <span
               className="component-local-state"
@@ -727,27 +754,32 @@ function VersionDetails({
 
 type RowProps = Actions & {
   row: LibraryVersion;
+  allVersions: LibraryVersion[];
+  withdrawn?: Updates["withdrawn"];
   component: string;
   name: string;
   history?: boolean;
   exiting?: boolean;
   exitRef?: RefObject<HTMLTableRowElement | null>;
   selected: boolean;
+  newerUnverified?: LibraryVersion[];
   historyCount?: number;
   recent?: ComponentAddition[];
   groupAdditions?: number;
   expanded?: boolean;
   onToggle: (component: string) => void;
   onDetails: (component: string, id: string, trigger: HTMLButtonElement) => void;
+  onInspectNewer?: (component: string, id: string, trigger: HTMLButtonElement) => void;
 };
 
 const CatalogVersionRow = memo(function CatalogVersionRow({
-  row, component, name, history, exiting, exitRef, selected, historyCount = 0, recent = noAdditions, groupAdditions = 0, expanded, onToggle, onDetails, ...actions
+  row, allVersions, withdrawn, component, name, history, exiting, exitRef, selected, newerUnverified = noVersions, historyCount = 0, recent = noAdditions, groupAdditions = 0, expanded, onToggle, onDetails, onInspectNewer, ...actions
 }: RowProps) {
   useLanguage();
   const info = applicationVerdict(row, actions.gpuSm, actions.nvidiaPresent);
   const project = displayedEvidence(row);
   const version = versionLabel(row);
+  const distinguisher = versionDistinguisherParts(row, allVersions).map(part => t(part)).join(" · ");
   const additionalVersions = [...new Set(recent.map(item => item.version).filter(label => label !== version))];
   const source = [buildLabel(row),...versionSources(row)].filter(Boolean).map(source => t(source)).join(" · ");
   const spec = componentSpec(component);
@@ -756,7 +788,13 @@ const CatalogVersionRow = memo(function CatalogVersionRow({
     ? "支持实验性 XeMFG 和 DLSS-G 帧生成"
     : spec?.summary || name);
   const state = localState(row);
+  const rowWithdrawn = isWithdrawnRow(row, withdrawn);
   const nameTrigger = useRef<HTMLButtonElement>(null);
+  const latestUnverified = !history ? newerUnverified[0] : undefined;
+  const latestUnverifiedVersion = latestUnverified ? versionLabel(latestUnverified) : "";
+  const latestUnverifiedTag = latestUnverified
+    ? versionDistinguisherParts(latestUnverified, allVersions).map(part => t(part)).join(" · ")
+    : "";
   return (
     <tr
       ref={exitRef}
@@ -794,9 +832,28 @@ const CatalogVersionRow = memo(function CatalogVersionRow({
       <td>
         <div className="component-version-label">
           <strong title={version} data-copyable>{version}</strong>
-          {row.releases[0]?.prerelease && <small>{t("预发布")}</small>}
-          {row.pack && <span className="component-paired">{t("配套")}</span>}
+          {distinguisher && <span className="component-build-tag" title={distinguisher}>{distinguisher}</span>}
+          <ReleaseBadge row={row} />
         </div>
+        {latestUnverified && (
+          <button
+            type="button"
+            className="component-newer-unverified"
+            data-newer-unverified={latestUnverified.id}
+            title={[
+              t("NeuralFrame 尚未核验新版的部署条件。点击查看详情。"),
+              latestUnverifiedTag,
+            ].filter(Boolean).join(" ")}
+            onClick={event => onInspectNewer?.(component, latestUnverified.id, event.currentTarget)}
+          >
+            <span>
+              {newerUnverified.length > 1
+                ? t("另有更新未验证：{0} 等 {1} 项", [latestUnverifiedVersion, newerUnverified.length])
+                : t("另有更新未验证：{0}", [latestUnverifiedVersion])}
+            </span>
+            <ChevronRight size={12} aria-hidden="true" />
+          </button>
+        )}
         {recent.length > 0 && <span className="component-recent-badge" title={recent.map(additionLabel).join("\n")}>
           {[t("最近新增"), ...additionalVersions].join(" · ")}
         </span>}
@@ -804,6 +861,7 @@ const CatalogVersionRow = memo(function CatalogVersionRow({
           {source}
           {row.releases.length > 0 && row.releases.every(release => release.stale) &&
             <span className="component-stale">{t("旧记录")}</span>}
+          {rowWithdrawn && <span className="component-stale">{t("已撤回")}</span>}
         </small>
       </td>
       <td>
@@ -831,9 +889,9 @@ const CatalogVersionRow = memo(function CatalogVersionRow({
         <div className="component-row-actions">
           <VersionAction row={row} info={info} {...actions} />
           {historyCount > 0 && <button className="component-history-toggle"
-            aria-label={t(expanded ? "收起 {0} 的历史版本（{1}）" : "展开 {0} 的历史版本（{1}）", [name, historyCount])}
+            aria-label={t(expanded ? "收起 {0} 的其他版本（{1}）" : "展开 {0} 的其他版本（{1}）", [name, historyCount])}
             aria-expanded={expanded} onClick={() => onToggle(component)}>
-            <span>{t("历史版本")}</span>
+            <span>{t("其他版本")}</span>
             <span className="component-history-count">{historyCount}</span>
             <ChevronDown size={14} />
           </button>}
@@ -847,6 +905,7 @@ export function LibraryComponents({
   active,
   data,
   candidates,
+  withdrawn,
   recentAdditions = noAdditions,
   locateAddition,
   toolbar,
@@ -855,6 +914,7 @@ export function LibraryComponents({
   active: boolean;
   data: Library;
   candidates: Updates["candidates"];
+  withdrawn?: Updates["withdrawn"];
   recentAdditions?: ComponentAddition[];
   locateAddition?: { item: ComponentAddition; request: number } | null;
   toolbar?: ReactNode;
@@ -914,6 +974,17 @@ export function LibraryComponents({
     rememberOrigin(trigger, id);
     setSelected({ component, id });
   }, [rememberOrigin]);
+  const inspectNewer = useCallback((component: string, id: string, trigger: HTMLButtonElement) => {
+    rememberOrigin(trigger, id);
+    setHistories(({ expanded: previous }) => {
+      if (previous.has(component)) return { expanded: previous };
+      const next = new Set(previous);
+      next.add(component);
+      return { expanded: next };
+    });
+    setLocated(null);
+    setSelected({ component, id, navigate: true });
+  }, [rememberOrigin]);
   function openRelated(component: string, id: string) {
     setBypassFilters(true);
     setLocated(null);
@@ -948,9 +1019,18 @@ export function LibraryComponents({
       : catalog.current?.querySelector<HTMLButtonElement>("[data-recent-additions]");
     (target || searchInput.current)?.focus({preventScroll:true});
   }, [selected, located]);
+  const orderOptions = useMemo(
+    () => ({ gpuSm: actions.gpuSm, nvidiaPresent: actions.nvidiaPresent, withdrawn }),
+    [actions.gpuSm, actions.nvidiaPresent, withdrawn],
+  );
   const groups = useMemo(
-    () => groupLibrary(data, candidates),
-    [data, candidates],
+    () => groupLibrary(data, candidates, false, withdrawn)
+      .map(group => versionHistory(group, orderOptions)),
+    [data, candidates, withdrawn, orderOptions],
+  );
+  const groupVersions = useMemo(
+    () => new Map(groups.map(group => [group.component, group.versions])),
+    [groups],
   );
   const selectCategory = useCallback((category: string) =>
     setFilters(current => current.category === category ? current : {...current, category}), []);
@@ -997,7 +1077,8 @@ export function LibraryComponents({
       showInternal ||
       filtering ||
       filters.category === "internal",
-  ), [filtered, data.definitions, located?.component, bypassing, revealedComponent, showInternal, filtering, filters.category]);
+  ).map(group => filtering ? versionHistory(group, orderOptions) : group),
+    [filtered, data.definitions, located?.component, bypassing, revealedComponent, showInternal, filtering, filters.category, orderOptions]);
   const list = useRef<HTMLDivElement>(null);
   const layout = useMemo(() => ({visible, expanded, closing}), [visible, expanded, closing]);
   useListMotion(list, "tbody[data-component]", layout, active && visible.length <= 64);
@@ -1022,7 +1103,10 @@ export function LibraryComponents({
     const row = catalog.current?.querySelector<HTMLElement>(`tr[data-version-id="${CSS.escape(selectedId)}"]`);
     row?.scrollIntoView({block:bypassing ? "center" : "nearest", behavior:"instant"});
   }, [selectedId, bypassing, selected?.navigate]);
-  const paired = selectedGroup && selectedGroup.versions.find((v) => v.pack);
+  const paired = selectedGroup && selectedGroup.versions.length > 0 &&
+    isVerifiedSelectable(selectedGroup.versions[0], actions.gpuSm, actions.nvidiaPresent)
+    ? selectedGroup.versions[0]
+    : selectedGroup?.versions.find((v) => v.pack && !v.compatibility?.legacyOnly);
   const navigableRows = useMemo(() => {
     const items: { component: string; row: LibraryVersion }[] = [];
     if (!selectedRow) return items;
@@ -1099,7 +1183,7 @@ export function LibraryComponents({
         <span
           className="component-result-count"
           data-measure={t("显示 {0} 类组件 · {1} 个版本", [groups.length, totalVersions])}
-          title={t("版本数量包含折叠的历史版本与其他来源。")}
+          title={t("版本数量包含折叠的其他版本与其他来源。")}
         >
           <span aria-live="polite">{t("显示 {0} 类组件 · {1} 个版本", [visible.length, versionCount])}</span>
         </span>
@@ -1191,15 +1275,18 @@ export function LibraryComponents({
               {visible.map(({ component, versions }) => {
                 const isExpanded = expanded.has(component) || (bypassing && revealedComponent === component);
                 const exiting = !isExpanded && !filtering && closing === component;
+                const allVersions = groupVersions.get(component) || versions;
+                const newerUnverified = newerUnverifiedVersions({ component, versions }, orderOptions);
                 const rowProps = {
                   ...actions, component, name: t(data.definitions[component]?.name || component),
-                  onDetails: openDetails, onToggle: toggleHistory,
+                  allVersions, withdrawn, onDetails: openDetails, onToggle: toggleHistory,
                 };
                 const first = versions[0];
                 return (
                   <tbody key={component} data-component={component} data-expanded={isExpanded && !filtering || undefined}>
-                    <CatalogVersionRow key={first.id} row={first} {...rowProps}
+                    <CatalogVersionRow row={first} {...rowProps}
                       selected={selectedRow?.id === first.id} expanded={isExpanded}
+                      newerUnverified={newerUnverified} onInspectNewer={inspectNewer}
                       groupAdditions={versions.reduce((n,row) => n + (recent.rows.get(row)?.length || 0), 0)} recent={recent.rows.get(first)}
                       historyCount={filtering ? 0 : versions.length - 1} />
                     {(isExpanded || filtering || exiting) && versions.length > 1 && (
@@ -1247,6 +1334,8 @@ export function LibraryComponents({
           <VersionDetails
             row={selectedRow}
             component={selectedGroup.component}
+            siblings={selectedGroup.versions}
+            withdrawn={withdrawn}
             recent={recent.releases}
             located={located}
             data={data}
@@ -1259,6 +1348,7 @@ export function LibraryComponents({
             onPrev={selectedIndex > 0 ? () => selectNavItem(selectedIndex - 1) : undefined}
             onNext={selectedIndex >= 0 && selectedIndex < navigableRows.length - 1 ? () => selectNavItem(selectedIndex + 1) : undefined}
             positionLabel={selectedIndex >= 0 && navigableRows.length > 1 ? `${selectedIndex + 1} / ${navigableRows.length}` : undefined}
+            pairedLabel={paired?.pack ? "查看配套版本" : "查看已验证版本"}
             onPaired={
               paired && paired.id !== selectedRow.id
                 ? () => openRelated(selectedGroup.component, paired.id)

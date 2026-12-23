@@ -109,6 +109,7 @@ contextBridge.exposeInMainWorld('lab', {
   libraryComponents: (dir, view) => ipcRenderer.invoke('library-components', dir, view),
   librarySelection: (dir, includePresetRollback) => ipcRenderer.invoke('library-selection', dir, includePresetRollback),
   librarySelect: (dir, selection) => ipcRenderer.invoke('library-select', dir, selection),
+  librarySavePolicies: (dir, patch) => ipcRenderer.invoke('library-save-policies', dir, patch),
   libraryCheck: manual => ipcRenderer.invoke('library-check', manual),
   libraryGithubToken: value => ipcRenderer.invoke('library-github-token',value),
   libraryDownload: (id, source) => ipcRenderer.invoke('library-download', id, source),

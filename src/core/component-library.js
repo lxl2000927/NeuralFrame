@@ -4,7 +4,8 @@ const { finished } = require('node:stream/promises');
 const publishFile = require('./publish-file');
 const pe=require('./pe'),journal=require('./file-journal');
 const {DEFINITIONS,builtins,requiredPackageFiles}=require('./component-definitions');
-const {componentCompatibility,modelRequirements}=require('./component-compatibility');
+const {componentCompatibility,modelRequirements,selectionBlockReason}=require('./component-compatibility');
+const {validatePolicyEntry,normalizePolicies,ENGINE_COMPONENTS,OPTISCALER_COMPONENT}=require('../shared/game-version-policy');
 const { componentRecordPath } = require('./component-record-path');
 const { pathKey } = require('./path-key');
 const {catalogPresence,validMember}=require('./catalog-presence');
@@ -239,9 +240,9 @@ class ComponentLibrary {
     }
     if (entries.length===1 && /\.zip$/i.test(entries[0].rel) && spec.archiveSha256 && entries[0].sha256!==spec.archiveSha256)
       throw fail('组件压缩包校验失败');
-    const describeEngine=spec.component==='encore' ? files=>require('./engine-packages').describe('encore',{files},this.userData) : null;
+    const describeEngine=['encore','mfg-universal'].includes(spec.component) ? files=>require('./engine-packages').describe(spec.component,{files},this.userData) : null;
     const assessed=describeEngine?.(entries);
-    if (assessed?.noticeMismatch) throw Object.assign(fail(assessed.reason),{noticeMismatch:true});
+    if (assessed?.noticeMismatch || assessed?.streamlineMismatch) throw Object.assign(fail(assessed.reason),{noticeMismatch:true});
     // Adding the upstream notice to an existing engine does not create a
     // second engine identity or invalidate saved game package selections.
     const identityEntries=entries.filter(f=>!def.optionalFiles?.includes(f.rel));
@@ -258,7 +259,7 @@ class ComponentLibrary {
         const archive = {sha256:spec.archiveSha256, releaseUrl:spec.releaseUrl || null};
         updated = {...(updated || existing), releaseArchives:[...(existing.releaseArchives || []), archive]};
       }
-      let valid = !describeEngine?.(existing.files).noticeMismatch;
+      let valid = !describeEngine?.(existing.files).noticeMismatch && !describeEngine?.(existing.files).streamlineMismatch;
       try { await this.verify(existing); } catch { valid = false; }
       if(entries.some(f=>def.optionalFiles?.includes(f.rel)&&!existing.files.some(old=>old.rel===f.rel&&old.sha256===f.sha256)))valid=false;
       signal?.throwIfAborted();
@@ -274,7 +275,9 @@ class ComponentLibrary {
     }
     const retained=[];
     for (const file of existing?.files || []) {
-      if (!def.optionalFiles?.includes(file.rel) || entries.some(f=>f.rel===file.rel) || describeEngine?.([...entries,file]).noticeMismatch) continue;
+      if (!def.optionalFiles?.includes(file.rel) || entries.some(f=>f.rel===file.rel)) continue;
+      const checkRetained=describeEngine?.([...entries,file]);
+      if (checkRetained?.noticeMismatch || checkRetained?.streamlineMismatch) continue;
       const previous=safe(this.directory(existing),file.rel);
       if (fs.existsSync(previous) && await digest(previous)===file.sha256) retained.push(file);
     }
@@ -315,30 +318,75 @@ class ComponentLibrary {
   }
   resolveProfile(dir,p) {
     if (p?.schema !== 1 || typeof p.dir !== 'string' || !path.isAbsolute(p.dir) ||
-        pathKey(p.dir) !== pathKey(dir) || !p.selected || !Array.isArray(p.history)) throw fail('游戏组件选择记录损坏');
-    if (!p.pendingPreset) return p;
-    const {pendingPreset, ...profile} = p;
-    const pending = read(journal.safePath(dir,'_DLSS5_Backup/pending-switch.json'),null);
-    if (pending?.folder === '_DLSS5_Backup/.transactions/' + pendingPreset.id && pending.phase !== 'external-commit') return profile;
-    const marker = read(presetMarker(dir,pendingPreset.id),null);
-    if (marker === pendingPreset.id) profile.selected = pendingPreset.selected;
-    return profile;
+        pathKey(p.dir) !== pathKey(dir) || !p.selected || !Array.isArray(p.history) ||
+        (p.policies !== undefined && (!p.policies || typeof p.policies !== 'object' || Array.isArray(p.policies))))
+      throw fail('游戏组件选择记录损坏');
+    let profile = p;
+    if (p.pendingPreset) {
+      const {pendingPreset, ...rest} = p;
+      profile = {...rest};
+      const pending = read(journal.safePath(dir,'_DLSS5_Backup/pending-switch.json'),null);
+      if (!(pending?.folder === '_DLSS5_Backup/.transactions/' + pendingPreset.id && pending.phase !== 'external-commit')) {
+        const marker = read(presetMarker(dir,pendingPreset.id),null);
+        if (marker === pendingPreset.id) {
+          profile.selected = pendingPreset.selected;
+          if (pendingPreset.policies !== undefined) profile.policies = pendingPreset.policies;
+        }
+      }
+    }
+    const rawPolicies = profile.policies && typeof profile.policies === 'object' ? profile.policies : undefined;
+    return {...profile, policies: normalizePolicies(rawPolicies, profile.selected)};
+  }
+  mergePolicies(basePolicies, selected, choices = {}, policyPatch = {}) {
+    const policies = { ...basePolicies };
+    for (const [component, id] of Object.entries(choices)) {
+      if (id) policies[component] = {mode:'pinned',packageId:id};
+      else delete policies[component];
+    }
+    for (const [component, entry] of Object.entries(policyPatch || {})) {
+      if (!Object.hasOwn(DEFINITIONS,component) && component !== OPTISCALER_COMPONENT)
+        throw fail('无效的组件版本策略');
+      const clean = validatePolicyEntry(component,entry);
+      // Keep the explicit default while it masks a previously deployed pin
+      // or an older OptiScaler preference in settings.json.
+      if (clean && clean.mode !== 'recommended') policies[component] = clean;
+      else if (selected[component] || component === OPTISCALER_COMPONENT) policies[component] = {mode:'recommended'};
+      else delete policies[component];
+    }
+    return policies;
+  }
+  savePolicies(dir, patch) {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw fail('无效的组件版本策略');
+    const profile = this.profile(dir);
+    const policies = this.mergePolicies(profile.policies,profile.selected,{},patch);
+    require('./atomic-json-sync')(fs,this.profileFile(dir),{...profile,policies});
+    return {ok:true,policies};
   }
   async clearSelection(dir) {
-    const profile = this.profile(dir);
-    const count = Object.keys(profile.selected).length;
-    if (count) await journal.atomicJson(this.profileFile(dir), {...profile,selected:{}});
-    return count;
+    const file = this.profileFile(dir);
+    const raw = read(file, {schema:1,dir:path.resolve(dir),selected:{},history:[]});
+    const profile = this.resolveProfile(dir, raw);
+    const cleared = new Set([
+      ...Object.keys(profile.selected),
+      ...Object.entries(profile.policies || {}).filter(([, entry]) => entry?.mode && entry.mode !== 'recommended').map(([k]) => k),
+    ]);
+    const hasRawPolicies = Boolean(raw.policies && Object.keys(raw.policies).length);
+    if (cleared.size || hasRawPolicies) {
+      await journal.atomicJson(file, {...profile, selected:{}, policies:{}});
+    }
+    return cleared.size;
   }
-  async savePresetChoices(dir, choices, expected) {
+  async savePresetChoices(dir, choices, expected, policyPatch) {
     // Only the choices bound to this reviewed operation belong to the preset.
-    const profile = this.profile(dir);
+    const file = this.profileFile(dir);
+    const raw = read(file, {schema:1,dir:path.resolve(dir),selected:{},history:[]});
+    const profile = this.resolveProfile(dir, raw);
     for (const key of Object.keys(choices)) {
       if ((profile.selected[key] || '') !== (expected[key] || ''))
         throw fail('预设应用后组件版本选择已改变，请查看组件清单。');
     }
     const selected = Object.fromEntries(Object.entries({...profile.selected,...choices}).filter(([,id]) => id));
-    const file = this.profileFile(dir);
+    const policies = this.mergePolicies(profile.policies, selected, choices, policyPatch);
     const id = journal.afterSettlement(dir, async () => {
       if (read(file,null)?.pendingPreset?.id !== id) return;
       await journal.atomicJson(file,this.profile(dir));
@@ -348,7 +396,7 @@ class ComponentLibrary {
       }
     });
     if (!id) {
-      await journal.atomicJson(file,{...profile,selected});
+      await journal.atomicJson(file,{...profile,selected,policies});
       return;
     }
     // Only the trusted profile supplies the selections. The game-local marker
@@ -356,7 +404,7 @@ class ComponentLibrary {
     const marker = presetMarker(dir,id);
     await journal.capture(dir,marker);
     await journal.atomicJson(marker,id);
-    await journal.atomicJson(file,{...profile,pendingPreset:{id,selected}});
+    await journal.atomicJson(file,{...profile,pendingPreset:{id,selected,policies}});
   }
   async validateSelection(selection) {
     if (!selection || typeof selection !== 'object' || Array.isArray(selection)) throw fail('无效的版本选择');
@@ -364,8 +412,8 @@ class ComponentLibrary {
     for (const [component,id] of Object.entries(selection)) {
       if (!id) continue;
       const p = this.package(id);
-      if (p.component !== component || !this.compatibility(p).ready)
-        throw fail('所选版本尚未适配：' + (DEFINITIONS[component]?.name || component));
+      const blocked = selectionBlockReason(component, p, this.compatibility(p));
+      if (blocked) throw fail(blocked);
       await this.verify(p);
       clean[component]=id;
     }
@@ -384,12 +432,40 @@ class ComponentLibrary {
     const clean = await this.validateSelection(selection);
     // A reviewed deployment records usage only after confirmation and disk
     // verification. The local marker keeps the selection tied to rollback.
-    if (reviewed) await this.savePresetChoices(dir,reviewed.changes,reviewed.expected);
+    if (reviewed) await this.savePresetChoices(dir,reviewed.changes,reviewed.expected,reviewed.policies);
     else {
-      await journal.atomicJson(this.profileFile(dir),{...this.profile(dir),selected:clean});
+      const file = this.profileFile(dir);
+      const raw = read(file, {schema:1,dir:path.resolve(dir),selected:{},history:[]});
+      const profile = this.resolveProfile(dir, raw);
+      const preserved = {};
+      for (const [component, entry] of Object.entries(profile.policies || {})) {
+        if (ENGINE_COMPONENTS.includes(component) || component === OPTISCALER_COMPONENT) preserved[component] = entry;
+      }
+      for (const [component, id] of Object.entries(clean)) {
+        preserved[component] = { mode: 'pinned', packageId: id };
+      }
+      await journal.atomicJson(file,{...profile,selected:clean,policies:preserved});
       await this.markUsed(clean);
     }
     return {ok:true};
+  }
+  referencedOptiScalerVersions() {
+    const versions = new Set();
+    const directory = path.join(this.root, 'games');
+    let files;
+    try { files = fs.readdirSync(directory, {withFileTypes:true}); }
+    catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+    for (const file of files) {
+      if (!file.isFile() || !/^[a-f0-9]{64}\.json$/i.test(file.name)) continue;
+      try {
+        const profile = JSON.parse(fs.readFileSync(path.join(directory, file.name), 'utf8'));
+        const version = profile?.policies?.optiscaler?.buildVersion;
+        if (typeof version === 'string' && version) versions.add(version);
+      } catch {
+        // Damaged records are handled conservatively by referencedPackages.
+      }
+    }
+    return [...versions];
   }
   referencedPackages(packages, extraGameDirectories = [], inspectManifest) {
     const known = new Set(packages.map(p => p.id)), referenced = new Set(), uncertain = new Set();

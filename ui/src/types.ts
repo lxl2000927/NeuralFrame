@@ -143,6 +143,7 @@ export type GraphicsRouteSettings = {
 };
 export type GraphicsRouteStatus = Omit<GraphicsRouteSettings,"multiplier"|"engine"> & {
   route:string; exePath:string; filesPresent:boolean; error?:string; providerVersion?:string; intelVersion?:string; driverDefault?:boolean;
+  hostVersion?:string; controlRel?:string; vendor?:"nvidia"|"xemfg";
   multiplier?:number|null; enabled?:boolean|null; dynamic?:boolean|null; engine?:"DLSS"|"XeSS"|"FSR FG";
 };
 export type Status = {
@@ -224,7 +225,7 @@ export type Details = {
   newDlss?: string | null;
   addon?: boolean;
   reshade?: { installed?: boolean; version?: string | null };
-  optiscaler?: { installed?: boolean; version?: string | null; settings?:import("../../src/shared/optiscaler-controls.js").OptiValues;
+  optiscaler?: { installed?: boolean; version?: string | null; nativeVulkan?:boolean; settings?:import("../../src/shared/optiscaler-controls.js").OptiValues;
     missingAcceleration?:import("../../src/shared/optiscaler-controls.js").AccelerationField[];
     presets?: {enabled:boolean; folder?:string; unavailable?:boolean; truncated?:boolean;
       items:{name:string; values:import("../../src/shared/optiscaler-controls.js").OptiValues}[]} };
@@ -298,6 +299,7 @@ export type RuntimeItem = {
   fpsAt?: number;
   requestedMultiplier?: number;
   appliedMultiplier?: number;
+  providerPresentations?: number;
   sourceFps?: number;
   reportedOutputFps?: number;
   source?: string;
@@ -500,10 +502,12 @@ export type Progress = {
   id?: string;
 };
 export type ComponentCompatibility = {
+  legacyOnly?: boolean;
   gameSelectable?: boolean;
   nativeOnly?: boolean;
   releaseVersions?: string[];
   patchCheck?: boolean;
+  verificationIssue?: "failed" | "known-issue";
   assessment?: "supported" | "verify" | "unsupported" | "route" | "route-version" | "internal";
   kind?: "selectable" | "route" | "pending" | "internal";
   ready: boolean; label: string; reason: string;
@@ -549,7 +553,9 @@ export type Library = {
     files?: {path: string; sha256: string; size: number}[];
     cacheRoot?: string;
   }[];
-  profile?: { selected: Record<string, string> };
+  profile?: { selected: Record<string, string>; policies?: Record<string, import("../../src/shared/game-version-policy.js").GameVersionPolicy> };
+  optiscalerBuilds?: import("../../src/shared/game-version-policy.js").OptiScalerPolicyBuild[];
+  defaultOptiVersion?: string;
   inventory?: Inventory;
   rollback?: { id: string } | null;
   updates?: Updates;
@@ -569,11 +575,14 @@ export type Updates = {
   accessProblem?: "invalid" | "locked";
   quota?: GithubQuota;
   versionSource?: "public" | "mixed" | "token" | "anonymous";
+  indexSchema?: 2 | 3;
   indexGeneratedAt?: string;
   indexProblem?: "expired" | "invalid" | "unavailable";
+  indexFallbackFrom?: 3;
+  indexFallbackReason?: "expired" | "invalid" | "unavailable";
   lastCompleteAt?: string;
   apiNextCheckAt?: number;
-  repositoryChecks?: Record<string, {at:string; completeAt?:string; coverage:"full"|"partial"|"latest"}>;
+  repositoryChecks?: Record<string, {at:string; completeAt?:string; coverage:"full"|"partial"|"latest"; source?:"public"|"direct"|"published"}>;
   unavailableRepos?: string[];
   indexUnavailable?: boolean;
   optionalSourceStaleCount?: number;
@@ -683,7 +692,7 @@ export interface Lab {
   enhancedApply(
     dir: string,
     config: Partial<Draft> & {hardwareProfile?: string; route?: "encore" | import("../../src/shared/install-routes.js").ComponentRoute; performanceMonitor?:number | {install?:true;mode?:number;corner?:number}; graphics?:GraphicsRouteSettings; exePath?: string; apiOverride?: string; encore?: Partial<EncoreSettings>;
-      encorePackageId?:string; mfgPackageId?:string; mfgAdvanced?:MfgAdvanced; resetNeuralTuning?:boolean; replaceComponentModel?:boolean; expectedComponentModel?:string; rememberNeuralModelOnly?:boolean},
+      encorePackageId?:string; mfgPackageId?:string; mfgAdvanced?:MfgAdvanced; resetNeuralTuning?:boolean; replaceComponentModel?:boolean; expectedComponentModel?:string; rememberNeuralModelOnly?:boolean; applyEnginePolicy?:boolean},
     token?: string,
   ): Promise<Result>;
   componentInventory(dir: string): Promise<Inventory>;
@@ -696,7 +705,7 @@ export interface Lab {
   restoreGame(dir: string, token?: string): Promise<Result>;
   restoreStatus(dir: string): Promise<{ canRestore: boolean }>;
   libraryComponents(dir?: string, view?: "catalog" | "engines"): Promise<Library>;
-  librarySelection(dir: string, includePresetRollback?: boolean): Promise<Result & {selected?: Record<string,string>; presetRollback?: {id:string; name:string; files:number}}>;
+  librarySelection(dir: string, includePresetRollback?: boolean): Promise<Result & {selected?: Record<string,string>; policies?: NonNullable<Library["profile"]>["policies"]; presetRollback?: {id:string; name:string; files:number}}>;
   libraryCheck(manual?:boolean): Promise<Updates & Result>;
   libraryGithubToken(value:string|null): Promise<Result & {access?:GithubAccess;quota?:GithubQuota}>;
   libraryDownload(id: string, source?: DownloadSourceOptions | string): Promise<Result>;
@@ -706,7 +715,17 @@ export interface Lab {
     dir: string,
     selection: Record<string, string>,
   ): Promise<Result>;
-  libraryApply(dir: string, token?: string, selection?: Record<string, string>, mode?: "patch", presetName?:string): Promise<Result>;
+  librarySavePolicies(
+    dir: string,
+    patch: Record<string, import("../../src/shared/game-version-policy.js").GameVersionPolicy | null>,
+  ): Promise<Result & { policies?: Record<string, import("../../src/shared/game-version-policy.js").GameVersionPolicy> }>;
+  libraryApply(
+    dir: string,
+    token?: string,
+    selection?: Record<string, string>,
+    mode?: "patch",
+    presetName?: string,
+  ): Promise<Result>;
   libraryCheckRuntime(id: string): Promise<Result>;
   libraryRollback(dir: string, id: string, token?: string): Promise<Result>;
   libraryImport(component: string): Promise<Result>;
@@ -793,7 +812,7 @@ export interface Lab {
   install(dir: string, exePath: string, route: string, api: string, token?: string, optiSettings?:import("../../src/shared/optiscaler-controls.js").OptiChange): Promise<Result>;
   setApiOverride(dir: string, exePath: string, value: string): Promise<Result>;
   setReshadeProxy(dir: string, exePath: string, value: string): Promise<Result>;
-  optiscalerBuilds(dir: string): Promise<{ builds: { version: string; label: string }[]; current: string }>;
+  optiscalerBuilds(dir: string): Promise<{ builds: { version: string; label: string; cached?: boolean }[]; current: string }>;
   setOptiscalerBuild(dir: string, version: string): Promise<string | null>;
   addons(): Promise<AddonRow[]>;
   saveMonitorAddon(bitness: number): Promise<Result>;

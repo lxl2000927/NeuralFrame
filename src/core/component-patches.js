@@ -24,7 +24,7 @@ function describe(c,result) {
     const m=result.members[i];
     if (!m || typeof m.rel!=='string' || bundledMember(m.rel,prefix)!==f.key || !hex.test(m.sha256) ||
         !Number.isSafeInteger(m.size) || m.size<=0 || m.size>512*1024*1024 ||
-        (f.sha256 && m.sha256!==f.sha256 && f.key!==rule.host && !(rule.template && f.dest==='dlssg_sm86/backend/sm86_backend.dll'))) return null;
+        (((f.sha256 && m.sha256!==f.sha256) || (f.size && m.size!==f.size)) && f.key!==rule.host && !(rule.template && f.dest==='dlssg_sm86/backend/sm86_backend.dll'))) return null;
     files.push({path:f.dest,archivePath:m.rel,sha256:m.sha256,size:m.size});
   }
   const host=files[expected.findIndex(f=>f.key===rule.host)];
@@ -40,8 +40,9 @@ function describe(c,result) {
     return {release:{version:version+'+nf.'+c.sha256,label:version+' · NR / Pre-SR / MFG',optionalUpdate:true,optionalModel:true,
       sha256:c.sha256,size:c.size,url:c.url,host,layout:{files:[...files,...streamline.files],streamline}}};
   }
-  const anchor=require('./engine-packages').byVersion(rule.component,rule.component==='encore'?'2.5.2':'1.7.3');
-  return {engine:{...details,sha256:host.sha256,size:host.size,capabilities:anchor.capabilities,notice:anchor.notice,optionalUpdate:true,autoVerified:true}};
+  const anchor=require('./engine-packages').byVersion(rule.component,rule.anchor || (rule.component==='encore'?'2.5.2':'1.7.3'));
+  return {engine:{...details,sha256:host.sha256,size:host.size,capabilities:anchor.capabilities,notice:anchor.notice,
+    ...(anchor.streamlineFiles && {streamlineFiles:anchor.streamlineFiles}),optionalUpdate:true,autoVerified:true}};
 }
 const empty=()=>({claims:new Map(),byArchive:new Map(),archive:new Map(),engines:new Map(),packs:new Map(),releases:new Map()});
 function claimKey(c) {

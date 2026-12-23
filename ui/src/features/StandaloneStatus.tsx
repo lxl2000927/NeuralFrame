@@ -1,95 +1,171 @@
-import { useState } from "react";
-import { useVerificationClock } from "./useVerificationClock";
-import { runtimeReadings } from "./runtimeReadings";
-import { useRuntimeProbe, type ReadingProps } from "./useRuntimeProbe";
-import { dateTime, t } from "../i18n";
-import { Switch } from "../components";
-import type { ProxySettings, Runtime, Status } from "../types";
+import { t } from "../i18n";
+import type { Runtime } from "../types";
+import type { runtimeReadings } from "./runtimeReadings";
+import {
+  computeStandaloneReadback,
+  formatStandaloneValue,
+  type StandaloneNeuralProfile,
+} from "./standaloneProfile";
 import "./StandaloneStatus.css";
 
-const choices: Record<string, string[]> = {
-  dlss5HookStage: ["自动", "超分前", "超分后", "呈现前"],
-  dlss5UpsampleFilter: ["双线性", "双三次", "最近邻", "边缘感知"],
-  dlss5UiCorrection: ["自动", "关闭", "开启"],
-};
-function format(key: string, value: unknown): string {
-  if (value == null) return "—";
-  if (choices[key]) return t(choices[key][Number(value)] || "未知");
-  if (typeof value === "boolean") return t(value ? "开启" : "关闭");
-  if (key === "dlss5ResolutionScale") return `${value}%`;
-  if (key === "dlss5OverallIntensity") return `${Math.round(Number(value) * 100)}%`;
-  return String(value);
-}
-const rows = [
-  ["神经渲染开关", "dlss5"],
-  ["工作分辨率", "dlss5ResolutionScale"], ["自动分辨率", "dlss5ResolutionScaleAuto"],
-  ["执行时机", "dlss5HookStage"], ["推理次数", "dlss5PassCount"],
-  ["上采样", "dlss5UpsampleFilter"], ["自动遮罩", "dlss5CharacterMask"],
-  ["UI 校正", "dlss5UiCorrection"], ["渲染强度", "dlss5OverallIntensity"],
-];
+export function StandaloneNeuralDiff({ profile }: { profile: StandaloneNeuralProfile }) {
+  const { rows, changedRows, changedCount, savedSettings, adapterOutdated } = profile;
+  const badge = changedCount > 0
+    ? t("{0} 项待应用差异", [changedCount])
+    : savedSettings
+      ? t("与已保存一致")
+      : t("尚未写入配置");
 
-function useTelemetryClock(runtime: Runtime | null, active: boolean) {
-  return useVerificationClock(active, [runtime?.checkedAt, runtime?.standalone?.at, runtime?.nr.at, runtime?.mfg.at]);
+  return (
+    <div className="standalone-diff-block">
+      {changedCount > 0 && (
+        <div className="standalone-diff-summary" aria-label={t("待应用神经渲染差异")}>
+          <span className="standalone-diff-summary-label">{t("待应用差异")}</span>
+          <div className="standalone-diff-chips">
+            {changedRows.map((row) => (
+              <span className="standalone-diff-chip" key={row.key}>
+                <strong>{t(row.label)}</strong>
+                <span>{formatStandaloneValue(row.key, row.saved, t)} → {formatStandaloneValue(row.key, row.pending, t)}</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+      <details className="standalone-parameters">
+        <summary>
+          <span>{t("档位参数对照")}</span>
+          <small className="standalone-summary-badge" data-dirty={changedCount > 0 || undefined}>{badge}</small>
+        </summary>
+        <p className="muted">{t("已保存来自配置文件，待应用按当前所选模型、资源开销和调校计算；运行中的组件回读与实测请查看「运行诊断」。")}</p>
+        <div className="standalone-table">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">{t("神经渲染参数")}</th>
+                <th scope="col">{t("已保存")}</th>
+                <th scope="col">{t("待应用")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.key} data-changed={row.changed || undefined}>
+                  <th scope="row">{t(row.label)}</th>
+                  <td>{formatStandaloneValue(row.key, row.saved, t)}</td>
+                  <td>{formatStandaloneValue(row.key, row.pending, t)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="muted">{t("独立组件不提供 RenoDX 的 4/8 工作集上限、曝光治理和专用补帧补丁接口；这些设置未迁移，也不会显示为已生效。")}</p>
+      </details>
+      {adapterOutdated && (
+        <p className="standalone-notice">{t("旧版部署尚未应用完整参数，请点击“仅应用神经渲染设置”。")}</p>
+      )}
+    </div>
+  );
 }
 
-export function StandaloneRuntimeFacts({ runtime, readings }: {
-  runtime: Runtime; readings: ReturnType<typeof runtimeReadings>;
+export function StandaloneRuntimeReadback({
+  profile,
+  runtime,
+  readings,
+  probeError,
+}: {
+  profile: StandaloneNeuralProfile;
+  runtime: Runtime | null;
+  readings: ReturnType<typeof runtimeReadings>;
+  probeError?: string;
 }) {
-  const {standalone:s, nr, mfg} = readings;
-  const actual = nr.output ? s?.actual : null;
-  function label(key: "nr" | "mfg") {
-    const item = readings[key];
-    if (item.expired) return "运行记录已过期";
-    if (readings.running && !readings.matched) return "目标进程未匹配";
-    if (item.pending) return item.pending;
-    if (runtime[key].state === "active" && !item.timed) return "采样时间未确认";
-    return runtime[key].label;
+  const effectiveStandalone = probeError ? undefined : readings.standalone;
+  const { fresh, pendingApply, rows, driftRows, hasDrift } = computeStandaloneReadback(profile, effectiveStandalone);
+
+  let pillTone: "ok" | "warn" | "danger" | "muted" = "muted";
+  let pillLabel = t("等待当前进程回读");
+  let statusNote: string | null = null;
+
+  if (probeError) {
+    pillTone = "danger";
+    pillLabel = t("检测失败");
+    statusNote = t("未能读取本次进程状态，已清除回读值。");
+  } else if (readings.other) {
+    pillTone = "muted";
+    pillLabel = t("其他程序运行中");
+    statusNote = t("正在运行的是其他程序：{0}", [readings.other]);
+  } else if (readings.running && !readings.matched) {
+    pillTone = "muted";
+    pillLabel = t("目标进程未匹配");
+    statusNote = t("当前进程与检测目标未能匹配，已排除本次运行数据。");
+  } else if (runtime?.processState === "stopped") {
+    pillTone = "muted";
+    pillLabel = t(readings.fresh ? "游戏未运行" : "运行记录已过期");
+  } else if (runtime && (!readings.fresh || readings.standaloneExpired)) {
+    pillTone = "muted";
+    pillLabel = t("运行记录已过期");
+    statusNote = t("超过 30 秒没有新遥测，请刷新检测。");
+  } else if (readings.standalonePending) {
+    pillTone = "muted";
+    pillLabel = t(readings.restart ? "等待游戏重启" : "采样时间未确认");
+    statusNote = t(readings.standalonePending);
+  } else if (fresh && pendingApply) {
+    pillTone = "warn";
+    pillLabel = t("参数等待应用");
+    statusNote = t("组件正在等待应用新参数；回读值不代表已经生效。");
+  } else if (fresh && hasDrift) {
+    pillTone = "warn";
+    pillLabel = t("{0} 项回读差异", [driftRows.length]);
+    statusNote = t("组件回读与待应用参数不同，可能尚未应用或已在游戏面板调整。");
+  } else if (fresh) {
+    pillTone = "ok";
+    pillLabel = t("回读与待应用一致");
   }
-  return <div className="standalone-live">
-    <p><b>{t("神经渲染")}</b> · {t(label("nr"))}</p>
-    {actual && <p>{t("实际工作参数")} · {format("dlss5HookStage", actual.stage)} · {actual.scale}% · {actual.extentWidth}×{actual.extentHeight}
-      {" · "}{t("推理 {0} 次", [actual.passes])}
-      {actual.gpuMs >= 0 && <> · GPU {actual.gpuMs.toFixed(2)} ms</>}</p>}
-    <p><b>{t("补帧")}</b> · {t(label("mfg"))}
-      {mfg.expired ? <><br />{t("超过 30 秒没有新遥测，请刷新检测。")}</>
-        : mfg.timed && <><br />{t(runtime.mfg.detail)}</>}</p>
-    {mfg.timed && runtime.mfg.requestedMode === "dynamic" && <p>{t("动态补帧支持")}: {t(runtime.mfg.dynamicSupported == null ? "等待运行库确认" : runtime.mfg.dynamicSupported ? "运行库支持" : "当前运行库不支持，未作为动态生效")}</p>}
-    {s && <p>{t("实际加载运行库")} · DLSS FG <span data-copyable={!!s.stack.fg}>{s.stack.fg || "—"}</span> / Streamline <span data-copyable={!!s.stack.streamline}>{s.stack.streamline || "—"}</span>
-      {s.stack.ota && <> · NVIDIA OTA</>}</p>}
-  </div>;
-}
 
-export function StandaloneStatus({ dir, exePath, profile, enabled, active = true, onRuntime, runtime, runtimeContext, returnRevision }: ReadingProps & {
-  dir: string; exePath?: string; profile: NonNullable<Status["standaloneProfile"]>; enabled: boolean; active?: boolean;
-}) {
-  const [auto, setAuto] = useState(false);
-  const now = useTelemetryClock(runtime, active);
-  const { error, busy, refresh } = useRuntimeProbe({ dir, active, target:exePath,
-    revision:returnRevision, afterApply:runtimeContext.appliedAt, autoDelay:auto ? 5000 : undefined, onRuntime });
-  const readings = runtimeReadings(runtime, exePath, now, runtimeContext);
-  const {other, standalone:current} = readings;
-  const fresh = !!current;
-  const saved = profile.saved;
-  const target: ProxySettings = { ...profile.target, dlss5: enabled };
-  const readback: Record<string, unknown> = { ...current?.settings, dlss5: current?.enabled };
-  const drift = fresh && Object.entries(target).some(([key, value]) => readback[key] !== undefined && readback[key] !== value);
-  return <section className="standalone-status" aria-label={t("独立加载参数与运行状态")}>
-    <header><h3>{t("独立加载参数与运行状态")}</h3><div className="standalone-controls">
-      <small>{runtime ? dateTime(runtime.checkedAt) : t("正在读取本次进程…")}</small>
-      <label><Switch checked={auto} onChange={setAuto} />{t("每 5 秒自动检测")}</label>
-      <button type="button" disabled={busy} onClick={refresh}>{t("刷新检测")}</button>
-    </div></header>
-    {error ? <p className="error">{error} <button disabled={busy} onClick={refresh}>{t("重试")}</button></p>
-      : other ? <p className="path">{t("正在运行的是其他程序：{0}",[other])}</p> : runtime && <StandaloneRuntimeFacts runtime={runtime} readings={readings} />}
-    <details className="standalone-parameters"><summary>{t("档位参数对照")}</summary>
-    <p className="muted">{t("待应用参数按所选渲染资源开销计算；已保存来自配置文件；组件回读来自当前游戏进程。默认手动刷新，可开启每 5 秒自动检测。")}</p>
-    <div className="standalone-table"><table><thead><tr><th scope="col">{t("神经渲染参数")}</th><th scope="col">{t("待应用")}</th><th scope="col">{t("已保存")}</th><th scope="col">{t("组件回读")}</th></tr></thead>
-      <tbody>{rows.map(([label, key]) => <tr key={key}><th scope="row">{t(label)}</th><td>{format(key, target[key])}</td>
-        <td>{format(key, saved?.[key])}</td><td>{format(key, fresh ? readback[key] : undefined)}</td></tr>)}</tbody></table></div>
-    <p className="muted">{t("独立组件不提供 RenoDX 的 4/8 工作集上限、曝光治理和专用补帧补丁接口；这些设置未迁移，也不会显示为已生效。")}</p>
-    </details>
-    {saved && !profile.adapterVersion && <p className="standalone-notice">{t("旧版部署尚未应用完整参数，请点击“仅应用神经渲染设置”。")}</p>}
-    {drift && <p className="standalone-notice">{t("组件回读与待应用参数不同，可能尚未应用或已在游戏面板调整。")}</p>}
-    {fresh && current.pending && <p>{t("组件正在等待应用新参数；回读值不代表已经生效。")}</p>}
-  </section>;
+  return (
+    <section className="runtime-block standalone-readback" aria-label={t("独立加载参数回读")}>
+      <div className="standalone-readback-head">
+        <h2>{t("独立加载参数回读")}</h2>
+        <strong className="runtime-state-pill" data-tone={pillTone}>{pillLabel}</strong>
+      </div>
+      {statusNote && (
+        <p className={pillTone === "warn" ? "standalone-notice" : "muted"} data-copyable={!!readings.other}>
+          {statusNote}
+        </p>
+      )}
+      <details className="standalone-parameters">
+        <summary>
+          <span>{t("档位参数对照")}</span>
+          {fresh && hasDrift && (
+            <small className="standalone-summary-badge" data-dirty="true">{t("{0} 项回读差异", [driftRows.length])}</small>
+          )}
+        </summary>
+        <p className="muted">{t("已保存来自配置文件；待应用按当前配置页选项计算；组件回读仅取自匹配且未过期的当前游戏进程。")}</p>
+        <div className="standalone-table">
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">{t("神经渲染参数")}</th>
+                <th scope="col">{t("已保存")}</th>
+                <th scope="col">{t("待应用")}</th>
+                <th scope="col">{t("组件回读")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr
+                  key={row.key}
+                  data-changed={row.pendingChanged || undefined}
+                  data-drift={row.drift || undefined}
+                >
+                  <th scope="row">{t(row.label)}</th>
+                  <td>{formatStandaloneValue(row.key, row.saved, t)}</td>
+                  <td>{formatStandaloneValue(row.key, row.pending, t)}</td>
+                  <td>{formatStandaloneValue(row.key, row.readback, t)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
+    </section>
+  );
 }

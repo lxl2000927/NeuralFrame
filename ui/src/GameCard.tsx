@@ -100,9 +100,17 @@ export const GameCard = memo(function GameCard({
       <div className="card-face">
         <button
           className="card-main"
-          title={title}
           aria-label={title}
           aria-describedby={statusId}
+          onPointerEnter={(e) => {
+            const labelNode = e.currentTarget.querySelector(".card-title");
+            const clipped = Boolean(
+              labelNode &&
+              (labelNode.scrollWidth > labelNode.clientWidth + 1 || labelNode.scrollHeight > labelNode.clientHeight + 1),
+            );
+            if (clipped) e.currentTarget.title = title;
+            else e.currentTarget.removeAttribute("title");
+          }}
           onClick={() => onSelect(game.dir)}
         >
           <span className="card-cover">

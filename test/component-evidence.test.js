@@ -8,7 +8,8 @@ const text = evidence => JSON.stringify(evidence);
 test('uncollected releases never borrow evidence from a known version', () => {
   for (const [component, version] of [
     ['mfg-renodx', '1.9.1'], ['mfg-renodx', '1.9.0-beta.1'], ['mfg-renodx', '1.9.0 patched'],
-    ['mfg-universal', '1.7.3-preview'], ['encore', '2.4.3'], ['streamline', '2.13'],
+    ['optiscaler', '0.10.17+rtxfg'], ['optiscaler', '0.10.17-rc'], ['optiscaler', 'MFG 1.8.0-beta'],
+    ['mfg-universal', '1.8.0-preview'], ['mfg-universal', '1.7.3-preview'], ['encore', '2.4.3'], ['streamline', '2.13'],
     ['renodx-nr', '8.5.0-rc10'], ['unknown', '1.9.0'], ['__proto__', 'constructor'],
   ]) {
     const result = projectEvidence(component, version);
@@ -17,6 +18,26 @@ test('uncollected releases never borrow evidence from a known version', () => {
     assert.deepEqual(result.sources, []);
     assert.equal(result.checkedAt, null);
     assert.doesNotMatch(result.label, /未验证|不兼容|待适配/);
+  }
+});
+
+test('the NR host, the Universal MFG engine and its dedicated host have separate release notes', async () => {
+  const { versionProjectEvidence } = await import('../ui/src/features/libraryCatalog.ts');
+  const english = require('../ui/src/locales/en.json');
+  const variants = [
+    ['optiscaler', '0.10.17', 'ShyVortex/OptiScaler-NR-PreSR-MFG', 'v0.10.17', /XeMFG.*3.*4×/],
+    ['mfg-universal', '1.8.0', 'dashdogy/MFG-Unlocker', 'v1.8.0', /MFG-Unlocker.*RTXMFG-Streamline/],
+    ['mfg-universal', '1.8.1', 'dashdogy/MFG-Unlocker', 'v1.8.1', /RTXMFG-Streamline.*单独更新宿主/],
+    ['optiscaler', 'MFG 1.8.1', 'dashdogy/OptiScaler', 'mfgunlocker-v1.8.1', /DX11.*Vulkan.*XeFG.*1\.7\.2/],
+    ['encore', '2.7.0', 'SilyNoMeta/rtx-encore', 'v2.7.0', /RTX 30.*迁移.*NeuralFrame 验证状态/],
+    ['optiscaler', 'MFG 1.8.0', 'dashdogy/OptiScaler', 'mfgunlocker-v1.8.0', /Vulkan.*XeFG.*1\.7\.2/],
+  ];
+  for (const [component, version, repo, tag, note] of variants) {
+    const info = versionProjectEvidence({ packages: [], releases: [{ component, version, repo, tag }] });
+    assert.deepEqual(info.sources.map(s => s.url), [`https://github.com/${repo}/releases/tag/${tag}`]);
+    assert.match(info.summary, note);
+    assert.ok(english[info.summary], version);
+    assert.ok(projectEvidenceSources().includes(info.sources[0].url));
   }
 });
 

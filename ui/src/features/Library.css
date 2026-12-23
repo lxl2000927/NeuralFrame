@@ -375,13 +375,15 @@
 }
 .component-version-label {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px 6px;
   min-width: 0;
 }
 .component-version-label strong {
   font-size: var(--text-sm);
   font-weight: 500;
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -393,6 +395,54 @@
   background: var(--selected);
   color: var(--accent-text);
   white-space: nowrap;
+}
+.component-build-tag {
+  font-size: var(--text-2xs);
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+  color: var(--muted);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.component-catalog .component-newer-unverified {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 3px;
+  max-width: 100%;
+  min-height: 22px;
+  height: auto;
+  padding: 1px 7px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  color: var(--accent-text);
+  font-size: var(--text-2xs);
+  line-height: 1.45;
+  box-shadow: none;
+  text-align: left;
+}
+.component-catalog .component-newer-unverified > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.component-catalog .component-newer-unverified svg {
+  flex-shrink: 0;
+  opacity: 0.78;
+}
+.component-catalog .component-newer-unverified:hover:enabled {
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  box-shadow: none;
+}
+.component-catalog .component-newer-unverified:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  box-shadow: none;
 }
 .component-source {
   display: block;
@@ -456,7 +506,7 @@
   color: var(--accent-text);
 }
 .component-status:is(
-  [data-state="unsupported"],
+  [data-state="check-failed"], [data-state="known-issue"],
   [data-state="incompatible"],
   [data-state="repair"]
 ) {
@@ -1036,7 +1086,7 @@
   border-color: color-mix(in srgb, var(--accent) 30%, var(--panel-edge));
   background: color-mix(in srgb, var(--accent) 8%, color-mix(in srgb, var(--surface) 56%, transparent));
 }
-.component-drawer .component-verdict:is([data-state="unsupported"], [data-state="incompatible"], [data-state="repair"]) {
+.component-drawer .component-verdict:is([data-state="check-failed"], [data-state="known-issue"], [data-state="incompatible"], [data-state="repair"]) {
   border-color: color-mix(in srgb, var(--warning-text) 32%, var(--panel-edge));
   background: color-mix(in srgb, var(--warning-text) 7%, color-mix(in srgb, var(--surface) 56%, transparent));
 }
@@ -1064,7 +1114,7 @@
   background: var(--selected);
 }
 .component-support-badge:is(
-  [data-state="unsupported"],
+  [data-state="check-failed"], [data-state="known-issue"],
   [data-state="incompatible"],
   [data-state="repair"]
 ) {
@@ -1290,7 +1340,8 @@
     outline-offset: 2px;
     box-shadow: none;
   }
-  .component-catalog .component-history-toggle {
+  .component-catalog .component-history-toggle,
+  .component-catalog .component-newer-unverified {
     border-color: ButtonText;
   }
 }

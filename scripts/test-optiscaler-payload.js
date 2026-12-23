@@ -143,6 +143,27 @@ async function prepareBuild(root, release) {
       console.log('PASS: Chinese 0.9.97 private Streamline bundle, optional NR, reviewed reuse, conflict and restore');
     }
     const optiRoot = await prepareBuild(root,opti.RELEASE);
+    // Neither legacy dependency is allowed to acquire a new owner after planning.
+    for (const rel of ['OptiScaler/libxess.dll', opti.RELEASE.layout.forwarder]) {
+      const dir = path.join(root, 'late-' + path.basename(rel));
+      fs.mkdirSync(dir);
+      const exePath = path.join(dir, 'Game.exe'), target = path.join(dir, rel);
+      fakeExe(exePath);
+      let injected = false;
+      const config = {gameDir: dir, exePath, api: 'dxgi', apiLabel: 'DirectX 12', bitness: 64, source, route: 'optiscaler', optiRoot};
+      await assert.rejects(manager.install(config, ({code, params}) => {
+        if (code !== 'added' || params.rel !== 'dxgi.dll') return;
+        fs.mkdirSync(path.dirname(target), {recursive: true});
+        fs.writeFileSync(target, 'external file', {flag: 'wx'});
+        injected = true;
+      }), {code: 'errPreviewChanged'});
+      assert.ok(injected);
+      assert.equal(fs.readFileSync(target, 'utf8'), 'external file');
+      assert.equal(fs.existsSync(path.join(dir, 'dxgi.dll')), false);
+      assert.equal(manager.readManifest(dir), null);
+      assert.equal(journal.hasPendingRecovery(dir), false);
+    }
+    console.log('PASS: late legacy DLL and forwarder creation cancel deployment without losing either external file');
     for (const route of ['native', 'feeder']) {
       const dir = path.join(root, route);
       fs.mkdirSync(dir);
@@ -234,6 +255,24 @@ async function prepareBuild(root, release) {
       fs.writeFileSync(ownedForwarder,'replaced by another tool');
       await assert.rejects(manager.install({...base,optiRoot:forkRoot,optiVersion:presr.version}), {code:'errOptiConflict'});
       assert.equal(fs.readFileSync(ownedForwarder,'utf8'),'replaced by another tool');
+      fs.writeFileSync(ownedForwarder,forwarderBytes);
+      // The initial conflict check passed. Replace the file during the later rollback snapshot.
+      const capture = journal.capture;
+      let injected = false;
+      journal.capture = async (...args) => {
+        await capture(...args);
+        if (args[1] === ownedForwarder && !injected) {
+          injected = true;
+          fs.writeFileSync(ownedForwarder, 'changed while retiring');
+        }
+      };
+      try {
+        await assert.rejects(manager.install({...base, optiRoot: forkRoot, optiVersion: presr.version}), {code: 'errPreviewChanged'});
+      } finally { journal.capture = capture; }
+      assert.ok(injected);
+      assert.equal(fs.readFileSync(ownedForwarder, 'utf8'), 'changed while retiring');
+      assert.equal(manager.readManifest(dir).optiscaler.version, opti.RELEASE.version);
+      assert.equal(journal.hasPendingRecovery(dir), false);
       fs.writeFileSync(ownedForwarder,forwarderBytes);
       // Then the fork over it.
       await manager.install({ ...base, optiRoot: forkRoot, optiVersion: presr.version });

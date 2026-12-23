@@ -8,8 +8,26 @@ const NOTICE = Object.freeze({name:'THIRD-PARTY-NOTICES.md', size:27855,
   sha256:'6263f24f369203089e617aad6be05f0c1103891e4f928d0da66da51ba1dc3939'});
 const MFG_LICENSE = Object.freeze({name:'MFG-Unlocker-LICENSE.txt',size:1071,
   sha256:'433da96087fd9b91afd44c6350ca92da53167c9636a0a71e428f71036d8c372f'});
+const MFG_180_STREAMLINE = Object.freeze([
+  Object.freeze({name:'RTXMFG-Streamline/sl.interposer.dll', size:652928,
+    sha256:'8c87c9499461da561edd529aa9bf7831d67d7b94ebb1c1a5ed54ef4934e1ea4c'}),
+  Object.freeze({name:'RTXMFG-Streamline/LICENSE-Streamline.txt', size:1591,
+    sha256:'7b6f23e7d6f3ad6292f9308d2b42cdc3d82ae4e9b2abb55f230279d83bedd43d'}),
+  Object.freeze({name:'RTXMFG-Streamline/Streamline-3rd-party-licenses.md', size:14682,
+    sha256:'cb251639994465f31d2178c16acedf1ff4f9cef1c370a09782ed36d4c86c1dca'})
+]);
 const ENGINES = Object.freeze({
   'mfg-universal':Object.freeze({name:'MFGUnlocker.dll', marker:'MFGUnlocker', notice:MFG_LICENSE, noticePack:'mfg-license', versions:Object.freeze([
+    {version:'1.8.1',size:18609664,sha256:'9e2173a119684b0352f3390cd762905239ffcc23ad52b1011949700c5d1e8fa7',
+      archiveSha256:'76c935760981f9870f63d5d0295ae75d4eeb69c97ccc6bdfc32fcdfab414fd1a',recommended:false,optionalUpdate:true,
+      streamlineFiles:MFG_180_STREAMLINE,
+      capabilities:{neuralStrengths:true,neuralPresets:true,dx11NeuralRendering:true,diagnosticLogging:true,
+        xeMfgStreamline:true,modFolder:true,sceneFeed:true,sceneFeedStreamline:true,xemfgOffFrame:true,blockHudless:true,optiScalerPluginApi:true}},
+    {version:'1.8.0',size:18035712,sha256:'a47812c928da82cb759a4bb1da013d8a6cb3ccbbe75115b362f7b681f072f795',
+      archiveSha256:'c8a63cc6a20f42398d264d2af706adb47127389059e6ff4f0d64b71511e4189f',recommended:false,optionalUpdate:true,
+      streamlineFiles:MFG_180_STREAMLINE,
+      capabilities:{neuralStrengths:true,neuralPresets:true,dx11NeuralRendering:true,diagnosticLogging:true,
+        xeMfgStreamline:true,modFolder:true,sceneFeed:true,sceneFeedStreamline:true,xemfgOffFrame:true,blockHudless:true,optiScalerPluginApi:true}},
     {version:'1.7.3',size:15880704,sha256:'ae31d1d40ad47c017e7a61c94b40ee828475ebc544bf4a84711c70b7fa46db7c',
       archiveSha256:'004a22747fd00aa0ea906b5d9a6f2f7ef35578631b7f3849da73cba811cd1222',optionalUpdate:true,
       capabilities:{neuralStrengths:true,neuralPresets:true,dx11NeuralRendering:true,diagnosticLogging:true,xeMfgStreamline:true}},
@@ -53,10 +71,10 @@ for (const engine of Object.values(ENGINES)) for (const version of engine.versio
 const fail = message => Object.assign(new Error(message), {code:'errComponentLibrary'});
 function info(component, version) {
   return version ? {...version, component, verified:true, compatible:true,
-    label:version.recommended ? '推荐版本 · 游戏页可选' : version.optionalUpdate ? '已适配 · 游戏页可选' : '已适配历史版本 · 游戏页可选',
+    label:version.recommended ? '推荐版本 · 游戏页可选' : '已验证 · 游戏页可选',
     reason:version.autoVerified ? '已核验此补丁的文件、配置和配套依赖，可在对应游戏路线中选择。' : '文件指纹与已适配原版一致；由游戏安装路线应用。', capabilities:{...version.capabilities}}
     : {component, verified:false, compatible:false, recommended:false, capabilities:{},
-      label:'等待适配', reason:'此文件指纹尚未验证配置协议和加载链；可下载保留，暂不能应用。'};
+      label:'未验证', reason:'此文件指纹尚未验证配置协议和加载链；可下载保留，暂不能应用。'};
 }
 function identify(component, sha256, root, snapshot) {
   return info(component, ENGINES[component]?.versions.find(v=>v.sha256===sha256) ||
@@ -64,6 +82,11 @@ function identify(component, sha256, root, snapshot) {
 }
 function recommended(component) {
   return info(component, ENGINES[component]?.versions.find(v=>v.recommended));
+}
+// The offline reviewer must compare against the same exact builds as the app.
+// Local auto-verification records do not change the shipped baseline.
+function reviewedVersions(component) {
+  return ENGINES[component]?.versions.slice() || [];
 }
 function byVersion(component, version, sha256, root) {
   if (sha256) {
@@ -87,6 +110,28 @@ function describe(component, pkg = {}, root,snapshot) {
         (f.sha256 !== notice.sha256 || (f.size != null && f.size !== notice.size)))) {
       return {...info(component),version:version.version,noticeMismatch:true,label:'配套声明与引擎版本不符',
         reason:'请重新导入与引擎版本匹配的原版第三方声明。'};
+    }
+    if (component === 'mfg-universal' && version) {
+      const companions = pkg.files.filter(f => /^RTXMFG-Streamline\//i.test(String(f.rel || f.path || '').replace(/\\/g, '/')));
+      const expected = version.streamlineFiles || [];
+      if (companions.length) {
+        const mismatched = companions.some(f => {
+          const norm = String(f.rel || f.path || '').replace(/\\/g, '/').toLowerCase();
+          const match = expected.find(item => item.name.toLowerCase() === norm);
+          return !match || f.sha256 !== match.sha256 || (f.size != null && f.size !== match.size);
+        });
+        if (mismatched) {
+          return {...info(component),version:version.version,streamlineMismatch:true,label:'配套 Streamline 文件与引擎版本不符',
+            reason:'请重新导入原版 MFGUnlocker 发布包中的 RTXMFG-Streamline 文件；旧版引擎不支持携带该目录。'};
+        }
+      }
+      // Only mark RTX Streamline scene feed ready when every verified companion file
+      // is actually stored in this local package. DLL-only packages remain valid for
+      // WuWa, XeMFG, OptiScaler, and AMD/Intel scene feed.
+      version.capabilities.sceneFeedStreamline = expected.length > 0 && expected.every(spec => {
+        const found = pkg.files.find(f => String(f.rel || f.path || '').replace(/\\/g, '/').toLowerCase() === spec.name.toLowerCase());
+        return Boolean(found && found.sha256 === spec.sha256 && (found.size == null || found.size === spec.size));
+      });
     }
     return version || info(component);
   }
@@ -120,7 +165,11 @@ async function resolve({component, packageId, userDataDir, payloadDir} = {}) {
     if (!userDataDir) throw fail('无法读取引擎组件库');
     const library = new ComponentLibrary(userDataDir), pkg = library.package(packageId);
     metadata = describe(component, pkg,userDataDir);
-    if (pkg.component !== component || !metadata.compatible) throw fail('所选引擎版本尚未适配，请选择推荐版本或其他已验证版本。');
+    if (pkg.component !== component) throw fail('所选包与目标组件不匹配，请重新选择。');
+    if (!metadata.compatible) {
+      if (metadata.noticeMismatch || metadata.streamlineMismatch) throw fail(metadata.reason);
+      throw fail('所选引擎版本未验证，请选择推荐版本或其他已验证版本。');
+    }
     await library.verify(pkg);
     const entry = pkg.files.find(f=>f.rel.toLowerCase()===engine.name.toLowerCase());
     if (!entry) throw fail('引擎组件路径不正确');
@@ -160,4 +209,4 @@ async function xeMfgSelection(packageId,options) {
   if (!selected.capabilities.xeMfgStreamline) throw fail('所选引擎版本不支持当前 XeMFG 路线。');
   return selected;
 }
-module.exports = {describe, identify, recommended, byVersion, resolve, legacyEncoreNotice, xeMfgSelection};
+module.exports = {describe, identify, recommended, reviewedVersions, byVersion, resolve, legacyEncoreNotice, xeMfgSelection};

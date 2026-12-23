@@ -55,10 +55,10 @@ function createComponentUpdates(onProgress) {
   });
 }
 function updates() { return componentUpdates ||= createComponentUpdates(); }
-async function managedReview(event, dir, request, work, token) {
+async function managedReview(event, dir, request, work, token, enginePolicyPatch = null) {
   const library = components();
   const componentDeploy = require('./src/core/component-deploy');
-  const savedSelection = library.profile(dir).selected;
+  const { selected: savedSelection, policies: previousPolicies } = library.profile(dir);
   if (request.kind === 'enhanced' && request.config?.performanceMonitor === undefined && !request.config?.route && backends.readManifest(dir)?.route === 'encore')
     request = {...request,config:{...request.config,route:'encore'}};
   if (request.kind === 'enhanced' && request.config?.route === 'encore' && request.config.performanceMonitor === undefined &&
@@ -69,7 +69,9 @@ async function managedReview(event, dir, request, work, token) {
   const resolved = componentDeploy.resolveManagedSelection(library, savedSelection, request, dir);
   const selected = resolved.selection;
   const hasSelection = Object.keys(selected).length > 0;
-  const plan = {...resolved.request, ...(hasSelection && {componentSelection:selected}),
+  // Two policies may resolve to the same bytes. Bind both the preference we
+  // reviewed and the one we intend to save to the single-use review token.
+  const plan = {...resolved.request, previousPolicies, enginePolicyPatch, ...(hasSelection && {componentSelection:selected}),
     ...(resolved.clearComponentModel && {clearComponentModel:resolved.clearComponentModel})};
   const install = () => work(resolved.request.config);
   const deploy = hasSelection
@@ -78,16 +80,19 @@ async function managedReview(event, dir, request, work, token) {
   // The base install, F8 files and selected component versions commit together.
   const result = await reviews().run(dir, plan, () => journal.group(dir, async () => {
     const installed = await deploy();
-    if (installed?.ok !== false && resolved.clearComponentModel) {
+    if (installed?.ok !== false && (resolved.clearComponentModel || enginePolicyPatch)) {
       const preview = previewFs.active();
+      const changes = resolved.clearComponentModel ? {'dlss-nr':''} : {};
       await journal.transaction(dir, async () => {
-        const manifest = backends.readManifest(dir);
-        if (manifest?.componentSelection?.['dlss-nr']) {
-          delete manifest.componentSelection['dlss-nr'];
-          await saveActiveManifest(dir, manifest);
+        if (resolved.clearComponentModel) {
+          const manifest = backends.readManifest(dir);
+          if (manifest?.componentSelection?.['dlss-nr']) {
+            delete manifest.componentSelection['dlss-nr'];
+            await saveActiveManifest(dir, manifest);
+          }
+          preview?.notices.add('应用后将清除此游戏原先指定的神经渲染组件版本。');
         }
-        if (preview) preview.notices.add('应用后将清除此游戏原先指定的神经渲染组件版本。');
-        else await library.savePresetChoices(dir, {'dlss-nr':''}, {'dlss-nr':resolved.clearComponentModel});
+        if (!preview) await library.savePresetChoices(dir, changes, savedSelection, enginePolicyPatch);
       });
     }
     return installed;
@@ -1643,25 +1648,59 @@ ipcMain.handle('acknowledge-driver', (_event, names) => {
 // Which OptiScaler build a game uses, and the ones it may choose between. Only
 // names from the pinned list are accepted - the folder is still hash-verified
 // and still puts back anything swapped into it by hand (#191).
+function listOptiPolicyBuilds(userData = app.getPath('userData')) {
+  const { getOptiBuild } = require('./src/shared/optiscaler-builds');
+  const status = updates().optiscalerStatus();
+  const available = optiscaler.buildAvailability(userData, status).filter(({withdrawn}) => !withdrawn);
+  return available.map(({release,cached,stale,prerelease}) => {
+    const meta = getOptiBuild(release.version);
+    return {
+      version: release.version,
+      label: release.label || release.version,
+      cached, stale, prerelease,
+      optionalUpdate: Boolean(release.optionalUpdate),
+      channel: meta?.channel || 'original',
+      upstreamVersion: meta?.upstreamVersion || release.version,
+      size: Number(release.size) || 0,
+    };
+  });
+}
+function resolvedOptiVersionForGame(dir, strict = false, builds) {
+  const defaultVersion = optiscaler.RELEASE.version;
+  if (!dir || typeof dir !== 'string' || !path.isAbsolute(dir)) return defaultVersion;
+  const { normalizePolicies, resolveOptiScalerVersion } = require('./src/shared/game-version-policy');
+  const previous = readGamePreference(loadState().optiscalerVersion, dir);
+  let policy;
+  try {
+    const saved = fs.existsSync(dir) ? components().profile(dir).policies : {};
+    policy = normalizePolicies(saved, {}, previous, defaultVersion).optiscaler;
+  } catch (error) {
+    // Keep inspection and recovery available when the game profile is damaged.
+    if (strict) throw error;
+    return previous || defaultVersion;
+  }
+  if (!policy || policy.mode === 'recommended') return defaultVersion;
+  const target = resolveOptiScalerVersion({policy, builds:builds ?? listOptiPolicyBuilds(), defaultVersion}).planned;
+  if (target) return target.buildVersion;
+  if (strict) throw Error(uiText('所选 OptiScaler 版本当前不可用，请重新选择。','The selected OptiScaler build is unavailable. Choose another version.'));
+  return policy.buildVersion || defaultVersion;
+}
 function gameOptiBuilds(dir) {
-  const current = dir && readGamePreference(loadState().optiscalerVersion,dir) || optiscaler.RELEASE.version;
-  const installed = dir && backends.readManifest(dir)?.optiscaler?.version;
-  return {current,builds:optiscaler.availableBuilds(app.getPath('userData'),current,installed)};
+  const builds = listOptiPolicyBuilds();
+  return {current:resolvedOptiVersionForGame(dir, false, builds), builds};
 }
 ipcMain.handle('optiscaler-builds', (_event, dir) => gameOptiBuilds(dir));
 
 ipcMain.handle('set-optiscaler-build', (_event, dir, version) => {
   if (typeof dir !== 'string' || !dir) return null;
   if (mutationBusy) throw Error(uiText('另一项操作正在进行，请稍后重试。','Another operation is in progress. Try again shortly.'));
-  if (!gameOptiBuilds(dir).builds.some(build => build.version === version))
+  if (!listOptiPolicyBuilds().some(build => build.version === version))
     throw Error(uiText('此版本当前不可选，请刷新组件库。','This version is unavailable. Refresh the component library.'));
-  const state = loadState();
-  const chosen = version;
-  const map = { ...(state.optiscalerVersion || {}) };
-  writeGamePreference(map, dir, null, chosen, optiscaler.RELEASE.version);
-  state.optiscalerVersion = map;
-  if (!saveState(state)) throw Error('Could not save settings');
-  return chosen;
+  checkMovedDirectory(dir);
+  // Both pickers use one atomic record. Read old state preferences only for migration.
+  components().savePolicies(dir,{optiscaler:{mode:'pinned',buildVersion:version}});
+  gameInspection?.invalidate();
+  return version;
 });
 
 ipcMain.handle('addons', () => addonLibrary());
@@ -2053,7 +2092,7 @@ ipcMain.handle('details', async (_event, dir, priority) => {
     previousReShadeRoute: scan.install && scan.install.previousReShadeRoute,
     optiscaler: scan.install?.optiscaler && { ...scan.install.optiscaler,
       presets:await require('./src/core/optiscaler-presets').inspect(dir,scan.install) },
-    preferredOptiVersion: readGamePreference(state.optiscalerVersion,dir) || optiscaler.RELEASE.version,
+    preferredOptiVersion: resolvedOptiVersionForGame(dir),
     recommendedRoute: chosen?.recommendedRoute || null,
     linux: process.platform === 'linux',
     protonRequired: process.platform === 'linux' && !gameProtonContext(dir,true),
@@ -2124,7 +2163,36 @@ async function exclusiveMutation(work, selectionDir) {
   finally { mutationBusy = false; mutationFinished = undefined; selectionWriteDir = undefined; gameInspection?.invalidate(); release(); }
 }
 
-ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi, reviewToken, optiSettings) => exclusiveMutation(() => managedReview(event, dir, { kind: 'install', exePath, requestedRoute, requestedApi, optiSettings }, async () => {
+function attachOptiDownloads(err) {
+  if (!err?.dependencies?.length || err.downloads?.length) return err;
+  const optiList = optiscaler.releases(app.getPath('userData'));
+  const downloads = err.dependencies
+    .filter(dep => typeof dep === 'string' && dep.startsWith('optiscaler:'))
+    .map(dep => optiList.find(r => 'optiscaler:' + r.version === dep))
+    .filter(Boolean)
+    .map(r => ({ name: 'OptiScaler ' + r.version, size: r.size }));
+  if (downloads.length) err.downloads = downloads;
+  return err;
+}
+
+ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi, reviewToken, optiSettings) => exclusiveMutation(async () => {
+  const optiVersionRequest = requestedRoute === 'optiscaler' ? resolvedOptiVersionForGame(dir, true) : undefined;
+  let routeEnginePolicyPatch = null;
+  let routeEngineConfigPatch = null;
+  if (requestedRoute === 'encore' || installRoutes.componentRoutes.includes(requestedRoute)) {
+    const resolvedEngine = await resolveEngineApplyConfig(dir, { route: requestedRoute, exePath });
+    if (!resolvedEngine.ok) return resolvedEngine;
+    routeEngineConfigPatch = resolvedEngine.config;
+    routeEnginePolicyPatch = resolvedEngine.policyPatch;
+  }
+  let result;
+  try {
+    result = await managedReview(event, dir, {
+      kind: 'install', exePath, requestedRoute, requestedApi, optiSettings,
+      ...(optiVersionRequest && { optiVersion: optiVersionRequest }),
+      ...(routeEngineConfigPatch?.encorePackageId !== undefined && { encorePackageId: routeEngineConfigPatch.encorePackageId }),
+      ...(routeEngineConfigPatch?.graphics?.mfgPackageId !== undefined && { mfgPackageId: routeEngineConfigPatch.graphics.mfgPackageId }),
+    }, async () => {
   const scan = await scanDeployment(dir, exePath);
   const detected = exePath
     ? scan.exeCandidates.find(e => typeof exePath === 'string' && path.isAbsolute(exePath) && path.relative(e.path, exePath) === '')
@@ -2175,7 +2243,7 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi, re
   // launched with Steam Play by using their existing Proton prefix; native
   // Linux games do not load the Windows DLSS/ReShade payload.
   const proton = installPlatformContext(dir, api, route);
-  const optiRelease = route === 'optiscaler' ? optiscaler.releaseFor(readGamePreference(loadState().optiscalerVersion,dir),app.getPath('userData')) : null;
+  const optiRelease = route === 'optiscaler' ? optiscaler.releaseFor(optiVersionRequest || resolvedOptiVersionForGame(dir, true),app.getPath('userData')) : null;
   if (optiSettings!==undefined && !require('./src/shared/optiscaler-controls').valid(optiSettings,optiRelease?.version))
     return {ok:false,code:'errOptiSettings',message:uiText('OptiScaler 构建或参数已变化，请刷新后重新预览。','Refresh and preview the current OptiScaler build and settings.')};
 
@@ -2184,8 +2252,11 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi, re
   if (route === 'encore' || installRoutes.componentRoutes.includes(route)) {
     const consent = await reviewInstallation(dir,target,route);
     if (consent.cancelled) return {ok:false,cancelled:true};
-    return combinedManager.applyCombinedConfiguration(dir, {route,exePath:target.path,apiOverride:selection,
-      antiCheatAcknowledged:consent.antiCheatAcknowledged,payloadDir:resolvePayloadRoot(),userDataDir:app.getPath('userData'),requirePayload:requireRuntime},send);
+    return combinedManager.applyCombinedConfiguration(dir, {
+      ...(routeEngineConfigPatch || {}),
+      route,exePath:target.path,apiOverride:selection,
+      antiCheatAcknowledged:consent.antiCheatAcknowledged,payloadDir:resolvePayloadRoot(),userDataDir:app.getPath('userData'),requirePayload:requireRuntime
+    },send);
   }
   if (!optiRelease?.optionalModel) await requireRuntime({kind:'install',route,target,scan});
   const p = payload() || (optiRelease?.optionalModel ? {source:{payload:[]}} : null);
@@ -2368,7 +2439,12 @@ ipcMain.handle('install', (event, dir, exePath, requestedRoute, requestedApi, re
   } catch (err) {
     return { ok: false, code: err.code, message: err.message, dependencies:err.dependencies, downloads:err.downloads, ...deploymentDetails(err) };
   }
-}, reviewToken)));
+}, reviewToken, routeEnginePolicyPatch);
+  } catch (err) {
+    throw attachOptiDownloads(err);
+  }
+  return result?.dependencies ? attachOptiDownloads(result) : result;
+}));
 
 async function restoreGameFiles(event, dir) {
   let restoredManifest = null;
@@ -2393,7 +2469,18 @@ async function restoreGameFiles(event, dir) {
     if (!previewFs.active()) history().list([{ dir, name: gameName(dir) }], error => send({ code: 'historySaveWarning', params: { error: error.message } }));
     let clearedSelections = 0;
     const restoreOptions = { userDataDir:app.getPath('userData'), vulkanLayerTarget: userProfile.vulkanDirectory(app.getPath('userData')),
-      finishRestore: async () => { clearedSelections = await components().clearSelection(dir); } };
+      finishRestore: async () => {
+        clearedSelections = await components().clearSelection(dir);
+        if (!previewFs.active()) {
+          const state = loadState();
+          if (readGamePreference(state.optiscalerVersion, dir)) {
+            const map = { ...(state.optiscalerVersion || {}) };
+            writeGamePreference(map, dir, null, optiscaler.RELEASE.version, optiscaler.RELEASE.version);
+            state.optiscalerVersion = map;
+            saveState(state);
+          }
+        }
+      } };
     if (!await backends.restore(dir, send, manifest => { restoredManifest = manifest; }, restoreOptions)) return { ok: false, code: 'errNoBackup' };
     const result = previewFs.active() ? { ok: true, inventoryManifest: restoredManifest, clearedSelections } : { ok: true };
     if (restoredManifest?.labOverlay) {
@@ -2491,21 +2578,131 @@ function runtimeBlocker(bits,folder,feature,extra) {
     {id:'vc-'+feature.toLowerCase()+'-'+arch+'-missing',feature,level:'block',action:'vcRuntime',files,reason}
   ]};
 }
-ipcMain.handle('enhanced-apply', (event, dir, config, reviewToken) => exclusiveMutation(() => managedReview(event, dir, { kind: 'enhanced', config }, async (resolvedConfig) => {
+async function policyCatalog(library, dir, enginesOnly = false) {
+  const view = await library.list(dir, {includeCache:false});
+  view.updates = updates().status(view.packages,{enginesOnly});
+  view.runtimePacks = runtimes().list(view.packages);
+  return view;
+}
+async function resolveEngineApplyConfig(dir, config) {
+  if (!config || typeof config !== 'object' || config.performanceMonitor !== undefined) {
+    return { ok: true, config, policyPatch: null };
+  }
+  if (typeof dir !== 'string' || !path.isAbsolute(dir) || !fs.existsSync(dir)) {
+    return { ok: true, config, policyPatch: null };
+  }
+  const { optionValueToPolicy, resolveEngineVersion, LATEST_OPTION_VALUE, CANDIDATE_PREFIX, PACK_PREFIX } = require('./src/shared/game-version-policy');
+  const existing = backends.readManifest(dir);
+  const route = config.route || existing?.route;
+  const isEncore = route === 'encore';
+  const isMfgGraphics = ['xemfg', 'xemfg-optiscaler', 'mfg-scene-feed'].includes(route);
+  const isWuwaMfg = (!route || route === 'wuwa-proxy') &&
+    (route === 'wuwa-proxy' || require('./src/core/wuthering-waves').gameRoot(dir,config.exePath));
+  if (config.applyEnginePolicy === true) {
+    const expectedRoute = isWuwaMfg ? 'wuwa-proxy' : route;
+    const target = existing?.game?.exe;
+    if ((!isEncore && !isMfgGraphics && !isWuwaMfg) || existing?.route !== expectedRoute ||
+        typeof target !== 'string' || !target || typeof config.exePath !== 'string' || !path.isAbsolute(config.exePath) ||
+        pathKey(path.resolve(dir, target)) !== pathKey(config.exePath)) {
+      return {ok:false,code:'errPreviewExpired',message:uiText('安装路线或游戏程序已改变，请刷新后重新预览。','The installed route or executable changed. Refresh and preview again.')};
+    }
+  }
+  if (!isEncore && !isMfgGraphics && !isWuwaMfg) return { ok: true, config, policyPatch: null };
+
+  const component = isEncore ? 'encore' : 'mfg-universal';
+  const explicit = isEncore ? config.encorePackageId : isMfgGraphics ? config.graphics?.mfgPackageId : config.mfgPackageId;
+  const alreadyInstalled = isEncore
+    ? existing?.route === 'encore'
+    : isMfgGraphics
+      ? existing?.route === route
+      : Boolean(existing?.mfgLoader || existing?.mfg?.backend);
+  const wantsPolicy = explicit !== undefined || config.applyEnginePolicy === true || !alreadyInstalled;
+  if (!wantsPolicy) return { ok: true, config, policyPatch: null };
+
+  const library = components();
+  const profile = library.profile(dir);
+  const savedPolicy = profile.policies?.[component];
+  // Scene input requires a deliberate provider selection for the first deployment.
+  if (route === 'mfg-scene-feed' && !alreadyInstalled && explicit === undefined)
+    return {ok:true,config,policyPatch:null};
+  const policy = explicit !== undefined
+    ? (explicit === '' ? { mode: 'recommended' } : optionValueToPolicy(component, explicit))
+    : (savedPolicy || { mode: 'recommended' });
+  const isSymbolic = typeof explicit === 'string' && (explicit === LATEST_OPTION_VALUE || explicit.startsWith(CANDIDATE_PREFIX) || explicit.startsWith(PACK_PREFIX));
+  if (explicit === undefined && policy.mode === 'recommended' && config.applyEnginePolicy !== true) {
+    return { ok: true, config, policyPatch: null };
+  }
+  // A direct cached 64-hex packageId or '' with no symbolic resolution still validates cleanly via existing paths.
+  if (explicit !== undefined && !isSymbolic && config.applyEnginePolicy !== true) {
+    const cleanPolicy = explicit === ''
+      ? { mode: 'recommended' }
+      : { mode: 'pinned', packageId: explicit };
+    return { ok: true, config, policyPatch: { [component]: cleanPolicy } };
+  }
+
+  const catalogView = await policyCatalog(library, dir, true);
+  const isSceneFeed = route === 'mfg-scene-feed';
+  const xeMfg = isMfgGraphics && !isSceneFeed;
+  let requireStreamline = false;
+  if (isSceneFeed) {
+    const hardware = await combinedManager.detectHardwareEnvironment();
+    requireStreamline = hardware.gpu.nvidiaPresent !== false;
+  }
+  const resolved = resolveEngineVersion({
+    component,
+    policy,
+    library: catalogView,
+    xeMfg,
+    sceneFeed: isSceneFeed,
+    requireStreamline,
+  });
+  if (resolved.unavailable || !resolved.planned) {
+    return { ok: false, message: uiText('所选引擎版本当前不可用，请刷新组件库后重试。', 'Selected engine version is unavailable. Refresh the component library and try again.') };
+  }
+  if (resolved.needsDownload) {
+    return {
+      ok: false,
+      code: 'errRuntimeComponents',
+      message: uiText('需要先准备所选引擎组件缓存（不会修改游戏）。', 'Prepare required engine cache before preview (game files will not be modified).'),
+      dependencies: [resolved.needsDownload.dependency],
+      downloads: [{ name: resolved.needsDownload.name, size: resolved.needsDownload.size }],
+    };
+  }
+  const targetPackageId = resolved.mode === 'recommended' ? '' : resolved.planned.packageId;
+  const { applyEnginePolicy: _stripPolicyFlag, ...restConfig } = config;
+  const nextConfig = isEncore
+    ? { ...restConfig, encorePackageId: targetPackageId }
+    : isMfgGraphics
+      ? { ...restConfig, graphics: { ...(restConfig.graphics || {}), mfgPackageId: targetPackageId } }
+      : { ...restConfig, mfgPackageId: targetPackageId };
+  const persistedPolicy = resolved.mode === 'latest'
+    ? { mode: 'latest' }
+    : resolved.mode === 'recommended'
+      ? { mode: 'recommended' }
+      : { mode: 'pinned', packageId: resolved.planned.packageId, version: resolved.planned.version };
+  return { ok: true, config: nextConfig, policyPatch: { [component]: persistedPolicy } };
+}
+
+ipcMain.handle('enhanced-apply', (event, dir, config, reviewToken) => exclusiveMutation(async () => {
   if (typeof dir !== 'string' || !path.isAbsolute(dir)) return { ok: false, message: '无效的游戏目录' };
-  const state = loadState();
-  const send = (e) => { if (!previewFs.active()) event.sender.send('job', { ...e, dir }); };
-  return combinedManager.applyCombinedConfiguration(dir, {
-    ...resolvedConfig,
-    scanDeployment,
-    preferencesForExe: exe => ({apiOverride: apiPreference(state, dir, exe), reshadeProxy: reshadeProxyPreference(state, dir, exe)}),
-    platformSetup: process.platform === 'linux' ? (api, route) => createSetupRunner(installPlatformContext(dir, api, route)) : undefined,
-    antiCheatAcknowledged:resolvedConfig?.performanceMonitor !== undefined || resolvedConfig?.route === 'hud' || resolvedConfig?.route === 'encore' || installRoutes.componentRoutes.includes(resolvedConfig?.route),
-    payloadDir: resolvePayloadRoot(),
-    userDataDir: app.getPath('userData'),
-    requirePayload: requireRuntime
-  }, send);
-}, reviewToken), reviewToken && config?.replaceComponentModel === true ? dir : undefined));
+  const prepared = await resolveEngineApplyConfig(dir, config);
+  if (!prepared.ok) return prepared;
+  const result = await managedReview(event, dir, { kind: 'enhanced', config: prepared.config }, async (resolvedConfig) => {
+    const state = loadState();
+    const send = (e) => { if (!previewFs.active()) event.sender.send('job', { ...e, dir }); };
+    return combinedManager.applyCombinedConfiguration(dir, {
+      ...resolvedConfig,
+      scanDeployment,
+      preferencesForExe: exe => ({apiOverride: apiPreference(state, dir, exe), reshadeProxy: reshadeProxyPreference(state, dir, exe)}),
+      platformSetup: process.platform === 'linux' ? (api, route) => createSetupRunner(installPlatformContext(dir, api, route)) : undefined,
+      antiCheatAcknowledged:resolvedConfig?.performanceMonitor !== undefined || resolvedConfig?.route === 'hud' || resolvedConfig?.route === 'encore' || installRoutes.componentRoutes.includes(resolvedConfig?.route),
+      payloadDir: resolvePayloadRoot(),
+      userDataDir: app.getPath('userData'),
+      requirePayload: requireRuntime
+    }, send);
+  }, reviewToken, prepared.policyPatch);
+  return result;
+}, reviewToken && config?.replaceComponentModel === true ? dir : undefined));
 
 ipcMain.handle('component-inventory', async (_event, dir) => {
   if (mutationBusy) return { ok: false, message: '安装操作进行中，请完成后再刷新组件清单。' };
@@ -2518,6 +2715,16 @@ async function readLibraryComponents(dir, view) {
     result.updates = updates().status(result.packages, {enginesOnly: view === 'engines'});
     result.runtimePacks = runtimes().list(result.packages);
     if (dir) {
+      const { normalizePolicies } = require('./src/shared/game-version-policy');
+      const prefOpti = readGamePreference(loadState().optiscalerVersion, dir);
+      if (result.profile) {
+        result.profile = {
+          ...result.profile,
+          policies: normalizePolicies(result.profile.policies, result.profile.selected, prefOpti, optiscaler.RELEASE.version),
+        };
+      }
+      result.optiscalerBuilds = listOptiPolicyBuilds(app.getPath('userData'));
+      result.defaultOptiVersion = optiscaler.RELEASE.version;
       result.inventory = await inspectInventory(dir);
       result.rollback = backends.readManifest(dir)?.componentHistory?.at(-1) || null;
     }
@@ -2549,11 +2756,11 @@ ipcMain.handle('library-selection', async (_event, dir, includePresetRollback) =
     while (selectionWriteDir === target) await mutationFinished;
     const key = JSON.stringify(['selection',target,includePresetRollback===true]);
     if (!libraryReads.has(key)) {
-      const read = components().profileForView(dir).then(({selected})=>{
+      const read = components().profileForView(dir).then(({selected,policies})=>{
         const revision = includePresetRollback === true && backends.readManifest(dir)?.componentHistory?.at(-1);
         const presetRollback = revision?.preset?.name && revision.files?.length
           ? {id:revision.id, name:revision.preset.name, files:revision.files.length} : undefined;
-        return {ok:true,selected,...(presetRollback && {presetRollback})};
+        return {ok:true,selected,...(policies && {policies}),...(presetRollback && {presetRollback})};
       });
       libraryReads.set(key,read.finally(()=>libraryReads.delete(key)));
     }
@@ -2564,6 +2771,48 @@ ipcMain.handle('library-select', (_event, dir, selection) => exclusiveMutation((
   checkMovedDirectory(dir);
   return components().select(dir,selection);
 },dir));
+ipcMain.handle('library-save-policies', (_event, dir, patch) => exclusiveMutation(async () => {
+  checkMovedDirectory(dir);
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw Error('无效的组件版本策略');
+  const library = components();
+  await library.init();
+  const userData = app.getPath('userData');
+  const { validatePolicyEntry, resolveEngineVersion, resolveReplaceableVersion,
+    ENGINE_COMPONENTS, OPTISCALER_COMPONENT } = require('./src/shared/game-version-policy');
+  const definitions = require('./src/core/component-definitions').DEFINITIONS;
+  const cleanPatch = {};
+  let catalog, inventory, hardware;
+  for (const [component, entry] of Object.entries(patch)) {
+    if (!Object.hasOwn(definitions, component) && component !== OPTISCALER_COMPONENT) throw Error('无效的组件版本策略');
+    const policy = validatePolicyEntry(component, entry) || {mode:'recommended'};
+    cleanPatch[component] = policy;
+    if (policy.mode === 'recommended') continue;
+    if (component === OPTISCALER_COMPONENT) {
+      const { resolveOptiScalerVersion } = require('./src/shared/game-version-policy');
+      const version = resolveOptiScalerVersion({policy, builds:listOptiPolicyBuilds(userData), defaultVersion:optiscaler.RELEASE.version});
+      if (version.unavailable)
+        throw Error(uiText('所选 OptiScaler 版本未通过核验，无法保存。', 'Selected OptiScaler build is not verified.'));
+      continue;
+    }
+    catalog ||= await policyCatalog(library, dir);
+    const engine = ENGINE_COMPONENTS.includes(component);
+    if (!engine) {
+      inventory ||= await inspectInventory(dir);
+      if (!inventory?.ok) throw Error(inventory?.message || '组件清单读取失败');
+      if (component === 'dlss-nr') hardware = await combinedManager.detectHardwareEnvironment();
+    }
+    const resolved = engine ? resolveEngineVersion({component, policy, library:catalog}) :
+      resolveReplaceableVersion({component, policy, library:catalog, rows:inventory.rows,
+        gpuSm:hardware?.gpu?.architecture?.sm, nvidiaPresent:hardware?.gpu?.nvidiaPresent});
+    if (!resolved.planned || resolved.unavailable) throw Error('所选组件版本当前不可用，请重新选择。');
+    if (policy.mode === 'pinned') {
+      const target = resolved.planned;
+      cleanPatch[component] = target.packageId ? {mode:'pinned', packageId:target.packageId, version:target.version}
+        : {...policy, version:target.version};
+    }
+  }
+  return library.savePolicies(dir, cleanPatch);
+}, dir));
 ipcMain.handle('library-check-runtime', (_event, id) => exclusiveMutation(async () => {
   await runtimes().require([id]);
   return { ok: true };
@@ -2636,42 +2885,143 @@ function recordComponentChange(dir, result, action) {
 }
 ipcMain.handle('library-apply', (_event, dir, token, draft, mode, presetName) => exclusiveMutation(async () => {
   const library = components();
-  const previous = library.profile(dir).selected;
-  let selection = draft === undefined ? previous : draft;
+  const profile = library.profile(dir);
+  const previous = profile.selected;
+  const savedPolicies = profile.policies || {};
+  const {
+    optionValueToPolicy, resolveReplaceableVersion,
+    LATEST_OPTION_VALUE, CANDIDATE_PREFIX, PACK_PREFIX,
+    ENGINE_COMPONENTS, OPTISCALER_COMPONENT,
+  } = require('./src/shared/game-version-policy');
+  const isSpecialComponent = key => ENGINE_COMPONENTS.includes(key) || key === OPTISCALER_COMPONENT;
+  let effectiveDraft = draft;
+  let resolvedPolicies = null;
+
+  if (mode === 'patch' && (!draft || typeof draft !== 'object' || Array.isArray(draft) ||
+      Object.values(draft).some(value => typeof value !== 'string') ||
+      Object.keys(draft).some(isSpecialComponent))) throw Error('无效的版本选择');
+  const symbolic = value => typeof value === 'string' &&
+    (value === LATEST_OPTION_VALUE || value.startsWith(CANDIDATE_PREFIX) || value.startsWith(PACK_PREFIX));
+  const candidateComponents = new Set();
+  if (mode === 'patch') {
+    // Only a component explicitly addressed by a preset may be changed by it.
+    if (presetName === undefined) {
+      for (const [component, entry] of Object.entries(savedPolicies)) {
+        if (isSpecialComponent(component) || Object.hasOwn(draft, component)) continue;
+        if (entry.mode !== 'pinned' || entry.packageId !== previous[component] || entry.candidateId || entry.packId)
+          candidateComponents.add(component);
+      }
+    }
+    for (const [component, value] of Object.entries(draft)) {
+      if (symbolic(value)) candidateComponents.add(component);
+      else if (savedPolicies[component]) {
+        // A manual choice supersedes a saved "latest" policy, even when the
+        // selected bytes happen to be identical to the previous deployment.
+        (resolvedPolicies ||= {})[component] = value ? {mode:'pinned',packageId:value} : {mode:'recommended'};
+      }
+    }
+  }
+  if (candidateComponents.size) {
+    const catalogView = await policyCatalog(library, dir);
+    const inventory = await inspectInventory(dir);
+    if (!inventory?.ok) throw Error(inventory?.message || '组件清单读取失败');
+    if (inventory.lock) throw Error('当前组合已锁定，请先解除锁定。');
+    let gpuSm = null, nvidiaPresent = null;
+    if (candidateComponents.has('dlss-nr')) {
+      try {
+        const hardware = await combinedManager.detectHardwareEnvironment();
+        gpuSm = hardware?.gpu?.architecture?.sm || null;
+        nvidiaPresent = hardware?.gpu?.nvidiaPresent ?? null;
+      } catch { /* Hardware check falls back to strict package validation in apply(). */ }
+    }
+
+    const missingDependencies = [];
+    const missingDownloads = [];
+    const seenDeps = new Set();
+    const nextDraft = {...draft};
+    const nextPolicies = resolvedPolicies || {};
+    const defs = require('./src/core/component-definitions').DEFINITIONS;
+
+    for (const component of candidateComponents) {
+      const policy = Object.hasOwn(draft, component)
+        ? optionValueToPolicy(component, draft[component]) : savedPolicies[component];
+      const resolved = resolveReplaceableVersion({
+        component,
+        policy,
+        library: catalogView,
+        rows: inventory.rows,
+        gpuSm,
+        nvidiaPresent,
+      });
+      if (resolved.unavailable) {
+        throw Error(`所选组件版本当前不可用：${defs[component]?.name || component}`);
+      }
+      if (resolved.needsDownload) {
+        if (!seenDeps.has(resolved.needsDownload.dependency)) {
+          seenDeps.add(resolved.needsDownload.dependency);
+          missingDependencies.push(resolved.needsDownload.dependency);
+          missingDownloads.push({ name: resolved.needsDownload.name, size: resolved.needsDownload.size });
+        }
+        continue;
+      }
+      if (resolved.mode === 'recommended') {
+        nextDraft[component] = '';
+        nextPolicies[component] = { mode: 'recommended' };
+      } else if (resolved.planned?.packageId) {
+        nextDraft[component] = resolved.planned.packageId;
+        nextPolicies[component] = resolved.mode === 'latest'
+          ? { mode: 'latest' }
+          : { mode: 'pinned', packageId: resolved.planned.packageId, version: resolved.planned.version };
+      }
+    }
+    if (missingDependencies.length) {
+      return {
+        ok: false,
+        code: 'errRuntimeComponents',
+        message: uiText('需要先准备所选组件缓存（不会修改游戏）。', 'Prepare required component cache before preview (game files will not be modified).'),
+        dependencies: missingDependencies,
+        downloads: missingDownloads,
+      };
+    }
+    effectiveDraft = nextDraft;
+    resolvedPolicies = nextPolicies;
+  }
+
+  let selection = effectiveDraft === undefined ? previous : effectiveDraft;
   if (!selection || typeof selection !== 'object' || Array.isArray(selection)) throw Error('无效的版本选择');
   if (mode === 'patch') {
-    if (!draft || Object.values(draft).some(value => typeof value !== 'string')) throw Error('无效的版本选择');
+    if (!effectiveDraft || Object.values(effectiveDraft).some(value => typeof value !== 'string')) throw Error('无效的版本选择');
     // An empty string clears only this component. Bind the merged profile and
     // its baseline to the preview token so concurrent edits require a new preview.
-    selection = Object.fromEntries(Object.entries({ ...previous, ...draft }).filter(([, id]) => id !== ''));
+    selection = Object.fromEntries(Object.entries({ ...previous, ...effectiveDraft }).filter(([, id]) => id !== ''));
   } else if (mode !== undefined) throw Error('无效的版本选择');
   let installSelection = selection;
   let preset;
   if (presetName !== undefined) {
     if (mode !== 'patch' || typeof presetName !== 'string' || !presetName.trim() || presetName.length > 80) throw Error('无效的预设名称');
-    const choices = Object.fromEntries(Object.entries(draft).filter(([key, id]) => (previous[key] || '') !== id));
+    const choices = Object.fromEntries(Object.entries(effectiveDraft).filter(([key, id]) => (previous[key] || '') !== id));
     // A preset must never redeploy an unrelated saved selection that drifted on disk.
     installSelection = Object.fromEntries(Object.entries(choices).filter(([, id]) => id));
     preset = {name:presetName, choices};
   }
   const hasSelection = Object.keys(installSelection).length > 0;
-  if (!Object.keys(selection).length && !Object.keys(previous).length) throw Error('请先选择组件版本');
-  const request = { kind: 'component-update', selection, previous, ...(preset && {preset}) };
-  const profileChoices = draft === undefined ? {} : Object.fromEntries(
+  if (!Object.keys(selection).length && !Object.keys(previous).length && !resolvedPolicies) throw Error('请先选择组件版本');
+  const request = { kind: 'component-update', selection, previous, previousPolicies:savedPolicies, ...(preset && {preset}), ...(resolvedPolicies && {policies:resolvedPolicies}) };
+  const profileChoices = effectiveDraft === undefined ? {} : Object.fromEntries(
     Object.keys({...previous,...selection}).filter(key => previous[key] !== selection[key]).map(key => [key,selection[key] || '']));
   const install = () => hasSelection
-    ? library.apply(dir, installSelection, { strict: true, previousSelection: draft === undefined ? undefined : previous, profileChoices, ...(preset && {preset}) })
+    ? library.apply(dir, installSelection, { strict: true, previousSelection: effectiveDraft === undefined ? undefined : previous, profileChoices, ...(preset && {preset}) })
     : Promise.resolve({ ok: true, changed: 0 });
-  const work = draft === undefined ? install : () => journal.group(dir, async () => {
+  const work = effectiveDraft === undefined ? install : () => journal.group(dir, async () => {
     const result = await install();
     if (result.ok && !previewFs.active()) {
-      if (preset) await library.savePresetChoices(dir,preset.choices,previous);
-      else await library.select(dir,selection,{changes:profileChoices,expected:previous});
+      if (preset) await library.savePresetChoices(dir,preset.choices,previous,resolvedPolicies);
+      else await library.select(dir,selection,{changes:profileChoices,expected:previous,policies:resolvedPolicies});
     }
     return result;
   });
   const result = await reviews().run(dir, request, work, token);
-  if (result.ok && !result.preview && draft !== undefined) {
+  if (result.ok && !result.preview && effectiveDraft !== undefined) {
     try { await library.markUsed(installSelection); }
     catch {
       result.recordWarning = [result.recordWarning, uiText('未能保存组件使用时间。','Could not record component usage time.')].filter(Boolean).join('\n');
@@ -2681,13 +3031,16 @@ ipcMain.handle('library-apply', (_event, dir, token, draft, mode, presetName) =>
   return result;
 }, token && draft !== undefined ? dir : undefined));
 ipcMain.handle('library-rollback', (_event,dir,id,token) => exclusiveMutation(async()=>{
-  const result=await reviews().run(dir,{kind:'component-rollback',id},()=>components().rollback(dir,id),token);
+  const library = components();
+  const {selected,policies} = library.profile(dir);
+  const result=await reviews().run(dir,{kind:'component-rollback',id,selected,policies},()=>library.rollback(dir,id),token);
   recordComponentChange(dir, result, 'component-rollback');
   return result;
 }, token ? dir : undefined));
 function componentRemovalContext() {
   const gameDirs = [...trackedDeploymentLocations([]).values()].filter(row => row.deployed).map(row => row.dir);
-  return {gameDirs, optiVersions:Object.values(loadState().optiscalerVersion || {})};
+  const policyOpti = components().referencedOptiScalerVersions();
+  return {gameDirs, optiVersions:[...new Set([...Object.values(loadState().optiscalerVersion || {}), ...policyOpti])]};
 }
 function manageLibraryVersions(ids) {
   return require('./src/core/component-version-removal').manageVersions(components(), runtimes(), componentRemovalContext(), ids);
@@ -2907,6 +3260,23 @@ async function prepareComponents(request, dependencies, source) {
         const updater = createComponentUpdates(progress => send({...progress,name:model.name}, dependency));
         request.cache = updater;
         const result = await updater.download(model.downloadId, downloadSourceOptions(source));
+        request.download = null;
+        request.cache = null;
+        if (!result.ok) return result;
+        continue;
+      }
+      if (typeof dependency === 'string' && dependency.startsWith('library:')) {
+        const candidateId = dependency.slice(8);
+        const {downloadableOption} = require('./src/shared/game-version-policy');
+        const view = await components().list(undefined,{includeCache:false});
+        signal.throwIfAborted();
+        const candidate = updates().status(view.packages).candidates.find(c => c.id === candidateId);
+        if (!downloadableOption(candidate)) throw new Error('所选组件版本当前不可用，请重新选择。');
+        const defs = require('./src/core/component-definitions').DEFINITIONS;
+        const label = [defs[candidate.component]?.name || candidate.component, candidate.version || candidate.tag].filter(Boolean).join(' ');
+        const updater = createComponentUpdates(progress => send({ ...progress, name: label }, dependency));
+        request.cache = updater;
+        const result = await updater.download(candidateId, downloadSourceOptions(source));
         request.download = null;
         request.cache = null;
         if (!result.ok) return result;

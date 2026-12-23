@@ -218,9 +218,105 @@ for (const split of [false,true]) test(`disabling the last Wuthering Waves featu
   for (const r of f.resources) assert.equal(digest(path.join(f.root,r.dest),'md5'),r.md5);
 });
 
+function writeBackupFile(dir, backupPrefix, sourceFile, rel) {
+  const backup = path.join(dir, '_DLSS5_Backup', backupPrefix, rel);
+  fs.mkdirSync(path.dirname(backup), { recursive: true });
+  fs.copyFileSync(sourceFile, backup);
+  return digest(backup, 'sha256');
+}
+
+function linkLegacyModel(f, { modelHash = f.modelHash, receiptHash = digest(f.owner, 'sha256'), withControl = true } = {}) {
+  const backupPrefix = 'originals/' + crypto.randomUUID();
+  const exe = path.join(f.bin, 'Client-Win64-Shipping.exe');
+  const modelRel = path.relative(f.dir, f.model);
+  const ownerRel = path.relative(f.dir, f.owner);
+  const replaced = [
+    { rel: modelRel, kind: 'runtime', originalSha256: writeBackupFile(f.dir, backupPrefix, f.model, modelRel) },
+    { rel: ownerRel, kind: 'config', originalSha256: writeBackupFile(f.dir, backupPrefix, f.owner, ownerRel) }
+  ];
+  let rtxControlHash;
+  if (withControl && fs.existsSync(f.control)) {
+    const controlRel = path.relative(f.dir, f.control);
+    replaced.push({ rel: controlRel, kind: 'config', originalSha256: writeBackupFile(f.dir, backupPrefix, f.control, controlRel) });
+    rtxControlHash = digest(f.control, 'sha256');
+  }
+  const manifest = {
+    version: 1,
+    backupPrefix,
+    date: new Date().toISOString(),
+    route: 'wuwa-proxy',
+    game: { dir: f.dir, exe: path.relative(f.dir, exe), api: 'dxgi' },
+    added: [],
+    replaced,
+    addedDirs: [],
+    reshade: { installedByUs: false, file: null, filesAdded: [] },
+    rtxModelSwap: { modelBefore: modelHash, receiptBefore: receiptHash, modelAfter: modelHash, receiptAfter: receiptHash },
+    ...(rtxControlHash ? { rtxControlHash } : {})
+  };
+  const manifestPath = path.join(f.dir, '_DLSS5_Backup/manifest.json');
+  fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+  return manifest;
+}
+
+function linkLegacyProxy(f, { proxy, receipt, control = path.join(f.bin, 'RTXMFG-Universal.json'), proxyHash = digest(proxy, 'sha256') } = {}) {
+  const backupPrefix = 'originals/' + crypto.randomUUID();
+  const exe = path.join(f.bin, 'Client-Win64-Shipping.exe');
+  const receiptHash = digest(receipt, 'sha256');
+  const proxyRel = path.relative(f.dir, proxy);
+  const receiptRel = path.relative(f.dir, receipt);
+  const replaced = [
+    { rel: proxyRel, kind: 'proxy', originalSha256: writeBackupFile(f.dir, backupPrefix, proxy, proxyRel) },
+    { rel: receiptRel, kind: 'config', originalSha256: writeBackupFile(f.dir, backupPrefix, receipt, receiptRel) }
+  ];
+  let rtxControlHash;
+  if (control && fs.existsSync(control)) {
+    const controlRel = path.relative(f.dir, control);
+    replaced.push({ rel: controlRel, kind: 'config', originalSha256: writeBackupFile(f.dir, backupPrefix, control, controlRel) });
+    rtxControlHash = digest(control, 'sha256');
+  }
+  const manifest = {
+    version: 1,
+    backupPrefix,
+    date: new Date().toISOString(),
+    route: 'wuwa-proxy',
+    game: { dir: f.dir, exe: path.relative(f.dir, exe), api: 'dxgi' },
+    added: [],
+    replaced,
+    addedDirs: [],
+    reshade: { installedByUs: false, file: null, filesAdded: [] },
+    mfgLoader: { version: mfg.MFG_UNLOCKERS.asiPlugin.version, packageId: null, sha256: proxyHash },
+    rtxProxySwap: { proxyBefore: proxyHash, receiptBefore: receiptHash, proxyAfter: proxyHash, receiptAfter: receiptHash },
+    ...(rtxControlHash ? { rtxControlHash } : {})
+  };
+  const manifestPath = path.join(f.dir, '_DLSS5_Backup/manifest.json');
+  fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+  return manifest;
+}
+
+function snapshotTree(rootDir) {
+  const entries = new Map();
+  const walk = (dir) => {
+    for (const item of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = path.join(dir, item.name);
+      const rel = path.relative(rootDir, full);
+      if (item.isDirectory()) {
+        entries.set(rel + '/', 'dir');
+        walk(full);
+      } else {
+        entries.set(rel, digest(full, 'sha256'));
+      }
+    }
+  };
+  walk(rootDir);
+  return Object.fromEntries(entries);
+}
+
 test('dual Off returns an RTXManager model and its receipt together, keeping the external loader and XeMFG',async t=>{
-  const f=externalNr(t), proxy=path.join(f.bin,'version.dll');
+  const f=externalNr(t,{link:false}), proxy=path.join(f.bin,'version.dll');
   fs.writeFileSync(f.control,JSON.stringify({...JSON.parse(f.originalControl),xemfgStandalone:1,xemfgFrames:5}));
+  linkLegacyModel(f);
   await f.configure(f.config);
   const config={neuralMode:'off',mfgMode:'off'}, request={kind:'enhanced',config}, work=()=>f.configure(config);
   const {preview}=await f.review.run(f.dir,request,work);
@@ -358,6 +454,7 @@ test('RTXManager proxy and model are retained, its control fields survive and re
       hashes: { 'version.dll': f.srcHash, 'RTXMFG-Universal.json': 'initial' }
     })
   );
+  linkLegacyProxy(f, { proxy, receipt, control });
   const req = [];
   await f.configure({ mfgMode: 'x3', requirePayload: async (o) => req.push(...requiredPacks(o)) });
   assert.deepEqual(req, []);
@@ -385,7 +482,7 @@ test('RTXManager proxy and model are retained, its control fields survive and re
   );
 });
 
-function externalNr(t) {
+function externalNr(t, { link = true } = {}) {
   const f = fixture(t);
   const model = writeNr(path.join(f.bin, 'nvngx_dlssnr.dll'), '310.9.0.0', 120);
   const compatible = writeNr(path.join(path.dirname(f.src), 'streamline/nvngx_dlssnr.dll'));
@@ -404,7 +501,9 @@ function externalNr(t) {
   fs.writeFileSync(control, originalControl);
   const config = { neuralMode: 'latest_compatible', neuralModelId: 'custom-' + nextHash.slice(0, 12),
     mfgMode: 'x4', gpuName: 'NVIDIA GeForce RTX 4070 Laptop GPU' };
-  return { ...f, compatible, model, modelHash, nextHash, original, owner, record, originalReceipt, control, originalControl, config };
+  const result = { ...f, compatible, model, modelHash, nextHash, original, owner, record, originalReceipt, control, originalControl, config };
+  if (link) linkLegacyModel(result);
+  return result;
 }
 
 test('channels without Kuro resources support reviewed adjacent-only NR and FG install, reapply and restore', async t => {
@@ -536,14 +635,26 @@ test('missing official index refuses restoring legacy runtime backups', async t 
   assert.ok(require('../src/core/backend-manager').readManifest(f.dir));
 });
 
+function syncLegacyControlHash(f) {
+  const manifestPath = path.join(f.dir, '_DLSS5_Backup/manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  manifest.rtxControlHash = digest(f.control, 'sha256');
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+}
+
 test('standalone hardware presets translate enums, preserve unrelated controls and never change launcher assets', async t => {
-  const f = externalNr(t);
+  const f = externalNr(t, { link: false });
   let beforeInstall;
   for (const [hardwareProfile, scale] of [['rtx40_laptop', 75], ['rtx40_desktop', 100], ['rtx50_desktop', 100]]) {
     const old = JSON.parse(fs.readFileSync(f.control));
     fs.writeFileSync(f.control, JSON.stringify({ ...old, dlss5ResolutionScale: 42,
       dlss5UiCorrection: 2, dlss5CharacterMask: true, dlss5Boost: true, customHotkey: 115 }));
-    beforeInstall ??= fs.readFileSync(f.control, 'utf8');
+    if (!beforeInstall) {
+      beforeInstall = fs.readFileSync(f.control, 'utf8');
+      linkLegacyModel(f);
+    } else {
+      syncLegacyControlHash(f);
+    }
     await f.configure({ ...f.config, mfgMode: undefined, hardwareProfile });
     const saved = JSON.parse(fs.readFileSync(f.control));
     assert.equal(saved.dlss5ResolutionScale, scale);
@@ -677,7 +788,7 @@ test('the shared Win32 game lock prevents overlapping confirmations', { skip: pr
 });
 
 test('restore can complete an interrupted first switch from the original model and ownership snapshots', async t => {
-  const f = externalNr(t);
+  const f = externalNr(t, { link: false });
   const folder = '_DLSS5_Backup/.transactions/1234-abcd';
   fs.mkdirSync(path.join(f.dir, folder), {recursive:true});
   const files = [f.owner, f.model].map((file, i) => {
@@ -751,6 +862,7 @@ test('migrating a legacy standalone profile preserves tuning until the resource 
     dlss5HookStage:1, dlss5PassCount:3, dlss5UpsampleFilter:1, dlss5UiCorrection:2};
   const read = () => JSON.parse(fs.readFileSync(f.control));
   fs.writeFileSync(f.control,JSON.stringify({...read(),...adjustments}));
+  syncLegacyControlHash(f);
   const options = {...f.config,resourceTier:'saving',autoResourceTier:'saving'};
   await f.configure({...options,resourcePreset:'auto'});
   const migrated = read();
@@ -766,6 +878,7 @@ test('NR reapply preserves user tuning and dynamic targets; an explicit reset ru
     dlss5CharacterMask: true, dlss5Model: 2, dlss5ToneIntensity: 1.7, dlss5Boost: true,
     dlss5LaterModel: 1, dynamicTargetFrameRate: 144, dynamicExperimental56: true };
   fs.writeFileSync(f.control, JSON.stringify(tuned));
+  syncLegacyControlHash(f);
   await f.configure({...f.config, mfgMode:'dynamic'});
   const again = JSON.parse(fs.readFileSync(f.control));
   for (const name of ['dlss5ResolutionScale','dlss5CharacterMask','dlss5Model','dlss5ToneIntensity',
@@ -841,6 +954,7 @@ for(const missingIndex of [false,true])test(`external verified loader and receip
   fs.copyFileSync(f.src,proxy);fs.mkdirSync(path.dirname(receipt));
   const original=JSON.stringify({backend:'rtx40mfg',proxy:'version.dll',hashes:{'version.dll':f.srcHash},other:'preserved'},null,4);
   fs.writeFileSync(receipt,original);
+  linkLegacyProxy(f,{proxy,receipt});
   const next=selectedEngine(t,f);
   const request={kind:'enhanced',config:{mfgPackageId:'',mfgMode:'x3'}};
   const work=()=>f.configure(request.config);
@@ -898,6 +1012,7 @@ test('a failed proxy upgrade rolls back its external receipt and restore preserv
   fs.copyFileSync(f.src,proxy);fs.mkdirSync(path.dirname(receipt));
   const original=JSON.stringify({backend:'rtx40mfg',proxy:'version.dll',hashes:{'version.dll':f.srcHash}});
   fs.writeFileSync(receipt,original);
+  const initialManifest=linkLegacyProxy(f,{proxy,receipt});
   const next=selectedEngine(t,f),copy=apply.copyTracked;
   const failure=t.mock.method(apply,'copyTracked',async(...args)=>{
     if(args[3]===proxy)throw Error('injected proxy write error');
@@ -907,7 +1022,7 @@ test('a failed proxy upgrade rolls back its external receipt and restore preserv
   failure.mock.restore();
   assert.equal(fs.readFileSync(receipt,'utf8'),original);
   assert.equal(digest(proxy,'sha256'),f.srcHash);
-  assert.equal(require('../src/core/backend-manager').readManifest(f.dir),null);
+  assert.deepEqual(require('../src/core/backend-manager').readManifest(f.dir),initialManifest);
   await f.configure({mfgPackageId:next.packageId,mfgMode:'x3'});
   fs.writeFileSync(proxy,'later external engine');
   const later=JSON.stringify({backend:'rtx40mfg',proxy:'version.dll',hashes:{'version.dll':digest(proxy,'sha256')}});
@@ -936,4 +1051,797 @@ test('diagnostic edits refuse unowned no-index settings, protected files and unr
   });
   await assert.rejects(f.configure(config),/界面设置/);
   assert.equal(fs.existsSync(path.join(f.bin,'version.dll')),false,'the complete write transaction rolls back');
+});
+
+test('fresh install refuses RTXManager proxy, receipt, and shared configs with zero writes (with and without official index)', async t => {
+  for (const missingIndex of [false, true]) {
+    const f = fixture(t);
+    if (missingIndex) fs.unlinkSync(path.join(f.root, 'LocalGameResources.json'));
+    const proxy = path.join(f.bin, 'version.dll');
+    const receipt = path.join(f.bin, '.rtx-fg-v3/install.json');
+    const control = path.join(f.bin, 'RTXMFG-Universal.json');
+    const ui = path.join(f.bin, 'RTX40MFG-UI.ini');
+    fs.copyFileSync(f.src, proxy);
+    fs.mkdirSync(path.dirname(receipt), { recursive: true });
+    fs.writeFileSync(receipt, JSON.stringify({
+      backend: 'rtx40mfg',
+      proxy: 'version.dll',
+      hashes: { 'version.dll': f.srcHash, 'RTXMFG-Universal.json': digest(fs.writeFileSync(control, '{"multiplier":4,"followGame":false,"mode":"fixed"}') || control, 'sha256') }
+    }, null, 2));
+    fs.writeFileSync(ui, '[Diagnostics]\nLogging=0\n');
+    const before = snapshotTree(f.dir);
+    const req = { kind: 'enhanced', config: { mfgMode: 'x3' } };
+    const work = () => f.configure(req.config);
+    // Same hash as NeuralFrame's own DLL still cannot bypass fresh-install conflict.
+    await assert.rejects(work, /RTXManager/);
+    await assert.rejects(f.review.run(f.dir, req, work), /RTXManager/);
+    await assert.rejects(f.configure({ neuralMode: 'off', neuralModelId: '310.8.SF-v2', rememberNeuralModelOnly: true }), /RTXManager/);
+    // Direct preview-layer write attempts to shared config/receipt are blocked.
+    for (const target of [control, ui, proxy, receipt]) {
+      await assert.rejects(f.review.run(f.dir, { kind: 'enhanced' }, () => preview.fs.writeFileSync(target, 'overwrite')), /RTXManager|归属记录/);
+    }
+    assert.deepEqual(snapshotTree(f.dir), before);
+    assert.equal(fs.existsSync(path.join(f.dir, '_DLSS5_Backup')), false);
+  }
+});
+
+test('fresh install refuses RTXManager model, ownership receipt, and shared control even with identical model hash', async t => {
+  for (const missingIndex of [false, true]) {
+    const f = externalNr(t, { link: false });
+    if (missingIndex) fs.unlinkSync(path.join(f.root, 'LocalGameResources.json'));
+    const sameModelId = 'custom-' + f.modelHash.slice(0, 12);
+    const before = snapshotTree(f.dir);
+    const config = { neuralMode: 'latest_compatible', neuralModelId: sameModelId, mfgMode: 'x3', gpuName: 'NVIDIA GeForce RTX 4070 Laptop GPU' };
+    await assert.rejects(f.configure(config), /RTXManager/);
+    await assert.rejects(f.review.run(f.dir, { kind: 'enhanced', config }, () => f.configure(config)), /RTXManager/);
+    await assert.rejects(f.configure({ mfgMode: 'x3' }), /RTXManager/);
+    await assert.rejects(f.review.run(f.dir, { kind: 'enhanced' }, () => preview.fs.writeFileSync(f.control, '{}')), /RTXManager/);
+    await assert.rejects(f.review.run(f.dir, { kind: 'enhanced' }, () => preview.fs.writeFileSync(f.owner, '{}')), /RTXManager|归属记录/);
+    assert.deepEqual(snapshotTree(f.dir), before);
+    assert.equal(fs.existsSync(path.join(f.dir, '_DLSS5_Backup')), false);
+  }
+});
+
+test('corrupt, unreadable, unknown, or incomplete RTXManager receipts and ordinary NeuralFrame manifests stay blocked', async t => {
+  const f = fixture(t);
+  const proxy = path.join(f.bin, 'version.dll');
+  const receipt = path.join(f.bin, '.rtx-fg-v3/install.json');
+  const control = path.join(f.bin, 'RTXMFG-Universal.json');
+  fs.copyFileSync(f.src, proxy);
+  fs.writeFileSync(control, '{"followGame":false,"mode":"fixed","multiplier":4}');
+  fs.mkdirSync(path.dirname(receipt), { recursive: true });
+  // 1. Corrupt engine receipt JSON
+  fs.writeFileSync(receipt, '{broken');
+  let before = snapshotTree(f.dir);
+  await assert.rejects(f.configure({ mfgMode: 'x3' }), /RTXManager/);
+  await assert.rejects(f.review.run(f.dir, { kind: 'enhanced' }, () => preview.fs.writeFileSync(control, '{}')), /RTXManager/);
+  assert.deepEqual(snapshotTree(f.dir), before);
+  // 2. Unknown backend / traversal hash key in engine receipt
+  fs.writeFileSync(receipt, JSON.stringify({ backend: 'other', proxy: 'version.dll', hashes: { '../evil.dll': f.srcHash } }));
+  before = snapshotTree(f.dir);
+  await assert.rejects(f.configure({ mfgMode: 'x3' }), /RTXManager/);
+  assert.deepEqual(snapshotTree(f.dir), before);
+  // 3. Valid engine receipt + ordinary NeuralFrame manifest without rtxProxySwap
+  const validReceipt = JSON.stringify({ backend: 'rtx40mfg', proxy: 'version.dll', hashes: { 'version.dll': f.srcHash } });
+  fs.writeFileSync(receipt, validReceipt);
+  const manifestPath = path.join(f.dir, '_DLSS5_Backup/manifest.json');
+  fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+  fs.writeFileSync(manifestPath, JSON.stringify({
+    version: 1,
+    backupPrefix: 'originals/' + crypto.randomUUID(),
+    route: 'wuwa-proxy',
+    game: { dir: f.dir, exe: path.relative(f.dir, path.join(f.bin, 'Client-Win64-Shipping.exe')), api: 'dxgi' },
+    added: [path.relative(f.dir, proxy)],
+    replaced: [],
+    addedDirs: [],
+    reshade: { installedByUs: false, file: null, filesAdded: [] },
+    mfgLoader: { version: mfg.MFG_UNLOCKERS.asiPlugin.version, packageId: null, sha256: f.srcHash },
+    rtxControlHash: digest(control, 'sha256')
+  }));
+  before = snapshotTree(f.dir);
+  await assert.rejects(f.configure({ mfgMode: 'x3' }), /RTXManager/);
+  assert.deepEqual(snapshotTree(f.dir), before);
+  // 4. Corrupt model receipt blocks writes with zero changes
+  fs.unlinkSync(receipt);
+  fs.unlinkSync(manifestPath);
+  const owner = path.join(f.bin, '.rtx-fg-nr/ownership.json');
+  const model = writeNr(path.join(f.bin, 'nvngx_dlssnr.dll'));
+  fs.mkdirSync(path.dirname(owner), { recursive: true });
+  fs.writeFileSync(owner, '{"schema":1,"installed":"bad"}');
+  before = snapshotTree(f.dir);
+  await assert.rejects(f.configure({ mfgMode: 'x3' }), /RTXManager/);
+  await assert.rejects(f.review.run(f.dir, { kind: 'enhanced' }, () => preview.fs.writeFileSync(model, 'x')), /RTXManager/);
+  assert.deepEqual(snapshotTree(f.dir), before);
+});
+
+test('signed RTXManager version.dll without receipt is blocked on fresh install', async t => {
+  const f = fixture(t);
+  const rtxHash = require('../src/core/wuwa-rtx-ownership').RTX_PROXY_HASH;
+  const engines = require('../src/core/engine-packages');
+  const proxy = path.join(f.bin, 'version.dll');
+  fs.copyFileSync(f.src, proxy);
+  const realIdentify = engines.identify;
+  const realResolve = engines.resolve;
+  t.mock.method(engines, 'identify', (component, hash, userDataDir) =>
+    hash === rtxHash ? { verified: true, compatible: true, version: '1.7.0.1145', capabilities: { neuralStrengths: true } } : realIdentify(component, hash, userDataDir));
+  t.mock.method(engines, 'resolve', async (options) => ({ ...(await realResolve(options)), sha256: rtxHash }));
+  const origAsi = mfg.MFG_UNLOCKERS.asiPlugin;
+  mfg.MFG_UNLOCKERS = { ...mfg.MFG_UNLOCKERS, asiPlugin: { ...origAsi, sha256: rtxHash } };
+  const origHash = crypto.createHash;
+  t.mock.method(crypto, 'createHash', (alg) => {
+    const h = origHash.call(crypto, alg);
+    if (alg === 'sha256') {
+      const chunks = [];
+      const realUpdate = h.update.bind(h);
+      const realDigest = h.digest.bind(h);
+      h.update = (data, enc) => { chunks.push(Buffer.isBuffer(data) ? data : Buffer.from(data, enc)); return realUpdate(data, enc); };
+      h.digest = (enc) => Buffer.concat(chunks).equals(fs.readFileSync(f.src)) ? rtxHash : realDigest(enc);
+    }
+    return h;
+  });
+  await assert.rejects(f.configure({ mfgMode: 'x3' }), /RTXManager/);
+  assert.equal(fs.existsSync(path.join(f.dir, '_DLSS5_Backup')), false);
+});
+
+test('legacy proxy linkage cannot expand to model and legacy model linkage cannot expand to proxy', async t => {
+  // Part A: valid legacy proxy + unlinked external model receipt
+  {
+    const f = externalNr(t, { link: false });
+    const proxy = path.join(f.bin, 'version.dll');
+    const receipt = path.join(f.bin, '.rtx-fg-v3/install.json');
+    fs.mkdirSync(path.dirname(receipt), { recursive: true });
+    const originalReceipt = JSON.stringify({ backend: 'rtx40mfg', proxy: 'version.dll', hashes: { 'version.dll': f.srcHash } }, null, 2);
+    fs.writeFileSync(receipt, originalReceipt);
+    linkLegacyProxy(f, { proxy, receipt, control: f.control });
+    const ownerBefore = fs.readFileSync(f.owner, 'utf8');
+    const modelBefore = digest(f.model, 'sha256');
+    const controlBefore = fs.readFileSync(f.control, 'utf8');
+    await assert.rejects(f.configure(f.config), /RTXManager/);
+    assert.equal(fs.readFileSync(f.owner, 'utf8'), ownerBefore);
+    assert.equal(digest(f.model, 'sha256'), modelBefore);
+    assert.equal(fs.readFileSync(f.control, 'utf8'), controlBefore);
+    await apply.restore(f.dir);
+    assert.equal(fs.readFileSync(f.owner, 'utf8'), ownerBefore);
+    assert.equal(digest(f.model, 'sha256'), modelBefore);
+    assert.equal(fs.readFileSync(f.control, 'utf8'), controlBefore);
+    assert.equal(fs.readFileSync(receipt, 'utf8'), originalReceipt);
+  }
+  // Part B: valid legacy model + unlinked external engine receipt
+  {
+    const f = externalNr(t, { link: true });
+    const receipt = path.join(f.bin, '.rtx-fg-v3/install.json');
+    const ui = path.join(f.bin, 'RTX40MFG-UI.ini');
+    fs.mkdirSync(path.dirname(receipt), { recursive: true });
+    const engineReceipt = JSON.stringify({ backend: 'rtx40mfg', proxy: 'version.dll', hashes: { 'version.dll': f.srcHash } }, null, 2);
+    fs.writeFileSync(receipt, engineReceipt);
+    fs.writeFileSync(ui, '[Diagnostics]\nLogging=0\n');
+    const next = selectedEngine(t, f);
+    const controlBefore = fs.readFileSync(f.control, 'utf8');
+    await assert.rejects(f.configure({ mfgPackageId: next.packageId, mfgMode: 'x3' }), /RTXManager/);
+    await assert.rejects(f.configure({ mfgAdvanced: { diagnosticLogging: true } }), /RTXManager/);
+    assert.equal(fs.readFileSync(receipt, 'utf8'), engineReceipt);
+    assert.equal(fs.readFileSync(ui, 'utf8'), '[Diagnostics]\nLogging=0\n');
+    assert.equal(fs.readFileSync(f.control, 'utf8'), controlBefore);
+    await apply.restore(f.dir);
+    assert.equal(fs.readFileSync(receipt, 'utf8'), engineReceipt);
+    assert.equal(fs.readFileSync(ui, 'utf8'), '[Diagnostics]\nLogging=0\n');
+    assert.equal(fs.readFileSync(f.control, 'utf8'), controlBefore);
+  }
+});
+
+test('external RTXManager intervention between preview and confirm aborts with zero overwrites', async t => {
+  // Fresh preview -> RTXManager drops engine receipt + loader before confirm
+  {
+    const f = fixture(t);
+    const req = { kind: 'enhanced', config: { mfgMode: 'x3' } };
+    const work = () => f.configure(req.config);
+    const { preview: plan } = await f.review.run(f.dir, req, work);
+    const proxy = path.join(f.bin, 'version.dll');
+    const receipt = path.join(f.bin, '.rtx-fg-v3/install.json');
+    const control = path.join(f.bin, 'RTXMFG-Universal.json');
+    fs.copyFileSync(f.src, proxy);
+    fs.mkdirSync(path.dirname(receipt), { recursive: true });
+    fs.writeFileSync(receipt, JSON.stringify({ backend: 'rtx40mfg', proxy: 'version.dll', hashes: { 'version.dll': f.srcHash } }));
+    fs.writeFileSync(control, '{"followGame":false,"mode":"fixed","multiplier":4}');
+    const afterExternal = snapshotTree(f.dir);
+    await assert.rejects(f.review.run(f.dir, req, work, plan.token), /RTXManager/);
+    assert.deepEqual(snapshotTree(f.dir), afterExternal);
+  }
+  // Legacy model-linked preview -> external tool modifies model + receipt before confirm
+  {
+    const f = externalNr(t, { link: true });
+    const req = { kind: 'enhanced', config: f.config };
+    const work = () => f.configure(req.config);
+    const { preview: plan } = await f.review.run(f.dir, req, work);
+    fs.writeFileSync(f.model, 'external update');
+    fs.writeFileSync(f.owner, JSON.stringify({ ...f.record, installed: digest(f.model, 'sha256') }));
+    const afterExternal = snapshotTree(f.dir);
+    await assert.rejects(f.review.run(f.dir, req, work, plan.token), /归属记录已变化/);
+    assert.deepEqual(snapshotTree(f.dir), afterExternal);
+  }
+});
+
+test('wrong target manifest or scan exe never unlocks RTXManager legacy linkage', async t => {
+  const f = externalNr(t, { link: false });
+  const manifest = linkLegacyModel(f);
+  manifest.game.exe = 'Wuthering Waves Game/Wuthering Waves.exe';
+  fs.writeFileSync(path.join(f.dir, '_DLSS5_Backup/manifest.json'), JSON.stringify(manifest, null, 2));
+  const before = snapshotTree(f.dir);
+  await assert.rejects(f.configure(f.config), /RTXManager/);
+  assert.deepEqual(snapshotTree(f.dir), before);
+  // Restore must not touch RTXManager files when manifest targets a different exe
+  await apply.restore(f.dir);
+  assert.equal(digest(f.model, 'sha256'), f.modelHash);
+  assert.equal(fs.readFileSync(f.owner, 'utf8'), f.originalReceipt);
+  assert.equal(fs.readFileSync(f.control, 'utf8'), f.originalControl);
+  // Wrong scan.chosen.path is also rejected before any writes
+  const wrongScan = { chosen: { path: path.join(f.root, 'Wuthering Waves.exe'), bitness: 64, api: 'dxgi', apiLabel: 'DirectX 12' } };
+  await assert.rejects(wuwa.configure(f.dir, f.root, wrongScan, { hardwareProfile: 'rtx40_laptop', mfgMode: 'x3' }, () => {}), /Client-Win64-Shipping\.exe/);
+});
+
+test('unrelated files remain unaffected by RTXManager ownership checks and normal installs', async t => {
+  const f = fixture(t);
+  const unrelated = writePe(path.join(f.bin, 'custom-user-mod.dll'));
+  const unrelatedHash = digest(unrelated, 'sha256');
+  const receipt = path.join(f.bin, '.rtx-fg-v3/install.json');
+  fs.mkdirSync(path.dirname(receipt), { recursive: true });
+  fs.writeFileSync(receipt, '{invalid');
+  const isProtected = wuwa.protectedComponentFiles(f.root);
+  assert.equal(isProtected(unrelated), false);
+  assert.equal(isProtected(path.join(f.bin, 'version.dll')), true);
+  assert.equal(isProtected(path.join(f.bin, 'RTXMFG-Universal.json')), true);
+  assert.equal(isProtected(path.join(f.bin, 'RTX40MFG-UI.ini')), true);
+  assert.equal(isProtected(receipt), true);
+  // Clean up corrupt receipt and verify normal conflict-free install/restore preserves unrelated file.
+  fs.rmSync(path.dirname(receipt), { recursive: true, force: true });
+  await f.configure({ mfgMode: 'x3' });
+  assert.equal(digest(unrelated, 'sha256'), unrelatedHash);
+  await apply.restore(f.dir);
+  assert.equal(digest(unrelated, 'sha256'), unrelatedHash);
+  // If RTXManager later drops a model receipt over an existing normal install, restore cleans only NeuralFrame's loader.
+  await f.configure({ mfgMode: 'x3' });
+  const control = path.join(f.bin, 'RTXMFG-Universal.json');
+  const rtxControl = fs.readFileSync(control, 'utf8');
+  const owner = path.join(f.bin, '.rtx-fg-nr/ownership.json');
+  const model = writeNr(path.join(f.bin, 'nvngx_dlssnr.dll'));
+  fs.mkdirSync(path.dirname(owner), { recursive: true });
+  fs.writeFileSync(owner, '{}');
+  await apply.restore(f.dir);
+  assert.equal(fs.existsSync(path.join(f.bin, 'version.dll')), false);
+  assert.equal(fs.readFileSync(control, 'utf8'), rtxControl);
+  assert.equal(fs.existsSync(model), true);
+  assert.equal(fs.existsSync(owner), true);
+  assert.equal(digest(unrelated, 'sha256'), unrelatedHash);
+});
+
+function linkLegacyControlOnly(f, { proxy, receipt, control, proxyHash = digest(proxy, 'sha256') }) {
+  const backupPrefix = 'originals/' + crypto.randomUUID();
+  const exe = path.join(f.bin, 'Client-Win64-Shipping.exe');
+  const controlRel = path.relative(f.dir, control);
+  const replaced = [
+    { rel: controlRel, kind: 'config', originalSha256: writeBackupFile(f.dir, backupPrefix, control, controlRel) }
+  ];
+  const manifest = {
+    version: 1,
+    backupPrefix,
+    date: new Date().toISOString(),
+    route: 'wuwa-proxy',
+    game: { dir: f.dir, exe: path.relative(f.dir, exe), api: 'dxgi' },
+    added: [],
+    replaced,
+    addedDirs: [],
+    reshade: { installedByUs: false, file: null, filesAdded: [] },
+    mfgLoader: { version: mfg.MFG_UNLOCKERS.asiPlugin.version, packageId: null, sha256: proxyHash },
+    rtxControlHash: digest(control, 'sha256')
+  };
+  const manifestPath = path.join(f.dir, '_DLSS5_Backup/manifest.json');
+  fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+  return manifest;
+}
+
+test('legacy control-only linkage allows control reconfigure and exact byte restore without touching proxy or receipt (with and without official index)', async t => {
+  for (const missingIndex of [false, true]) {
+    const f = fixture(t);
+    if (missingIndex) fs.unlinkSync(path.join(f.root, 'LocalGameResources.json'));
+    const proxy = path.join(f.bin, 'version.dll');
+    const receipt = path.join(f.bin, '.rtx-fg-v3/install.json');
+    const control = path.join(f.bin, 'RTXMFG-Universal.json');
+    const ui = path.join(f.bin, 'RTX40MFG-UI.ini');
+    fs.copyFileSync(f.src, proxy);
+    const originalControl = '{"followGame":false,"mode":"fixed","multiplier":4,"custom":1}';
+    fs.writeFileSync(control, originalControl);
+    fs.mkdirSync(path.dirname(receipt), { recursive: true });
+    const originalReceipt = JSON.stringify({ backend: 'rtx40mfg', proxy: 'version.dll', hashes: { 'version.dll': f.srcHash } }, null, 2);
+    fs.writeFileSync(receipt, originalReceipt);
+    const originalUi = '[Diagnostics]\nLogging=0\n';
+    fs.writeFileSync(ui, originalUi);
+    linkLegacyControlOnly(f, { proxy, receipt, control });
+    const next = selectedEngine(t, f);
+    const modelSource = writeNr(path.join(path.dirname(f.src), 'streamline/nvngx_dlssnr.dll'));
+    const modelId = 'custom-' + digest(modelSource, 'sha256').slice(0, 12);
+
+    // Forbidden expansions stay blocked with zero writes.
+    const beforeBlocked = snapshotTree(f.dir);
+    await assert.rejects(f.configure({ mfgPackageId: next.packageId, mfgMode: 'x2' }), /RTXMFG-Universal\.json/);
+    await assert.rejects(f.configure({ mfgAdvanced: { diagnosticLogging: true } }), /RTX40MFG-UI\.ini/);
+    await assert.rejects(f.configure({ neuralMode: 'latest_compatible', neuralModelId: modelId, gpuName: 'NVIDIA GeForce RTX 4070 Laptop GPU' }), /nvngx_dlssnr\.dll/);
+    assert.deepEqual(snapshotTree(f.dir), beforeBlocked);
+
+    // Control reconfigure works via preview + confirm and leaves proxy/receipt/UI untouched.
+    const req = { kind: 'enhanced', config: { mfgMode: 'x2' } };
+    const work = () => f.configure(req.config);
+    const { preview: plan } = await f.review.run(f.dir, req, work);
+    assert.deepEqual(plan.rows.filter(r => r.action !== 'keep').map(r => path.basename(r.rel)), ['RTXMFG-Universal.json']);
+    await f.review.run(f.dir, req, work, plan.token);
+    assert.deepEqual(JSON.parse(fs.readFileSync(control, 'utf8')), { ...JSON.parse(originalControl), multiplier: 2 });
+    assert.equal(digest(proxy, 'sha256'), f.srcHash);
+    assert.equal(fs.readFileSync(receipt, 'utf8'), originalReceipt);
+    assert.equal(fs.readFileSync(ui, 'utf8'), originalUi);
+
+    // Direct control reconfigure also works.
+    await f.configure({ mfgMode: 'x3' });
+    assert.equal(JSON.parse(fs.readFileSync(control, 'utf8')).multiplier, 3);
+
+    // Reviewed restore restores control byte-for-byte without touching proxy/receipt/UI.
+    const restoreWork = () => apply.restore(f.dir);
+    const removal = await f.review.run(f.dir, { kind: 'restore' }, restoreWork);
+    assert.deepEqual(removal.preview.rows.filter(r => r.action !== 'keep').map(r => path.basename(r.rel)), ['RTXMFG-Universal.json']);
+    await f.review.run(f.dir, { kind: 'restore' }, restoreWork, removal.preview.token);
+    assert.equal(fs.readFileSync(control, 'utf8'), originalControl);
+    assert.equal(digest(proxy, 'sha256'), f.srcHash);
+    assert.equal(fs.readFileSync(receipt, 'utf8'), originalReceipt);
+    assert.equal(fs.readFileSync(ui, 'utf8'), originalUi);
+    assert.equal(require('../src/core/backend-manager').readManifest(f.dir), null);
+  }
+});
+
+test('legacy control-only rejects external edits, bad backups, and wrong target without overwriting', async t => {
+  const f = fixture(t);
+  const proxy = path.join(f.bin, 'version.dll');
+  const receipt = path.join(f.bin, '.rtx-fg-v3/install.json');
+  const control = path.join(f.bin, 'RTXMFG-Universal.json');
+  fs.copyFileSync(f.src, proxy);
+  const originalControl = '{"followGame":false,"mode":"fixed","multiplier":4}';
+  fs.writeFileSync(control, originalControl);
+  fs.mkdirSync(path.dirname(receipt), { recursive: true });
+  fs.writeFileSync(receipt, JSON.stringify({ backend: 'rtx40mfg', proxy: 'version.dll', hashes: { 'version.dll': f.srcHash } }, null, 2));
+  const manifest = linkLegacyControlOnly(f, { proxy, receipt, control });
+
+  // External edit to control file blocks direct, preview, and preserves file on restore.
+  const externalControl = '{"followGame":false,"mode":"fixed","multiplier":5,"external":true}';
+  fs.writeFileSync(control, externalControl);
+  let before = snapshotTree(f.dir);
+  await assert.rejects(f.configure({ mfgMode: 'x2' }), /RTXMFG-Universal\.json 已被外部工具修改/);
+  await assert.rejects(f.review.run(f.dir, { kind: 'enhanced', config: { mfgMode: 'x2' } }, () => f.configure({ mfgMode: 'x2' })), /RTXMFG-Universal\.json 已被外部工具修改/);
+  assert.deepEqual(snapshotTree(f.dir), before);
+  await apply.restore(f.dir);
+  assert.equal(fs.readFileSync(control, 'utf8'), externalControl);
+
+  // Missing backup disqualifies control-only linkage.
+  fs.writeFileSync(control, originalControl);
+  fs.mkdirSync(path.join(f.dir, '_DLSS5_Backup'), { recursive: true });
+  fs.writeFileSync(path.join(f.dir, '_DLSS5_Backup/manifest.json'), JSON.stringify(manifest, null, 2));
+  const backupFile = apply.originalPath(f.dir, manifest, manifest.replaced[0].rel);
+  fs.unlinkSync(backupFile);
+  before = snapshotTree(f.dir);
+  await assert.rejects(f.configure({ mfgMode: 'x2' }), /RTXManager/);
+  assert.deepEqual(snapshotTree(f.dir), before);
+});
+
+test('legacy rtxProxySwap rejects external RTXMFG-Universal.json edits on direct, preview, and confirm while restore keeps external change', async t => {
+  const f = fixture(t);
+  const proxy = path.join(f.bin, 'version.dll');
+  const receipt = path.join(f.bin, '.rtx-fg-v3/install.json');
+  const control = path.join(f.bin, 'RTXMFG-Universal.json');
+  fs.copyFileSync(f.src, proxy);
+  const initialControl = '{"followGame":false,"mode":"fixed","multiplier":4,"keep":1}';
+  fs.writeFileSync(control, initialControl);
+  fs.mkdirSync(path.dirname(receipt), { recursive: true });
+  const initialReceipt = JSON.stringify({ backend: 'rtx40mfg', proxy: 'version.dll', hashes: { 'version.dll': f.srcHash } }, null, 2);
+  fs.writeFileSync(receipt, initialReceipt);
+  linkLegacyProxy(f, { proxy, receipt, control });
+
+  // Preview before external edit -> external edit -> confirm must reject.
+  const req = { kind: 'enhanced', config: { mfgMode: 'x2' } };
+  const work = () => f.configure(req.config);
+  const { preview: plan } = await f.review.run(f.dir, req, work);
+  const externalControl = '{"followGame":false,"mode":"fixed","multiplier":6,"externalEdit":true}';
+  fs.writeFileSync(control, externalControl);
+  const afterExternal = snapshotTree(f.dir);
+  await assert.rejects(f.review.run(f.dir, req, work, plan.token), /RTXMFG-Universal\.json 已被外部工具修改/);
+  await assert.rejects(f.review.run(f.dir, req, work), /RTXMFG-Universal\.json 已被外部工具修改/);
+  await assert.rejects(f.configure({ mfgMode: 'x2' }), /RTXMFG-Universal\.json 已被外部工具修改/);
+  assert.deepEqual(snapshotTree(f.dir), afterExternal);
+
+  // Restore keeps externally modified control while restoring proxy & receipt.
+  await apply.restore(f.dir);
+  assert.equal(fs.readFileSync(control, 'utf8'), externalControl);
+  assert.equal(digest(proxy, 'sha256'), f.srcHash);
+  assert.equal(fs.readFileSync(receipt, 'utf8'), initialReceipt);
+});
+
+test('dual external receipts preserve exact restore for valid legacy model and control-only combinations', async t => {
+  // Case A: valid rtxModelSwap + valid proxyControlOnly (no rtxProxySwap) -> restores model, owner, and control; preserves proxy/receipt/UI
+  {
+    const f = externalNr(t, { link: false });
+    const proxy = path.join(f.bin, 'version.dll');
+    const receipt = path.join(f.bin, '.rtx-fg-v3/install.json');
+    const ui = path.join(f.bin, 'RTX40MFG-UI.ini');
+    fs.mkdirSync(path.dirname(receipt), { recursive: true });
+    const engineReceipt = JSON.stringify({ backend: 'rtx40mfg', proxy: 'version.dll', hashes: { 'version.dll': f.srcHash } }, null, 2);
+    fs.writeFileSync(receipt, engineReceipt);
+    fs.writeFileSync(ui, '[Diagnostics]\nLogging=0\n');
+    const modelManifest = linkLegacyModel(f, { withControl: true });
+    modelManifest.mfgLoader = { version: mfg.MFG_UNLOCKERS.asiPlugin.version, packageId: null, sha256: f.srcHash };
+    fs.writeFileSync(path.join(f.dir, '_DLSS5_Backup/manifest.json'), JSON.stringify(modelManifest, null, 2));
+
+    const next = selectedEngine(t, f);
+    await assert.rejects(f.configure({ mfgPackageId: next.packageId }), /RTXMFG-Universal\.json/);
+    await f.configure({ mfgMode: 'x2' });
+    assert.equal(JSON.parse(fs.readFileSync(f.control, 'utf8')).multiplier, 2);
+    await apply.restore(f.dir);
+    assert.equal(digest(f.model, 'sha256'), f.modelHash);
+    assert.equal(fs.readFileSync(f.owner, 'utf8'), f.originalReceipt);
+    assert.equal(fs.readFileSync(f.control, 'utf8'), f.originalControl);
+    assert.equal(digest(proxy, 'sha256'), f.srcHash);
+    assert.equal(fs.readFileSync(receipt, 'utf8'), engineReceipt);
+    assert.equal(fs.readFileSync(ui, 'utf8'), '[Diagnostics]\nLogging=0\n');
+  }
+  // Case B: valid rtxModelSwap (no rtxProxySwap, no proxyControlOnly) + unrelated external engine receipt -> restores model & owner; preserves proxy/receipt/UI/control
+  {
+    const f = externalNr(t, { link: true });
+    const proxy = path.join(f.bin, 'version.dll');
+    const receipt = path.join(f.bin, '.rtx-fg-v3/install.json');
+    const ui = path.join(f.bin, 'RTX40MFG-UI.ini');
+    fs.mkdirSync(path.dirname(receipt), { recursive: true });
+    const engineReceipt = JSON.stringify({ backend: 'rtx40mfg', proxy: 'version.dll', hashes: { 'version.dll': f.srcHash } }, null, 2);
+    fs.writeFileSync(receipt, engineReceipt);
+    fs.writeFileSync(ui, '[Diagnostics]\nLogging=0\n');
+    // Simulate a prior switched model so we verify exact restoration of model & ownership.
+    const manifestPath = path.join(f.dir, '_DLSS5_Backup/manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    fs.copyFileSync(f.compatible, f.model);
+    const updatedOwner = JSON.stringify({ ...f.record, installed: f.nextHash, previous: f.modelHash }, null, 2);
+    fs.writeFileSync(f.owner, updatedOwner);
+    manifest.rtxModelSwap = { ...manifest.rtxModelSwap, modelAfter: f.nextHash, receiptAfter: digest(f.owner, 'sha256') };
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+
+    await apply.restore(f.dir);
+    assert.equal(digest(f.model, 'sha256'), f.modelHash);
+    assert.equal(fs.readFileSync(f.owner, 'utf8'), f.originalReceipt);
+    assert.equal(fs.readFileSync(f.control, 'utf8'), f.originalControl);
+    assert.equal(digest(proxy, 'sha256'), f.srcHash);
+    assert.equal(fs.readFileSync(receipt, 'utf8'), engineReceipt);
+    assert.equal(fs.readFileSync(ui, 'utf8'), '[Diagnostics]\nLogging=0\n');
+  }
+});
+
+test('legacy rtxModelSwap rejects external RTXMFG-Universal.json edits and missing control hash without overwriting', async t => {
+  const f = externalNr(t, { link: true });
+  // No engine receipt exists — protection must not depend on engine.present.
+  const externalControl = '{"followGame":false,"mode":"fixed","multiplier":6,"externalModelEdit":true}';
+  fs.writeFileSync(f.control, externalControl);
+  let before = snapshotTree(f.dir);
+  await assert.rejects(f.configure({ mfgMode: 'x2' }), /RTXMFG-Universal\.json 已被外部工具修改/);
+  await assert.rejects(f.review.run(f.dir, { kind: 'enhanced', config: { mfgMode: 'x2' } }, () => f.configure({ mfgMode: 'x2' })), /RTXMFG-Universal\.json 已被外部工具修改/);
+  assert.deepEqual(snapshotTree(f.dir), before);
+  await apply.restore(f.dir);
+  assert.equal(fs.readFileSync(f.control, 'utf8'), externalControl);
+  assert.equal(digest(f.model, 'sha256'), f.modelHash);
+  assert.equal(fs.readFileSync(f.owner, 'utf8'), f.originalReceipt);
+
+  // Missing rtxControlHash on an existing RTXManager-owned control file must not allow silent overwrite.
+  const manifest = linkLegacyModel(f, { withControl: true });
+  delete manifest.rtxControlHash;
+  fs.writeFileSync(path.join(f.dir, '_DLSS5_Backup/manifest.json'), JSON.stringify(manifest, null, 2));
+  before = snapshotTree(f.dir);
+  await assert.rejects(f.configure({ mfgMode: 'x2' }), /缺少归属摘要/);
+  assert.deepEqual(snapshotTree(f.dir), before);
+});
+
+test('externally deleted paired receipt after legacy rtxModelSwap or rtxProxySwap rejects configure before any write', async t => {
+  // Model receipt deleted after legacy rtxModelSwap.
+  {
+    const f = externalNr(t, { link: true });
+    fs.unlinkSync(f.owner);
+    const before = snapshotTree(f.dir);
+    await assert.rejects(f.configure({ mfgMode: 'x2' }), /归属记录已变化/);
+    await assert.rejects(f.review.run(f.dir, { kind: 'enhanced', config: { mfgMode: 'x2' } }, () => f.configure({ mfgMode: 'x2' })), /归属记录已变化/);
+    assert.deepEqual(snapshotTree(f.dir), before);
+    // Restore stays safe and does not overwrite existing files or recreate deleted receipt.
+    await apply.restore(f.dir);
+    assert.equal(fs.existsSync(f.owner), false);
+    assert.equal(digest(f.model, 'sha256'), f.modelHash);
+    assert.equal(fs.readFileSync(f.control, 'utf8'), f.originalControl);
+  }
+  // Engine receipt deleted after legacy rtxProxySwap.
+  {
+    const f = fixture(t);
+    const proxy = path.join(f.bin, 'version.dll');
+    const receipt = path.join(f.bin, '.rtx-fg-v3/install.json');
+    const control = path.join(f.bin, 'RTXMFG-Universal.json');
+    fs.copyFileSync(f.src, proxy);
+    fs.writeFileSync(control, '{"followGame":false,"mode":"fixed","multiplier":4}');
+    fs.mkdirSync(path.dirname(receipt), { recursive: true });
+    fs.writeFileSync(receipt, JSON.stringify({ backend: 'rtx40mfg', proxy: 'version.dll', hashes: { 'version.dll': f.srcHash } }));
+    linkLegacyProxy(f, { proxy, receipt, control });
+    fs.unlinkSync(receipt);
+    const before = snapshotTree(f.dir);
+    await assert.rejects(f.configure({ mfgMode: 'x2' }), /归属记录已变化/);
+    await assert.rejects(f.review.run(f.dir, { kind: 'enhanced', config: { mfgMode: 'x2' } }, () => f.configure({ mfgMode: 'x2' })), /归属记录已变化/);
+    assert.deepEqual(snapshotTree(f.dir), before);
+    await apply.restore(f.dir);
+    assert.equal(fs.existsSync(receipt), false);
+    assert.equal(digest(proxy, 'sha256'), f.srcHash);
+    assert.equal(fs.readFileSync(control, 'utf8'), '{"followGame":false,"mode":"fixed","multiplier":4}');
+  }
+});
+
+test('engine receipt validates schema=3 and explicit absolute game_exe while remaining compatible without them', async t => {
+  const f = fixture(t);
+  const proxy = path.join(f.bin, 'version.dll');
+  const receipt = path.join(f.bin, '.rtx-fg-v3/install.json');
+  const control = path.join(f.bin, 'RTXMFG-Universal.json');
+  const exe = path.join(f.bin, 'Client-Win64-Shipping.exe');
+  fs.copyFileSync(f.src, proxy);
+  const originalControl = '{"followGame":false,"mode":"fixed","multiplier":4}';
+  fs.writeFileSync(control, originalControl);
+  fs.mkdirSync(path.dirname(receipt), { recursive: true });
+  linkLegacyControlOnly(f, { proxy, receipt, control });
+
+  // Valid schema=3 and matching absolute game_exe works.
+  fs.writeFileSync(receipt, JSON.stringify({ schema: 3, game_exe: exe, backend: 'rtx40mfg', proxy: 'version.dll', hashes: { 'version.dll': f.srcHash } }));
+  await f.configure({ mfgMode: 'x2' });
+  assert.equal(JSON.parse(fs.readFileSync(control, 'utf8')).multiplier, 2);
+
+  // Cross-game game_exe must be rejected with zero writes.
+  fs.writeFileSync(receipt, JSON.stringify({ schema: 3, game_exe: path.join(path.dirname(f.dir), 'OtherGame/Client-Win64-Shipping.exe'), backend: 'rtx40mfg', proxy: 'version.dll', hashes: { 'version.dll': f.srcHash } }));
+  let before = snapshotTree(f.dir);
+  await assert.rejects(f.configure({ mfgMode: 'x3' }), /格式版本或目标游戏路径/);
+  await assert.rejects(f.review.run(f.dir, { kind: 'enhanced', config: { mfgMode: 'x3' } }, () => f.configure({ mfgMode: 'x3' })), /格式版本或目标游戏路径/);
+  assert.deepEqual(snapshotTree(f.dir), before);
+
+  // Unknown schema values must be rejected with zero writes.
+  for (const badSchema of [2, 4, '3', null]) {
+    fs.writeFileSync(receipt, JSON.stringify({ schema: badSchema, game_exe: exe, backend: 'rtx40mfg', proxy: 'version.dll', hashes: { 'version.dll': f.srcHash } }));
+    before = snapshotTree(f.dir);
+    await assert.rejects(f.configure({ mfgMode: 'x3' }), /格式版本或目标游戏路径/);
+    assert.deepEqual(snapshotTree(f.dir), before);
+  }
+
+  // Restore historical receipt without schema or game_exe -> still compatible and restores control byte-for-byte.
+  fs.writeFileSync(receipt, JSON.stringify({ backend: 'rtx40mfg', proxy: 'version.dll', hashes: { 'version.dll': f.srcHash } }));
+  await apply.restore(f.dir);
+  assert.equal(fs.readFileSync(control, 'utf8'), originalControl);
+});
+
+test('legacy control-only with added control allows own config reconfigure and exact delete on restore, but keeps externally changed file', async t => {
+  for (const missingIndex of [false, true]) {
+    const f = fixture(t);
+    if (missingIndex) fs.unlinkSync(path.join(f.root, 'LocalGameResources.json'));
+    const proxy = path.join(f.bin, 'version.dll');
+    const receipt = path.join(f.bin, '.rtx-fg-v3/install.json');
+    const control = path.join(f.bin, 'RTXMFG-Universal.json');
+    const ui = path.join(f.bin, 'RTX40MFG-UI.ini');
+    const exe = path.join(f.bin, 'Client-Win64-Shipping.exe');
+    fs.copyFileSync(f.src, proxy);
+    fs.writeFileSync(control, '{"followGame":false,"mode":"fixed","multiplier":4}');
+    fs.mkdirSync(path.dirname(receipt), { recursive: true });
+    const engineReceipt = JSON.stringify({ schema: 3, game_exe: exe, backend: 'rtx40mfg', proxy: 'version.dll', hashes: { 'version.dll': f.srcHash } });
+    fs.writeFileSync(receipt, engineReceipt);
+    fs.writeFileSync(ui, '[Diagnostics]\nLogging=0\n');
+    const manifestPath = path.join(f.dir, '_DLSS5_Backup/manifest.json');
+    fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+    fs.writeFileSync(manifestPath, JSON.stringify({
+      version: 1,
+      backupPrefix: 'originals/' + crypto.randomUUID(),
+      date: new Date().toISOString(),
+      route: 'wuwa-proxy',
+      game: { dir: f.dir, exe: path.relative(f.dir, exe), api: 'dxgi' },
+      added: [path.relative(f.dir, control)],
+      replaced: [],
+      addedDirs: [],
+      reshade: { installedByUs: false, file: null, filesAdded: [] },
+      mfgLoader: { version: mfg.MFG_UNLOCKERS.asiPlugin.version, packageId: null, sha256: f.srcHash },
+      rtxControlHash: digest(control, 'sha256')
+    }, null, 2));
+
+    // Proxy/UI/model expansion stays blocked.
+    const next = selectedEngine(t, f);
+    const modelSource = writeNr(path.join(path.dirname(f.src), 'streamline/nvngx_dlssnr.dll'));
+    const modelId = 'custom-' + digest(modelSource, 'sha256').slice(0, 12);
+    const beforeBlocked = snapshotTree(f.dir);
+    await assert.rejects(f.configure({ mfgPackageId: next.packageId }), /RTXMFG-Universal\.json/);
+    await assert.rejects(f.configure({ mfgAdvanced: { diagnosticLogging: true } }), /RTX40MFG-UI\.ini/);
+    await assert.rejects(f.configure({ neuralMode: 'latest_compatible', neuralModelId: modelId, gpuName: 'NVIDIA GeForce RTX 4070 Laptop GPU' }), /nvngx_dlssnr\.dll/);
+    assert.deepEqual(snapshotTree(f.dir), beforeBlocked);
+
+    // Reconfigure works via preview + confirm without touching proxy/receipt/UI.
+    const req = { kind: 'enhanced', config: { mfgMode: 'x2' } };
+    const work = () => f.configure(req.config);
+    const { preview: plan } = await f.review.run(f.dir, req, work);
+    assert.deepEqual(plan.rows.filter(r => r.action !== 'keep').map(r => path.basename(r.rel)), ['RTXMFG-Universal.json']);
+    await f.review.run(f.dir, req, work, plan.token);
+    assert.equal(JSON.parse(fs.readFileSync(control, 'utf8')).multiplier, 2);
+    assert.equal(digest(proxy, 'sha256'), f.srcHash);
+    assert.equal(fs.readFileSync(receipt, 'utf8'), engineReceipt);
+
+    // Unmodified owned control is deleted on previewed restore.
+    const restoreWork = () => apply.restore(f.dir);
+    const removal = await f.review.run(f.dir, { kind: 'restore' }, restoreWork);
+    assert.deepEqual(removal.preview.rows.filter(r => r.action !== 'keep').map(r => [path.basename(r.rel), r.action]), [['RTXMFG-Universal.json', 'remove']]);
+    await f.review.run(f.dir, { kind: 'restore' }, restoreWork, removal.preview.token);
+    assert.equal(fs.existsSync(control), false);
+    assert.equal(digest(proxy, 'sha256'), f.srcHash);
+    assert.equal(fs.readFileSync(receipt, 'utf8'), engineReceipt);
+    assert.equal(fs.readFileSync(ui, 'utf8'), '[Diagnostics]\nLogging=0\n');
+  }
+
+  // Externally modified added control cannot be overwritten or deleted.
+  {
+    const f = fixture(t);
+    const proxy = path.join(f.bin, 'version.dll');
+    const receipt = path.join(f.bin, '.rtx-fg-v3/install.json');
+    const control = path.join(f.bin, 'RTXMFG-Universal.json');
+    const exe = path.join(f.bin, 'Client-Win64-Shipping.exe');
+    fs.copyFileSync(f.src, proxy);
+    fs.writeFileSync(control, '{"followGame":false,"mode":"fixed","multiplier":4}');
+    fs.mkdirSync(path.dirname(receipt), { recursive: true });
+    fs.writeFileSync(receipt, JSON.stringify({ schema: 3, game_exe: exe, backend: 'rtx40mfg', proxy: 'version.dll', hashes: { 'version.dll': f.srcHash } }));
+    const manifestPath = path.join(f.dir, '_DLSS5_Backup/manifest.json');
+    fs.mkdirSync(path.dirname(manifestPath), { recursive: true });
+    fs.writeFileSync(manifestPath, JSON.stringify({
+      version: 1,
+      backupPrefix: 'originals/' + crypto.randomUUID(),
+      route: 'wuwa-proxy',
+      game: { dir: f.dir, exe: path.relative(f.dir, exe), api: 'dxgi' },
+      added: [path.relative(f.dir, control)],
+      replaced: [],
+      addedDirs: [],
+      reshade: { installedByUs: false, file: null, filesAdded: [] },
+      mfgLoader: { version: mfg.MFG_UNLOCKERS.asiPlugin.version, packageId: null, sha256: f.srcHash },
+      rtxControlHash: digest(control, 'sha256')
+    }, null, 2));
+    const edited = '{"followGame":false,"mode":"fixed","multiplier":5,"userEdit":true}';
+    fs.writeFileSync(control, edited);
+    const before = snapshotTree(f.dir);
+    await assert.rejects(f.configure({ mfgMode: 'x2' }), /RTXMFG-Universal\.json 已被外部工具修改/);
+    assert.deepEqual(snapshotTree(f.dir), before);
+    await apply.restore(f.dir);
+    assert.equal(fs.readFileSync(control, 'utf8'), edited);
+  }
+});
+
+test('async prep mutations during requirePayload or engine resolution abort before write and preserve external files and manifest', async t => {
+  const cases = [
+    ...['.rtx-fg-v3', '.rtx-fg-nr'].map(folder => ({
+      name: 'receipt directory replaced with a regular file during requirePayload ' + folder,
+      setup(t) {
+        const f = fixture(t);
+        return {
+          f,
+          config: { mfgMode: 'x3' },
+          mutate() { fs.writeFileSync(path.join(f.bin, folder), 'external file'); }
+        };
+      }
+    })),
+    {
+      name: 'recognized version.dll without receipt gets matching install.json during requirePayload',
+      setup(t) {
+        const f = fixture(t);
+        const proxy = path.join(f.bin, 'version.dll');
+        fs.copyFileSync(f.src, proxy);
+        const next = selectedEngine(t, f);
+        return {
+          f,
+          config: { mfgPackageId: next.packageId, mfgMode: 'x3' },
+          mutate() {
+            const receipt = path.join(f.bin, '.rtx-fg-v3/install.json');
+            fs.mkdirSync(path.dirname(receipt), { recursive: true });
+            fs.writeFileSync(receipt, JSON.stringify({ backend: 'rtx40mfg', proxy: 'version.dll', hashes: { 'version.dll': f.srcHash } }));
+          }
+        };
+      }
+    },
+    {
+      name: 'new model install gets nvngx_dlssnr.dll and ownership.json during requirePayload',
+      setup(t) {
+        const f = fixture(t);
+        const source = writeNr(path.join(path.dirname(f.src), 'streamline/nvngx_dlssnr.dll'));
+        const modelId = 'custom-' + digest(source, 'sha256').slice(0, 12);
+        return {
+          f,
+          config: { neuralMode: 'latest_compatible', neuralModelId: modelId, mfgMode: 'x3', gpuName: 'NVIDIA GeForce RTX 4070 Laptop GPU' },
+          mutate() {
+            const model = path.join(f.bin, 'nvngx_dlssnr.dll');
+            const owner = path.join(f.bin, '.rtx-fg-nr/ownership.json');
+            fs.copyFileSync(source, model);
+            fs.mkdirSync(path.dirname(owner), { recursive: true });
+            fs.writeFileSync(owner, JSON.stringify({
+              schema: 1,
+              game: path.join(f.bin, 'Client-Win64-Shipping.exe'),
+              directory: f.bin,
+              installed: digest(model, 'sha256'),
+              previous: null,
+              original: null
+            }));
+          }
+        };
+      }
+    },
+    {
+      name: 'legacy rtxModelSwap gets RTXMFG-Universal.json edited during requirePayload',
+      setup(t) {
+        const f = externalNr(t, { link: true });
+        return {
+          f,
+          config: f.config,
+          mutate() {
+            fs.writeFileSync(f.control, JSON.stringify({ ...JSON.parse(f.originalControl), multiplier: 6, externalRace: true }));
+          }
+        };
+      }
+    },
+    {
+      name: 'clean install gets external version.dll during requirePayload',
+      setup(t) {
+        const f = fixture(t);
+        return {
+          f,
+          config: { mfgMode: 'x3' },
+          mutate() {
+            fs.writeFileSync(path.join(f.bin, 'version.dll'), 'external loader');
+          }
+        };
+      }
+    },
+    {
+      name: 'clean install gets external version.dll during engine resolution',
+      setup(t) {
+        const f = fixture(t);
+        const engines = require('../src/core/engine-packages');
+        const origResolve = engines.resolve;
+        let injected = false;
+        t.mock.method(engines, 'resolve', async (options) => {
+          const resolved = await origResolve(options);
+          if (!injected) {
+            injected = true;
+            fs.writeFileSync(path.join(f.bin, 'version.dll'), 'external loader during resolve');
+            afterResolveMutation = snapshotTree(f.dir);
+          }
+          return resolved;
+        });
+        let afterResolveMutation = null;
+        return {
+          f,
+          config: { mfgMode: 'x3' },
+          mutate: null,
+          getSnapshot: () => afterResolveMutation
+        };
+      }
+    }
+  ];
+
+  for (const item of cases) {
+    await t.test(item.name, async (st) => {
+      const { f, config, mutate, getSnapshot } = item.setup(st);
+      const manifestPath = path.join(f.dir, '_DLSS5_Backup/manifest.json');
+      const manifestBefore = fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath, 'utf8') : null;
+      let afterMutation = null;
+      const requirePayload = async () => {
+        if (mutate) {
+          mutate();
+          afterMutation = snapshotTree(f.dir);
+        }
+      };
+      await assert.rejects(f.configure({ ...config, requirePayload }), /准备期间已变化|请重新预览/);
+      const expected = getSnapshot ? getSnapshot() : afterMutation;
+      assert.ok(expected, 'expected post-mutation snapshot');
+      assert.deepEqual(snapshotTree(f.dir), expected);
+      const manifestAfter = fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath, 'utf8') : null;
+      assert.equal(manifestAfter, manifestBefore);
+      if (!mutate) assert.equal(fs.readFileSync(path.join(f.bin, 'version.dll'), 'utf8'), 'external loader during resolve');
+    });
+  }
 });

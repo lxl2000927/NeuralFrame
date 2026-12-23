@@ -1139,6 +1139,8 @@ fieldset {
 .home-favorites { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 16.5rem), 1fr)); gap: 10px; align-content: start; }
 .home-segments { align-self: flex-start; flex: none; max-width: 100%; min-width: min(12rem, 100%); }
 .home-results { flex: 1; }
+.home-results-empty { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin: 10px 0; color: var(--muted); }
+.home-results-empty p { margin: 0; }
 @media (max-width: 1050px) {
   .home-panels { grid-template-columns: minmax(0, 1fr); }
   .home-dashboard, .home-page.page-scroll { gap: 10px; }
@@ -2974,6 +2976,10 @@ details > summary:active {
   font-size: var(--text-md);
   line-height: 1.7;
   text-wrap: pretty;
+}
+.empty-state p {
+  max-width: 68ch;
+  margin-inline: auto;
 }
 .loading {
   display: flex;

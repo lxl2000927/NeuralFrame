@@ -31,7 +31,15 @@ import {
   undoRouteGraphicsPatch,
   validateClassicApplyConfig,
 } from '../ui/src/features/gameDrafts.ts';
+import { gamePathKey } from '../ui/src/domain.ts';
 import { createInspectionStore } from '../ui/src/features/inspectionCache.ts';
+import {
+  DOWNLOAD_SOURCES_KEY,
+  readDownloadSources,
+  resetDownloadSources,
+  saveDownloadSources,
+} from '../ui/src/downloadSources.ts';
+import { readStorage, removeStorage, writeStorage } from '../ui/src/storage.ts';
 
 const gameDir = 'D:\\Games\\Sample';
 const mainExe = 'D:\\Games\\Sample\\game.exe';
@@ -548,5 +556,123 @@ test('inspectionCache defends active subscribers against cancellation with bound
     assert.equal(store.get(key)?.value?.exePath, altExe);
     first.release();
     second.release();
+  }
+
+  // 6. Production gamePathKey normalizes Windows drive case, slashes, and trailing separators while preserving POSIX case
+  {
+    const store = createInspectionStore({ normalizeDir: gamePathKey });
+    const winKey = JSON.stringify([gamePathKey('D:\\Games\\Sample\\'), '', 5]);
+    const { entry: winEntry, release: releaseWin } = store.acquire(winKey, 'D:\\Games\\Sample\\', async () => ({ ok: true, exePath: mainExe }));
+    await winEntry.promise;
+    assert.ok(store.get(winKey));
+    store.invalidate('d:/games/sample///');
+    assert.equal(store.get(winKey), undefined);
+    releaseWin();
+
+    const winUpperKey = JSON.stringify([gamePathKey('D:/Games/Sample'), '', 6]);
+    const { entry: upperEntry, release: releaseUpper } = store.acquire(winUpperKey, 'D:/Games/Sample', async () => ({ ok: true, exePath: mainExe }));
+    await upperEntry.promise;
+    store.invalidate('d:\\GAMES\\SAMPLE\\');
+    assert.equal(store.get(winUpperKey), undefined);
+    releaseUpper();
+
+    const posixKey = JSON.stringify([gamePathKey('/mnt/Games/Sample/'), '', 7]);
+    const { entry: posixEntry, release: releasePosix } = store.acquire(posixKey, '/mnt/Games/Sample/', async () => ({ ok: true, exePath: '/mnt/Games/Sample/game.exe' }));
+    await posixEntry.promise;
+    store.invalidate('/mnt/games/sample');
+    assert.ok(store.get(posixKey), 'POSIX path invalidation must remain case-sensitive');
+    store.invalidate('/mnt/Games/Sample');
+    assert.equal(store.get(posixKey), undefined);
+    releasePosix();
+  }
+});
+
+test('storage helpers return boolean status and swallow localStorage errors in restricted profiles', () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    get() {
+      throw new Error('SecurityError: storage unavailable');
+    },
+  });
+  try {
+    assert.equal(readStorage('neuralframe.theme'), null);
+    assert.equal(writeStorage('neuralframe.theme', 'dark'), false);
+    assert.equal(removeStorage('neuralframe.theme'), false);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+    else delete globalThis.localStorage;
+  }
+});
+
+test('downloadSources persists atomically, handles legacy keys, rejects failed writes, and keeps explicit clears', () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const backing = new Map();
+  let failSet = false;
+  let failRemove = false;
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: key => (backing.has(key) ? backing.get(key) : null),
+      setItem: (key, value) => {
+        if (failSet) throw new Error('QuotaExceededError');
+        backing.set(key, String(value));
+      },
+      removeItem: key => {
+        if (failRemove && key !== DOWNLOAD_SOURCES_KEY) throw new Error('SecurityError');
+        backing.delete(key);
+      },
+    },
+  });
+  try {
+    // Legacy compatibility
+    backing.set('neuralframe.githubMirror', 'https://old.example/');
+    backing.set('neuralframe.downloadSourcePriority', 'official');
+    assert.deepEqual(readDownloadSources(), { mirror: 'https://old.example/', priority: 'official' });
+
+    // Failed write leaves active config intact and returns ok=false
+    failSet = true;
+    const failed = saveDownloadSources({ mirror: 'https://new.example/', priority: 'mirror' });
+    assert.equal(failed.ok, false);
+    assert.deepEqual(failed.active, { mirror: 'https://old.example/', priority: 'official' });
+    assert.deepEqual(readDownloadSources(), { mirror: 'https://old.example/', priority: 'official' });
+
+    // Explicit clear succeeds atomically and overrides leftover legacy mirror even if removeItem fails
+    failSet = false;
+    failRemove = true;
+    const cleared = saveDownloadSources({ mirror: '', priority: 'mirror' });
+    assert.equal(cleared.ok, true);
+    assert.deepEqual(cleared.active, { mirror: '', priority: 'mirror' });
+    assert.equal(backing.get('neuralframe.githubMirror'), 'https://old.example/');
+    assert.ok(backing.has(DOWNLOAD_SOURCES_KEY));
+    assert.deepEqual(readDownloadSources(), { mirror: '', priority: 'mirror' });
+
+    // A failed reset must not remove the explicit clear that masks a legacy mirror.
+    failSet = true;
+    const beforeReset = new Map(backing);
+    const reset = resetDownloadSources();
+    assert.deepEqual(backing, beforeReset);
+    assert.equal(reset, false);
+    failSet = false;
+    assert.equal(resetDownloadSources(), true);
+    assert.deepEqual(readDownloadSources(), { mirror: '', priority: 'mirror' });
+
+    // Normal atomic update clears legacy keys when removeItem works
+    failRemove = false;
+    const saved = saveDownloadSources({ mirror: 'https://mirror.example/', priority: 'official' });
+    assert.equal(saved.ok, true);
+    assert.deepEqual(saved.active, { mirror: 'https://mirror.example/', priority: 'official' });
+    assert.equal(backing.has('neuralframe.githubMirror'), false);
+    assert.equal(backing.has('neuralframe.downloadSourcePriority'), false);
+    assert.deepEqual(readDownloadSources(), { mirror: 'https://mirror.example/', priority: 'official' });
+    failSet = true;
+    assert.equal(resetDownloadSources(), false);
+    assert.deepEqual(readDownloadSources(), saved.active);
+    failSet = false;
+    assert.equal(resetDownloadSources(), true);
+    assert.deepEqual(readDownloadSources(), { mirror: '', priority: 'mirror' });
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+    else delete globalThis.localStorage;
   }
 });

@@ -10,6 +10,7 @@ import {
 } from "./verificationTrace.ts";
 import type { VerificationHistoryRow, VerificationOutput } from "./verificationTrace.ts";
 import { useVerificationClock } from "./useVerificationClock";
+import { readStorage, writeStorage } from "../storage.ts";
 import "./DeploymentVerification.css";
 
 type Props = {
@@ -31,7 +32,7 @@ type Props = {
 
 export function DeploymentVerification({dir, exe, route, inventory, runtime, active, refreshing, appliedAt, hotkey, launchAction, inDiagnostics, onFiles, onRuntime}: Props) {
   const key = verificationTraceKey(dir, exe);
-  const [trace, setTrace] = useState(() => parseVerificationTrace(localStorage.getItem(key)));
+  const [trace, setTrace] = useState(() => parseVerificationTrace(readStorage(key)));
   const checked = runtime?.checkedAt, sample = runtime?.mfg.at, fps = runtime?.mfg.fpsAt, neuralAt = runtime?.nr.at;
   const now = useVerificationClock(active, [checked, sample, fps, neuralAt]);
 
@@ -68,7 +69,7 @@ export function DeploymentVerification({dir, exe, route, inventory, runtime, act
     });
     if (!next) return;
     setTrace(next);
-    try { localStorage.setItem(key, serializeVerificationTrace(next)); } catch { /* Storage is optional. */ }
+    writeStorage(key, serializeVerificationTrace(next));
   }, [key, disk, refreshing, loaded, activeNeural, activeOutput, neuralAt, sample, route, trace]);
   const observedOutputs = new Set<VerificationOutput>([
     ...(activeNeural ? ["neural" as const] : []),

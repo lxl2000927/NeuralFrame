@@ -11,10 +11,15 @@ const hostPack = packs.find(pack=>pack.id==='xemfg-opti-host');
 const pairedHost = hostPack.files.find(item=>item.path.endsWith('/OptiScaler.dll'));
 
 // Only the paired dashdogy builds implement XeFG output on Vulkan.
+// The verified mfgunlocker-v1.8.x builds add Plugin FG input for scene feed
+// and DX11/Vulkan fixes, but does NOT support Vulkan FGOutput=XeFG or Dynamic
+// MFG with DLSSG output; keep v1.7.2 as the paired host for those features.
 const hosts = new Map([
-  [pairedHost.size,{sha256:pairedHost.sha256,vulkan:true}],
+  [pairedHost.size,{sha256:pairedHost.sha256,vulkan:true,hostVersion:'mfgunlocker-v1.7.2'}],
+  [30163968,{sha256:'4851a6933f039a6048ff4adc04fc360782848dc2b15f94636aa23f09ffa13484',vulkan:false,hostVersion:'mfgunlocker-v1.8.1',pluginFgInput:true,legacyDynamicDlssg:false}],
+  [30161408,{sha256:'faf0047d4cb4f420da9688aef240f3bf6d9c94524c80eeccdb0f85c456eac4c6',vulkan:false,hostVersion:'mfgunlocker-v1.8.0',pluginFgInput:true,legacyDynamicDlssg:false}],
   // Existing signed redistributions of the same release remain paired.
-  [28620960,{sha256:'dd64e1b13642ab118a9edded86e1c7b4e72e8712d5644933eb13359a0e3bc196',vulkan:true,legacy:true}],
+  [28620960,{sha256:'dd64e1b13642ab118a9edded86e1c7b4e72e8712d5644933eb13359a0e3bc196',vulkan:true,legacy:true,hostVersion:'mfgunlocker-v1.7.2'}],
   [27644928, {sha256:'5a09bcd8733d6192a444d539727b6a06f65e5b5b8f0fe1b87c04f04c9791e8a6', vulkan:false}],
   [28182016, {sha256:'8ea15eecb3066fcb67485a57c951883b6fe4e8809df889a2a5e6d6b759974d0f', vulkan:false}], // nightly-20261118
   [27722752, {sha256:'3545cb32e4d09854a5f06f9df47a0d29adb6b7bede7b2a0ed0ab64ba837c1721', vulkan:true}],
@@ -146,6 +151,9 @@ function hostFile(exePath, cached = true) {
       // Upstream's installer recommends winmm for Vulkan. Other proxy names
       // require a matching EXE import to identify a Vulkan loading path.
       found = {name, sha256:host.sha256, paired:!!host.legacy || host.sha256===pairedHost.sha256,
+        ...(host.hostVersion && {hostVersion:host.hostVersion}),
+        ...(host.pluginFgInput && {pluginFgInput:true}),
+        ...(host.legacyDynamicDlssg === false && {legacyDynamicDlssg:false}),
         support:host.vulkan && (name === 'winmm.dll' || imports.has(name)) ? 'dx12-vulkan' : 'dx12'};
     }
     if (!found) return null;
@@ -210,11 +218,14 @@ async function upscalerFields(gameDir, exePath, api, target, text) {
 }
 
 async function deploy({gameDir,exePath,api,apiLabel,bitness,target,graphics = {},old,local,copy,edit,checkedSource,payloadDir,userDataDir}) {
-  const host = detectHost(exePath, false);
+  const currentHost = hostFile(exePath, false);
+  const host = currentHost?.support || null;
   const antiCheatWarning = require('./compatibility').hasAntiCheat(gameDir,exePath) || !!target?.antiCheatWarning;
   const issue = require('../shared/install-routes').xemfgOptiReason({...target,api,apiLabel,bitness,xeMfgOptiHost:host,antiCheatWarning});
   if (issue) throw fail(issue);
   if (Object.keys(graphics).some(key=>!['upgradeHost','mfgPackageId'].includes(key)) || (graphics.upgradeHost!==undefined && typeof graphics.upgradeHost!=='boolean')) throw fail('XeMFG 插件倍率由 OptiScaler 的游戏内菜单设置。');
+  if (graphics.upgradeHost && currentHost?.pluginFgInput)
+    throw fail(`当前宿主为 dashdogy ${currentHost.hostVersion}，不自动降级为 1.7.2。如需 Vulkan XeFG 或 DLSSG 动态倍率，请手动更换宿主。`);
   const packageId = graphics.mfgPackageId ?? old?.mfgPackageId;
   const selected = await require('./engine-packages').xeMfgSelection(packageId,{payloadDir,userDataDir});
   assertNoOtherLoader(path.dirname(exePath));
@@ -252,8 +263,10 @@ async function deploy({gameDir,exePath,api,apiLabel,bitness,target,graphics = {}
 
 function inspect(gameDir,manifest,userDataDir) {
   const exePath = safePath(gameDir,manifest.game.exe), bin = path.dirname(exePath);
-  const host = detectHost(exePath);
-  const state = {route:'xemfg-optiscaler',exePath,filesPresent:false,providerVersion:undefined,enabled:null,mfgPackageId:manifest.graphicsRoute?.mfgPackageId};
+  const detected = hostFile(exePath);
+  const host = detected?.support || null;
+  const state = {route:'xemfg-optiscaler',exePath,filesPresent:false,providerVersion:undefined,enabled:null,mfgPackageId:manifest.graphicsRoute?.mfgPackageId,
+    ...(detected?.hostVersion && {hostVersion:detected.hostVersion})};
   try {
     const rel=path.relative(gameDir,safePath(bin,plugin));
     const receipt=manifest.graphicsRoute;
